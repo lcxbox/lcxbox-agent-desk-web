@@ -21,7 +21,7 @@ impl UiReferenceState {
             .unwrap_or_default();
         let directory_result = matches!(
             source,
-            "request_directory" | "directory_decision" | "directory_proposal_pending"
+            "directory_request" | "directory_decision" | "directory_proposal_pending"
         );
         if !file_tool(source)
             && !directory_result

@@ -1564,7 +1564,7 @@ mod tests {
         let mut message = ChatMessage::text("m1", ChatRole::Assistant, "checking");
         message.tool_calls.push(ToolCallRef {
             id: "c1".into(),
-            name: "read_system_info".into(),
+            name: "system_read_info".into(),
             arguments_json: "{}".into(),
         });
         message.set_image(Some("data:image/jpeg;base64,AQID".into()));
@@ -1815,7 +1815,7 @@ mod tests {
                 opaque_token: "never-send-this-token".into(),
                 object_incarnation: "worker-1".into(),
                 source_provider_id: "desktop.ui".into(),
-                source_capability_id: "desktop.ui.inspect".into(),
+                source_capability_id: "desktop.inspect.ui".into(),
             },
             bounds: AttachmentBounds {
                 max_bytes: 1024,
@@ -1834,7 +1834,7 @@ mod tests {
                 },
                 provenance: DataProvenance {
                     source_provider_id: "desktop.ui".into(),
-                    source_tool_name: "inspect_desktop_ui".into(),
+                    source_tool_name: "desktop_inspect_ui".into(),
                     source_object_id: Some("private-object".into()),
                     source_envelope_ids: Vec::new(),
                 },
@@ -1859,7 +1859,7 @@ mod tests {
         assert_eq!(expired.stale_reason.as_deref(), Some("expired"));
 
         let encoded = serde_json::to_string(&ContextAttachmentDto::from(attachment)).unwrap();
-        assert!(encoded.contains("desktop.ui.inspect"));
+        assert!(encoded.contains("desktop.inspect.ui"));
         for secret in [
             "never-send-this-token",
             "private-envelope",

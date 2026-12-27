@@ -1222,7 +1222,7 @@ mod tests {
         let mut issuer = ChatMessage::text("m0", ChatRole::Assistant, "");
         issuer.tool_calls.push(ToolCallRef {
             id: "call-0".into(),
-            name: crate::tool_names::INSPECT_DESKTOP_UI.into(),
+            name: crate::tool_names::DESKTOP_INSPECT_UI.into(),
             arguments_json: "{}".into(),
         });
         issuer.replay_disposition = Some(ReplayDisposition::Unavailable {

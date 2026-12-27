@@ -514,10 +514,10 @@ pub async fn externalize_with(
     }
     let content = if let Some(exec) = prepared.command {
         json!({"started":exec.started,"exit_code":exec.exit_code,"termination_signal":exec.termination_signal,"failure":exec.failure,"diagnostics":exec.diagnostics,"duration_ms":exec.duration_ms,"redactions_applied":!exec.redactions.is_empty(),"streams":delivery.parts,
-            "read_with": READ_ATTACHMENT_TOOL}).to_string()
+            "read_with": crate::tool_names::CONVERSATION_READ_ATTACHMENT}).to_string()
     } else {
-        let mut value = json!({"result_externalized":true,"parts":delivery.parts,"read_with":READ_ATTACHMENT_TOOL,
-            "notice":"Read via read_conversation_attachment before acting; do not repeat this action."});
+        let mut value = json!({"result_externalized":true,"parts":delivery.parts,"read_with":crate::tool_names::CONVERSATION_READ_ATTACHMENT,
+            "notice":"Read via conversation_read_attachment before acting; do not repeat this action."});
         if let Some(tool) = source
             .data_envelope
             .as_ref()
@@ -717,7 +717,7 @@ pub(crate) mod tests {
             },
             provenance: DataProvenance {
                 source_provider_id: "desktop.ui".into(),
-                source_tool_name: crate::tool_names::INSPECT_DESKTOP_UI.into(),
+                source_tool_name: crate::tool_names::DESKTOP_INSPECT_UI.into(),
                 source_object_id: Some("call".into()),
                 source_envelope_ids: Vec::new(),
             },
@@ -793,7 +793,7 @@ pub(crate) mod tests {
             },
             provenance: DataProvenance {
                 source_provider_id: "desktop.ui".into(),
-                source_tool_name: crate::tool_names::INSPECT_DESKTOP_UI.into(),
+                source_tool_name: crate::tool_names::DESKTOP_INSPECT_UI.into(),
                 source_object_id: Some("call".into()),
                 source_envelope_ids: Vec::new(),
             },
@@ -812,7 +812,7 @@ pub(crate) mod tests {
         };
         let policy = |destination| ModelEgressPolicy {
             destination,
-            selected_source_tools: [crate::tool_names::INSPECT_DESKTOP_UI.to_string()].into(),
+            selected_source_tools: [crate::tool_names::DESKTOP_INSPECT_UI.to_string()].into(),
             export_authorization_id: "selection".into(),
             now_unix_ms: 100,
             byte_cap: crate::sink_authorizer::MAX_SINK_BYTES,
@@ -883,7 +883,7 @@ pub(crate) mod tests {
 
         let call = crate::chat::ToolCall {
             id: "read".into(),
-            name: READ_ATTACHMENT_TOOL.into(),
+            name: crate::tool_names::CONVERSATION_READ_ATTACHMENT.into(),
             arguments_json: json!({"attachment_id": "att1"}).to_string(),
         };
         let resolved =
@@ -973,7 +973,11 @@ pub(crate) mod tests {
         // The receipt label identifies the original result.
         assert!(!matches_original(&message, &original, Some(&tool_label())));
         assert!(!message.text.contains("private-id"));
-        assert!(message.text.contains(READ_ATTACHMENT_TOOL));
+        assert!(
+            message
+                .text
+                .contains(crate::tool_names::CONVERSATION_READ_ATTACHMENT)
+        );
         assert_eq!(message.trusted_tool_result().text, original);
         session.conversation.push(message);
         let encoded = session.encode_json_for_storage().unwrap();
@@ -1000,7 +1004,11 @@ pub(crate) mod tests {
                 .text
                 .contains("private-id")
         );
-        assert!(restored.conversation[0].text.contains(READ_ATTACHMENT_TOOL));
+        assert!(
+            restored.conversation[0]
+                .text
+                .contains(crate::tool_names::CONVERSATION_READ_ATTACHMENT)
+        );
     }
     #[tokio::test]
     async fn split_command_streams_stay_text_and_reconstruct_typed_original() {
@@ -1121,7 +1129,10 @@ pub(crate) mod tests {
         assert_eq!(store.0.borrow()[0].content.as_slice(), body.as_bytes());
         let reference: Value = serde_json::from_str(&msg.text).unwrap();
         assert_eq!(reference["result_externalized"], true);
-        assert_eq!(reference["read_with"], READ_ATTACHMENT_TOOL);
+        assert_eq!(
+            reference["read_with"],
+            crate::tool_names::CONVERSATION_READ_ATTACHMENT
+        );
         sess.conversation.push(msg);
         let mut restored =
             PersistedAgentSession::decode_json(&sess.encode_json_for_storage().unwrap()).unwrap();
@@ -1200,8 +1211,8 @@ pub(crate) mod tests {
                 media_type: "application/json".into(),
             },
             provenance: DataProvenance {
-                source_provider_id: crate::tool_names::INSPECT_FILES.into(),
-                source_tool_name: crate::tool_names::INSPECT_FILES.into(),
+                source_provider_id: crate::tool_names::FILE_LIST.into(),
+                source_tool_name: crate::tool_names::FILE_LIST.into(),
                 source_object_id: None,
                 source_envelope_ids: vec![],
             },
@@ -1254,7 +1265,7 @@ pub(crate) mod tests {
             "",
             vec![crate::chat::ToolCallRef {
                 id: "call-1".into(),
-                name: crate::tool_names::INSPECT_DESKTOP_UI.into(),
+                name: crate::tool_names::DESKTOP_INSPECT_UI.into(),
                 arguments_json: "{}".into(),
             }],
         ));

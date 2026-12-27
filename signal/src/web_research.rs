@@ -1,10 +1,10 @@
 //! OSS central Web Research adapters over the shared validated connectors.
 
 use desk_agent_protocol::AgentError;
+pub use desk_agent_protocol::tool_names::{WEB_FETCH_PAGE, WEB_SEARCH};
 use desk_diagnose_core::seam::ToolRunOutput;
 pub use desk_diagnose_core::web_research::{
-    ValidatedFetch, ValidatedSearch, WEB_FETCH_TOOL_NAME, WEB_SEARCH_TOOL_NAME,
-    validate_fetch_arguments, validate_search_arguments,
+    ValidatedFetch, ValidatedSearch, validate_fetch_arguments, validate_search_arguments,
 };
 use desk_signal_facade::web_search::SearchConfig;
 
@@ -33,7 +33,7 @@ mod tests {
         let url = "https://example.com/report?q=1";
         let fetch = ToolCall {
             id: "fetch-1".into(),
-            name: WEB_FETCH_TOOL_NAME.into(),
+            name: WEB_FETCH_PAGE.into(),
             arguments_json: serde_json::json!({"url":url}).to_string(),
         };
         assert_eq!(
@@ -46,7 +46,7 @@ mod tests {
 
         let search = ToolCall {
             id: "search-1".into(),
-            name: WEB_SEARCH_TOOL_NAME.into(),
+            name: WEB_SEARCH.into(),
             arguments_json: serde_json::json!({"query":"Rust language","max_results":5})
                 .to_string(),
         };

@@ -94,7 +94,7 @@ describe('scheduled run conversation', () => {
     });
     it('opens the current run approval and reloads the durable decision without a new input', async () => {
         const pending = { schemaVersion: 1, requestId: 'permission', inputRevision: 1, state: 'pending', createdAt: '2026-09-06T00:00:00Z',
-            items: [{ itemId: 'read', providerId: 'desktop.session', toolName: 'inspect_desktop_session', reason: 'Read this device', expectedEffect: 'read_device',
+            items: [{ itemId: 'read', providerId: 'desktop.session', toolName: 'desktop_inspect_session', reason: 'Read this device', expectedEffect: 'read_device',
                 resourceScope: ['target:device'], operationScope: ['observe'], exportDestinations: [], suggestedTtlSeconds: 60, suggestedMaxUses: 1 }] };
         const saved = (state: string, seq: number) => ({ ok: true, json: async () => ({ code: deskErrorCodeEnum.SUCCESS,
             data: { ...fullSnapshotSections(), sessionId: 'original-session', requestId: 'run', seq, inputRevision: 1, messages: [message('Saved original conversation')],

@@ -40,7 +40,7 @@ server_result_sources! {
     DirectoryProposalFailed => "directory_proposal_failed",
     DirectoryProposalPending => "directory_proposal_pending",
     FreshVisualVerificationRequired => "fresh_visual_verification_required",
-    OwnerQuestion => crate::owner_question::TOOL,
+    OwnerQuestion => crate::tool_names::ASK_USER,
     GoalControlBatchRejected => "goal_control_batch_rejected",
     GoalOpenFailed => "goal_open_failed",
     GoalOpenPending => "goal_open_pending",
@@ -80,14 +80,14 @@ server_result_sources! {
     RequestedArtifactRegistry => "requested_artifact_registry_projection",
     ReusableProviderResults => "reusable_provider_result_projection",
     // A page read from a conversation attachment, under that attachment.
-    ReadAttachmentPage => crate::conversation_attachment::READ_ATTACHMENT_TOOL,
+    ReadAttachmentPage => crate::tool_names::CONVERSATION_READ_ATTACHMENT,
     // The origin label of an action result: unverified, never registered.
     FreezeActionResultOrigin => "freeze_action_result_origin",
     // A goal proposal decision repeating the proposed text and a reviewer's
     // reason: unverified, never registered.
     GoalProposalDecision => "goal_proposal_decision",
     BackgroundTaskOutcomeUnknown => "background_task_outcome_unknown",
-    WaitForTask => crate::wait_tools::WAIT_TOOL_NAME,
+    WaitForTask => crate::tool_names::BACKGROUND_WAIT_TASK,
     // Session recovery.
     ExecutionOutcomeUnknown => "execution_outcome_unknown",
     InterruptedCallRecovery => "interrupted_call_recovery",
@@ -106,13 +106,13 @@ server_result_sources! {
     GoalClarificationProjection => "goal_clarification_projection",
     // Successful receipts of tools whose body is ids, states or the call's
     // own arguments.
-    ControlGoal => crate::goal_tools::CONTROL_GOAL_TOOL_NAME,
-    DescribeTools => crate::capability_disclosure::LOAD_CAPABILITY_DETAILS_TOOL_NAME,
-    LoadSkill => crate::skills::LOAD_TOOL,
-    ManageMemories => crate::ai_agent::data_tools::MANAGE_MEMORIES,
-    PrepareIssueReply => crate::issue_reply::PREPARE_TOOL_NAME,
-    PreviewComputerAction => crate::ai_agent::PREVIEW_COMPUTER_ACTION_TOOL,
-    UpdateTaskStatus => crate::task_status_tools::UPDATE_TASK_STATUS_TOOL_NAME,
+    ControlGoal => crate::tool_names::GOAL_CONTROL,
+    DescribeTools => crate::tool_names::DESCRIBE_TOOLS,
+    LoadSkill => crate::tool_names::SKILL_LOAD,
+    ManageMemories => crate::tool_names::MEMORY_MANAGE,
+    PrepareIssueReply => crate::tool_names::ISSUE_PREPARE_REPLY,
+    PreviewComputerAction => crate::tool_names::DESKTOP_PREVIEW_ACTION,
+    UpdateTaskStatus => crate::tool_names::PLAN_UPDATE,
     AttachmentReadReceipt => "attachment_read_receipt",
     MemoryForgetReceipt => "memory_forget_receipt",
     // Proposals and decisions.

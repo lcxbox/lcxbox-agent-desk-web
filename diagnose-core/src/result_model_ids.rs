@@ -138,12 +138,12 @@ pub fn locators(history: &[ChatMessage]) -> Vec<ResultLocator> {
                 replay: Default::default(),
                 message_id: message.message_id.clone(),
                 call_id: call.id.clone(),
-                search: (call.name == crate::tool_names::SEARCH_TEXT_FILES)
+                search: (call.name == crate::tool_names::FILE_SEARCH_TEXT)
                     .then(|| serde_json::from_str(&call.arguments_json).ok())
                     .flatten(),
                 literal_pipe: matches!(
                     call.name.as_str(),
-                    crate::tool_names::SEARCH_TEXT_FILES | crate::tool_names::READ_TEXT_FILE
+                    crate::tool_names::FILE_SEARCH_TEXT | crate::tool_names::FILE_READ_TEXT
                 ) && serde_json::from_str::<Value>(&call.arguments_json).is_ok_and(
                     |v| v["regex"] == false && v["query"].as_str().is_some_and(|q| q.contains('|')),
                 ),
@@ -205,10 +205,10 @@ pub(crate) fn created_artifact(
 ) -> Option<CreatedFileArtifactOutput> {
     let fits_tool = match &completion.output {
         Some(ComputerActionOutput::TextCreate(create)) => {
-            tool == crate::tool_names::CREATE_TEXT_FILE && create.recovery.is_valid()
+            tool == crate::tool_names::FILE_CREATE_TEXT && create.recovery.is_valid()
         }
         Some(ComputerActionOutput::FileArtifact(_) | ComputerActionOutput::DocumentArtifact(_)) => {
-            tool != crate::tool_names::CREATE_TEXT_FILE
+            tool != crate::tool_names::FILE_CREATE_TEXT
         }
         _ => false,
     };
@@ -360,11 +360,11 @@ fn unique_result(
 pub(crate) fn supports(tool: &str) -> bool {
     matches!(
         tool,
-        crate::provider_preflight::text_file::UPDATE_TEXT_TOOL
-            | crate::provider_preflight::text_file::DELETE_TEXT_TOOL
-            | "create_word_report"
+        crate::tool_names::FILE_UPDATE_TEXT
+            | crate::tool_names::FILE_DELETE_TEXT
+            | "document_create_report"
     ) || crate::provider_preflight::text_file::selection::supports(tool)
-        || tool == crate::tool_names::READ_TEXT_FILE
+        || tool == crate::tool_names::FILE_READ_TEXT
 }
 
 /// Freeze the exact source envelopes in the existing action-result lineage.
@@ -407,7 +407,7 @@ pub(crate) fn input_envelope_ids(
                     && value.get("digest_sha256").and_then(Value::as_str)
                         == Some(artifact.digest_sha256.as_str())
             })
-    } else if call.name == crate::tool_names::INSPECT_FILES {
+    } else if call.name == crate::tool_names::FILE_LIST {
         serde_json::from_str::<desk_agent_protocol::OperationOutput>(&source.text)
             .ok()
             .and_then(|out| match out {
@@ -500,7 +500,7 @@ pub(crate) fn resolve(
     let object = value
         .as_object_mut()
         .ok_or_else(|| invalid("arguments must be an object"))?;
-    if tool == "create_word_report"
+    if tool == "document_create_report"
         && let Some(id) = object.remove("web_search_result_id")
     {
         if object.contains_key("web_search_call_id") || object.contains_key("web_sources") {
@@ -510,7 +510,7 @@ pub(crate) fn resolve(
             .as_str()
             .ok_or_else(|| invalid("web_search_result_id must be a string"))?;
         let (source, result) = unique_result(&results, |call, _| {
-            call.name == crate::web_research::WEB_SEARCH_TOOL_NAME
+            call.name == crate::tool_names::WEB_SEARCH
                 && selected_call(&source_locators, id) == Some(call.id.as_str())
         })?;
         let requested = object
@@ -549,8 +549,7 @@ pub(crate) fn resolve(
     }
     if matches!(
         tool,
-        crate::provider_preflight::text_file::UPDATE_TEXT_TOOL
-            | crate::provider_preflight::text_file::DELETE_TEXT_TOOL
+        crate::tool_names::FILE_UPDATE_TEXT | crate::tool_names::FILE_DELETE_TEXT
     ) {
         let id = object
             .get("file_result_call_id")
@@ -583,7 +582,7 @@ pub(crate) fn project_arguments_indexed(tool: &str, value: &mut Value, index: &L
     let Some(object) = value.as_object_mut() else {
         return;
     };
-    if tool == "create_word_report"
+    if tool == "document_create_report"
         && let Some(call) = object.remove("web_search_call_id")
     {
         let source = call.as_str().and_then(|call| index.unique_by_call_id(call));
@@ -609,8 +608,7 @@ pub(crate) fn project_arguments_indexed(tool: &str, value: &mut Value, index: &L
     }
     if matches!(
         tool,
-        crate::provider_preflight::text_file::UPDATE_TEXT_TOOL
-            | crate::provider_preflight::text_file::DELETE_TEXT_TOOL
+        crate::tool_names::FILE_UPDATE_TEXT | crate::tool_names::FILE_DELETE_TEXT
     ) && let Some(call) = object.remove("file_result_call_id")
     {
         let id = call.as_str().and_then(|call| index.message_id(call));
@@ -633,10 +631,11 @@ pub(crate) fn project_arguments_indexed(tool: &str, value: &mut Value, index: &L
 
 pub(crate) fn preserves_explicit_evidence(tool: &str, original: &Value, resolved: &Value) -> bool {
     let fields: &[&str] = match tool {
-        crate::provider_preflight::text_file::UPDATE_TEXT_TOOL
-        | crate::provider_preflight::text_file::DELETE_TEXT_TOOL => &["expected_sha256"],
-        crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL => &["record"],
-        "create_word_report" => &["web_sources"],
+        crate::tool_names::FILE_UPDATE_TEXT | crate::tool_names::FILE_DELETE_TEXT => {
+            &["expected_sha256"]
+        }
+        crate::tool_names::FILE_RESTORE_CHANGES => &["record"],
+        "document_create_report" => &["web_sources"],
         _ => &[],
     };
     fields.iter().all(|field| {
@@ -648,18 +647,18 @@ pub(crate) fn preserves_explicit_evidence(tool: &str, original: &Value, resolved
 
 pub(crate) fn project_tool(tool: &mut ToolSpec) {
     match tool.name.as_str() {
-        "create_word_report" => {
+        "document_create_report" => {
             let schema = &mut tool.parameters_schema;
             if let Some(properties) = schema["properties"].as_object_mut() {
                 properties.remove("web_search_call_id");
                 properties.remove("web_sources");
-                properties.insert("web_search_result_id".into(), json!({"type":"string","minLength":1,"maxLength":32,"description":"Optional search_result_id copied from an earlier verified search_public_web result."}));
+                properties.insert("web_search_result_id".into(), json!({"type":"string","minLength":1,"maxLength":32,"description":"Optional search_result_id copied from an earlier verified web_search result."}));
                 properties.insert("web_source_ids".into(), json!({"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":32},"description":"Select source_id values from that search; the server restores the original title and HTTPS URL."}));
                 schema["dependentRequired"] = json!({"web_search_result_id":["web_source_ids"],"web_source_ids":["web_search_result_id"]});
             }
-            tool.description = tool.description.replace("one prior search_public_web call id from this same run plus 1-8 title/URL pairs copied exactly from that result", "web_search_result_id from one verified prior search_public_web result and web_source_ids from that result");
+            tool.description = tool.description.replace("one prior web_search call id from this same run plus 1-8 title/URL pairs copied exactly from that result", "web_search_result_id from one verified prior web_search result and web_source_ids from that result");
         }
-        crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL => {
+        crate::tool_names::FILE_RESTORE_CHANGES => {
             if let Some(props) = tool
                 .parameters_schema
                 .get_mut("properties")
@@ -860,24 +859,24 @@ pub(crate) fn project_result_message(
         message.replace_identifiers(value.to_string());
         return;
     }
-    if source == "preview_computer_action" {
+    if source == "desktop_preview_action" {
         for field in ["schema_version", "adapter"] {
             value.as_object_mut().unwrap().remove(field);
         }
         message.replace_identifiers(value.to_string());
         return;
     }
-    if source == "load_conversation_history" && value["unavailable_count"] == 0 {
+    if source == "conversation_load_history" && value["unavailable_count"] == 0 {
         value.as_object_mut().unwrap().remove("availability_notice");
         message.replace_identifiers(value.to_string());
         return;
     }
-    if source == "update_task_status" {
+    if source == "plan_update" {
         value.as_object_mut().unwrap().remove("revision");
         message.replace_identifiers(value.to_string());
         return;
     }
-    if source == crate::tool_names::PREVIEW_DOCUMENT {
+    if source == crate::tool_names::DOCUMENT_PREVIEW {
         if let Some(object) = value.as_object_mut() {
             object.remove("preview_id");
         }
@@ -905,7 +904,7 @@ pub(crate) fn project_result_message(
             object.remove(field);
         }
     }
-    if source == crate::web_research::WEB_SEARCH_TOOL_NAME {
+    if source == crate::tool_names::WEB_SEARCH {
         for field in [
             "schema_version",
             "configuration_revision",
@@ -935,7 +934,7 @@ pub(crate) fn project_result_message(
         message.replace_identifiers(value.to_string());
         return;
     }
-    if source == "fetch_public_web_page" {
+    if source == "web_fetch_page" {
         for field in ["schema_version", "sha256", "body_bytes"] {
             value.as_object_mut().unwrap().remove(field);
         }
@@ -965,14 +964,13 @@ pub(crate) fn project_result_message(
     }
     if matches!(
         source.as_str(),
-        crate::exec_tools::EXEC_TOOL_NAME
-            | crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL
+        crate::tool_names::COMMAND_RUN | crate::tool_names::FILE_RESTORE_CHANGES
     ) {
         crate::change_handles::project_report(&mut value, references);
     }
     if matches!(
         source.as_str(),
-        crate::exec_tools::EXEC_TOOL_NAME | crate::wait_tools::WAIT_TOOL_NAME
+        crate::tool_names::COMMAND_RUN | crate::tool_names::BACKGROUND_WAIT_TASK
     ) {
         if let Some(command) = compact_command(&mut value) {
             value = command;
@@ -989,7 +987,7 @@ pub(crate) fn project_result_message(
     if let Some(handoff) = handoff(&original) {
         value = json!({"handoff_result_id":message.message_id,"verification":handoff.verification,"send_authority":handoff.send_authority,"surface":handoff.surface,"business_effect":"draft_prepared","message_sent":false});
     }
-    if source == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
+    if source == crate::tool_names::SKILL_MATERIALIZE_BUNDLE
         && let Some(alias) =
             references.and_then(|r| r.directory_alias_for_message(&message.message_id))
         && let Some(out) = value
@@ -1000,17 +998,21 @@ pub(crate) fn project_result_message(
     }
     if supports(source)
         || created.is_some()
-        || source == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
-        || source == "prepare_outlook_draft"
-        || source == crate::tool_names::INSPECT_FILES
-        || source == "read_terminal_output"
-        || source == crate::tool_names::INSPECT_SPREADSHEETS
+        || source == crate::tool_names::SKILL_MATERIALIZE_BUNDLE
+        || source == crate::tool_names::DRAFT_PREPARE_EMAIL
+        || source == crate::tool_names::FILE_LIST
+        || source == crate::tool_names::TERMINAL_READ_OUTPUT
+        || source == crate::tool_names::SPREADSHEET_INSPECT_FILES
         || matches!(
             source.as_str(),
-            "inspect_spreadsheet_cell" | "inspect_document_file" | "inspect_presentation_file"
+            crate::tool_names::SPREADSHEET_INSPECT_CELL
+                | crate::tool_names::DOCUMENT_INSPECT_FILE
+                | crate::tool_names::PRESENTATION_INSPECT_FILE
+                | crate::tool_names::SPREADSHEET_INSPECT_LIVE
+                | crate::tool_names::DOCUMENT_INSPECT_LIVE
+                | crate::tool_names::PRESENTATION_INSPECT_LIVE
         )
-        || source == crate::tool_names::PREVIEW_SPREADSHEET_MERGE
-        || source.starts_with("inspect_live_")
+        || source == crate::tool_names::SPREADSHEET_PREVIEW_MERGE
     {
         hide_internal(&mut value);
     }
@@ -1070,7 +1072,7 @@ pub(crate) fn project_file_entry_fields(entry: &mut Value) {
 }
 
 fn project_file_nulls_and_times(source: &str, value: &mut Value) {
-    if source == crate::tool_names::INSPECT_FILES
+    if source == crate::tool_names::FILE_LIST
         && let Some(inspect) = value
             .pointer_mut("/ReadContext/FileMetadataInspect")
             .and_then(Value::as_object_mut)
@@ -1088,7 +1090,7 @@ fn project_file_nulls_and_times(source: &str, value: &mut Value) {
         }
         return;
     }
-    if source == crate::tool_names::READ_TEXT_FILE
+    if source == crate::tool_names::FILE_READ_TEXT
         && let Some(read) = value
             .pointer_mut("/ReadContext/FileContentRead")
             .and_then(Value::as_object_mut)
@@ -1098,11 +1100,11 @@ fn project_file_nulls_and_times(source: &str, value: &mut Value) {
     }
     if matches!(
         source,
-        crate::tool_names::CREATE_TEXT_FILE
-            | crate::tool_names::MATERIALIZE_SKILL_BUNDLE
-            | crate::provider_preflight::text_file::UPDATE_TEXT_TOOL
-            | crate::provider_preflight::text_file::DELETE_TEXT_TOOL
-            | crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL
+        crate::tool_names::FILE_CREATE_TEXT
+            | crate::tool_names::SKILL_MATERIALIZE_BUNDLE
+            | crate::tool_names::FILE_UPDATE_TEXT
+            | crate::tool_names::FILE_DELETE_TEXT
+            | crate::tool_names::FILE_RESTORE_CHANGES
     ) {
         if let Some(object) = value.as_object_mut() {
             omit_null_fields(object, &["message"]);

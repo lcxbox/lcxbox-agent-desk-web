@@ -134,7 +134,7 @@ async fn strict_compression_loop_keeps_authorized_summaries_after_time_advances(
             calls: Rc::new(RefCell::new(vec![])),
             reply: "unused".into(),
         };
-        let reg = vec![read_tool("sysinfo", Capability::SystemInfo)];
+        let reg = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
         let clock = || "2026-06-20T00:00:01Z".into();
         let mut loop_deps = deps(&sess, &model, &tools, &reg, &clock);
         loop_deps.system_prompt = ChatMessage::public_system("sys", "s".repeat(10_000));
@@ -209,7 +209,7 @@ async fn a_proposal_the_server_cannot_build_is_reported_as_server_text() {
         inner: CompressionScriptModel {
             turns: RefCell::new(
                 [
-                    Ok(tool_use("command-call", "exec_command")),
+                    Ok(tool_use("command-call", "command_run")),
                     Ok(answer("corrected")),
                 ]
                 .into(),
@@ -234,8 +234,8 @@ async fn a_proposal_the_server_cannot_build_is_reported_as_server_text() {
     }]);
     let providers = crate::ai_agent::ai_agent_provider_registry();
     let registry = vec![mutating_tool(
-        "exec_command",
-        Capability::ShellExecConfirmed,
+        "command_run",
+        Capability::CommandRunConfirmed,
     )];
     let clock = || "2026-06-20T00:00:01Z".into();
     let mut loop_deps = exec_deps(&sess, &model, &scripted, &registry, &clock);

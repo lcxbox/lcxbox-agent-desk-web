@@ -1,8 +1,8 @@
 //! The mutating exec-tool registry and the model-call → exec-operation mapping,
 //! shared by both runtimes so they can never drift.
 //!
-//! The agent loop offers one mutating tool — [`EXEC_TOOL_NAME`] — gated (for
-//! exposure) behind [`desk_agent_protocol::Capability::ShellExecConfirmed`] and a confirm-or-higher
+//! The agent loop offers one mutating tool — [`crate::tool_names::COMMAND_RUN`] — gated (for
+//! exposure) behind [`desk_agent_protocol::Capability::CommandRunConfirmed`] and a confirm-or-higher
 //! mode. [`build_exec_input`] turns a tool call into the neutral
 //! [`OperationInput::Exec`] the runtime then classifies + approves + executes. The
 //! tool's *real* required capability (`shell.exec.readonly` vs
@@ -20,7 +20,6 @@ use serde_json::json;
 use crate::chat::ToolCall;
 
 /// The single mutating exec tool the agent loop exposes.
-pub const EXEC_TOOL_NAME: &str = "exec_command";
 /// Canonical free-form shell names understood by the shared classifier.
 ///
 /// `ExecShellKind::Native` is deliberately absent: it is an internal direct-spawn
@@ -89,7 +88,7 @@ pub fn apply_exec_runtime_ceiling(input: &mut ExecInput, max_runtime_ms: u32) {
 /// input sets `run_in_background`. The host approved and dispatched exactly
 /// this input, so its sealed plan carries the same mode.
 pub fn call_run_mode(call: &ToolCall) -> desk_agent_protocol::exec::ExecRunMode {
-    let background = call.name == EXEC_TOOL_NAME
+    let background = call.name == crate::tool_names::COMMAND_RUN
         && serde_json::from_str::<serde_json::Value>(&call.arguments_json)
             .ok()
             .and_then(|arguments| arguments.get("run_in_background")?.as_bool())
@@ -181,7 +180,7 @@ pub fn unsupported_exec_shell_error(
 /// Map an exec tool call to the neutral [`OperationInput::Exec`] plus the model's
 /// free-text reason. The runtime classifies + approves + executes from here.
 pub fn build_exec_input(call: &ToolCall) -> Result<(OperationInput, Option<String>), AgentError> {
-    if call.name != EXEC_TOOL_NAME {
+    if call.name != crate::tool_names::COMMAND_RUN {
         return Err(AgentError {
             kind: AgentErrorKind::UnsupportedCapability,
             message: format!("unknown exec tool `{}`", call.name),
@@ -232,7 +231,7 @@ mod tests {
     fn call(args: &str) -> ToolCall {
         ToolCall {
             id: "c".into(),
-            name: EXEC_TOOL_NAME.into(),
+            name: crate::tool_names::COMMAND_RUN.into(),
             arguments_json: args.into(),
         }
     }
@@ -244,8 +243,8 @@ mod tests {
         let mut reg = crate::read_tools::read_tool_registry();
         reg.push(crate::ai_agent::exec_command_tool());
         let names: Vec<_> = reg.iter().map(|t| t.name().to_string()).collect();
-        assert!(names.contains(&"exec_command".to_string()));
-        assert!(names.contains(&"read_system_info".to_string()));
+        assert!(names.contains(&"command_run".to_string()));
+        assert!(names.contains(&"system_read_info".to_string()));
     }
 
     /// The registry exposes exactly one mutating tool gated on the confirmed-exec
@@ -254,11 +253,11 @@ mod tests {
     fn registry_is_one_mutating_tool() {
         let reg = [crate::ai_agent::exec_command_tool()];
         assert_eq!(reg.len(), 1);
-        assert_eq!(reg[0].name(), EXEC_TOOL_NAME);
+        assert_eq!(reg[0].name(), crate::tool_names::COMMAND_RUN);
         assert_eq!(reg[0].effect, crate::registry::ToolEffect::Mutating);
         assert_eq!(
             reg[0].required_device_capability,
-            Some(desk_agent_protocol::Capability::ShellExecConfirmed)
+            Some(desk_agent_protocol::Capability::CommandRunConfirmed)
         );
         assert_eq!(
             reg[0].spec.parameters_schema["properties"]["shell"]["enum"],
@@ -365,19 +364,19 @@ mod tests {
         };
         assert_eq!(
             call_run_mode(&call(
-                EXEC_TOOL_NAME,
+                crate::tool_names::COMMAND_RUN,
                 r#"{"command":"npm run dev","run_in_background":true}"#
             )),
             ExecRunMode::Background
         );
         for (name, args) in [
             (
-                EXEC_TOOL_NAME,
+                crate::tool_names::COMMAND_RUN,
                 r#"{"command":"ls","run_in_background":false}"#,
             ),
-            (EXEC_TOOL_NAME, r#"{"command":"ls"}"#),
-            (EXEC_TOOL_NAME, "{not json"),
-            ("launch_application", r#"{"run_in_background":true}"#),
+            (crate::tool_names::COMMAND_RUN, r#"{"command":"ls"}"#),
+            (crate::tool_names::COMMAND_RUN, "{not json"),
+            ("app_launch", r#"{"run_in_background":true}"#),
         ] {
             assert_eq!(
                 call_run_mode(&call(name, args)),
@@ -430,7 +429,7 @@ mod tests {
     fn wrong_tool_name_rejected() {
         let c = ToolCall {
             id: "c".into(),
-            name: "read_system_info".into(),
+            name: "system_read_info".into(),
             arguments_json: "{}".into(),
         };
         assert!(build_exec_input(&c).is_err());

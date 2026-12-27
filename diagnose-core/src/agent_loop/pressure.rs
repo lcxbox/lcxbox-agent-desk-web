@@ -1,9 +1,7 @@
 //! Compare projected requests locally before summary generation. No model
 //! calls, session mutations or budget reservations during this pass.
 use super::*;
-use crate::conversation_history::{
-    LOAD_CONVERSATION_HISTORY_TOOL_NAME, MAX_HISTORY_BYTES_PER_FOCUS, MAX_HISTORY_LOOKUPS_PER_FOCUS,
-};
+use crate::conversation_history::{MAX_HISTORY_BYTES_PER_FOCUS, MAX_HISTORY_LOOKUPS_PER_FOCUS};
 use crate::model_context::{
     self, ContextBuildPlan, ContextProtectionSet, ModelContextState, PinnedContextPolicy,
     tool_history::{Candidates, Replay, UiReceiptReason, reserve},
@@ -96,7 +94,7 @@ pub(super) fn try_fit_with_prepared(
         && deps
             .registry
             .iter()
-            .any(|t| t.name() == LOAD_CONVERSATION_HISTORY_TOOL_NAME)
+            .any(|t| t.name() == crate::tool_names::CONVERSATION_LOAD_HISTORY)
         && !crate::thinking_context::thinking_chain_blocks_release(
             session,
             protection,
@@ -107,16 +105,16 @@ pub(super) fn try_fit_with_prepared(
     let has_ui = session
         .conversation
         .iter()
-        .any(|m| model_context::tool_history::name(m) == Some("inspect_desktop_ui"));
+        .any(|m| model_context::tool_history::name(m) == Some("desktop_inspect_ui"));
     let has_file = session
         .conversation
         .iter()
-        .any(|m| model_context::tool_history::name(m) == Some("read_text_file"));
+        .any(|m| model_context::tool_history::name(m) == Some("file_read_text"));
     let has_exec = can_shorten
         && session
             .conversation
             .iter()
-            .any(|m| model_context::tool_history::name(m) == Some("exec_command"));
+            .any(|m| model_context::tool_history::name(m) == Some("command_run"));
     let has_file_or_exec = (can_shorten && has_file) || has_exec;
     if !can_shorten
         && !has_ui

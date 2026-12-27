@@ -5,9 +5,9 @@ use desk_agent_protocol::computer_use::{
 };
 
 const TOOLS: [&str; 3] = [
-    "inspect_live_document",
-    "inspect_live_presentation",
-    "inspect_live_spreadsheet",
+    "document_inspect_live",
+    "presentation_inspect_live",
+    "spreadsheet_inspect_live",
 ];
 
 fn readiness() -> ComputerUseReadiness {
@@ -34,8 +34,8 @@ fn readiness() -> ComputerUseReadiness {
                 capability: target_kind(name).unwrap().0,
                 adapter: ComputerUseAdapterRef {
                     kind: match *name {
-                        "inspect_live_document" => ComputerUseAdapterKind::IworkPages,
-                        "inspect_live_spreadsheet" => ComputerUseAdapterKind::IworkNumbers,
+                        "document_inspect_live" => ComputerUseAdapterKind::IworkPages,
+                        "spreadsheet_inspect_live" => ComputerUseAdapterKind::IworkNumbers,
                         _ => ComputerUseAdapterKind::IworkKeynote,
                     },
                     version: crate::ai_agent::IWORK_ADAPTER_VERSION.into(),
@@ -85,29 +85,29 @@ fn captured() -> ReadContextSelection {
 fn captures_only_exposed_live_reads_and_never_batch_file_targets() {
     assert!(
         capture(
-            &selection(&["inspect_live_document", "inspect_document_file"]),
+            &selection(&["document_inspect_live", "document_inspect_file"]),
             "device",
             Some(&readiness()),
             now()
         )
         .is_err()
     );
-    let mut input = selection(&["inspect_live_document"]);
+    let mut input = selection(&["document_inspect_live"]);
     input.live_targets = capture(&input, "device", Some(&readiness()), now()).unwrap();
     assert_eq!(input.live_targets.len(), 1);
-    assert_eq!(input.live_targets[0].tool_name, "inspect_live_document");
+    assert_eq!(input.live_targets[0].tool_name, "document_inspect_live");
     assert_eq!(
         input.live_targets[0].object_ref,
         readiness().context_references[0].object_ref
     );
     assert!(
-        capture(&selection(&["read_system_info"]), "device", None, now())
+        capture(&selection(&["system_read_info"]), "device", None, now())
             .unwrap()
             .is_empty()
     );
     assert!(
         capture(
-            &selection(&["inspect_live_document"]),
+            &selection(&["document_inspect_live"]),
             "device",
             None,
             now()
@@ -119,7 +119,7 @@ fn captures_only_exposed_live_reads_and_never_batch_file_targets() {
 
 #[test]
 fn the_same_live_tool_keeps_separate_device_targets_and_readiness() {
-    let mut original = selection(&["inspect_live_document"]);
+    let mut original = selection(&["document_inspect_live"]);
     let first = readiness();
     let mut second = first.clone();
     second.interactive_session_incarnation = "worker-b".into();
@@ -131,14 +131,14 @@ fn the_same_live_tool_keeps_separate_device_targets_and_readiness() {
     original.live_targets.extend(a.clone());
     original.live_targets.extend(b.clone());
     assert_eq!(
-        target(&original, "device-a", "inspect_live_document", now()).unwrap(),
+        target(&original, "device-a", "document_inspect_live", now()).unwrap(),
         &a[0]
     );
     assert_eq!(
-        target(&original, "device-b", "inspect_live_document", now()).unwrap(),
+        target(&original, "device-b", "document_inspect_live", now()).unwrap(),
         &b[0]
     );
-    assert!(target(&original, "device-c", "inspect_live_document", now()).is_err());
+    assert!(target(&original, "device-c", "document_inspect_live", now()).is_err());
     assert!(validate_current(&original, "device-a", Some(&first), now()).is_ok());
     assert!(validate_current(&original, "device-b", Some(&first), now()).is_err());
     assert!(validate_current(&original, "device-b", Some(&second), now()).is_ok());
@@ -240,7 +240,7 @@ fn invalid_duplicate_unknown_or_unselected_targets_never_validate() {
             1 => selection
                 .live_targets
                 .push(selection.live_targets[0].clone()),
-            2 => selection.live_targets[0].tool_name = "read_system_info".into(),
+            2 => selection.live_targets[0].tool_name = "system_read_info".into(),
             3 => {
                 selection.tool_names.remove(0);
             }
@@ -255,11 +255,11 @@ fn invalid_duplicate_unknown_or_unselected_targets_never_validate() {
 
 #[test]
 fn an_input_without_live_targets_cannot_authorize_a_live_tool() {
-    let old = serde_json::json!({"tool_names":["inspect_live_document"], "expires_at":null});
+    let old = serde_json::json!({"tool_names":["document_inspect_live"], "expires_at":null});
     let selection: ReadContextSelection = serde_json::from_value(old.clone()).unwrap();
     selection.validate().unwrap();
     assert_eq!(serde_json::to_value(&selection).unwrap(), old);
-    assert!(target(&selection, "device", "inspect_live_document", now()).is_err());
+    assert!(target(&selection, "device", "document_inspect_live", now()).is_err());
     let current = captured();
     assert_eq!(
         serde_json::from_str::<ReadContextSelection>(&serde_json::to_string(&current).unwrap())
@@ -446,7 +446,7 @@ fn durable_selection_withdrawal_and_later_reselection_cannot_revive_old_input() 
 
     let registry = crate::ai_agent::ai_agent_provider_registry();
     let capability = registry
-        .capability_for_tool("inspect_live_document")
+        .capability_for_tool("document_inspect_live")
         .unwrap();
     let provider = registry
         .provider_for_capability(&capability.wire.capability_id)
@@ -505,7 +505,7 @@ fn durable_selection_withdrawal_and_later_reselection_cannot_revive_old_input() 
     let ids = vec![capability.wire.capability_id.clone()];
     let selected = claim("select", &ids, now());
     reconcile_live_context(&mut session, "device", &selected).unwrap();
-    let mut original = selection(&["inspect_live_document"]);
+    let mut original = selection(&["document_inspect_live"]);
     original.live_targets = capture(&original, "device", Some(&readiness()), now()).unwrap();
     let input_time = now() + 1;
     validate_durable_selection(
@@ -713,7 +713,7 @@ fn selected_live_reads_freeze_only_explicit_device_objects() {
     };
     use desk_agent_protocol::data_lineage::DestinationIdentity;
     let registry = crate::ai_agent::ai_agent_provider_registry();
-    let name = "inspect_live_document";
+    let name = "document_inspect_live";
     let capability = registry.capability_for_tool(name).unwrap();
     let id = &capability.wire.capability_id;
     let provider = registry.provider_for_capability(id).unwrap();
@@ -797,7 +797,7 @@ fn current_session_may_validate_an_observed_object_but_cannot_reopen_an_expired_
     validate_session_binding(&input, "device", Some(&current), later).unwrap();
     input.expires_at = Some(current.observed_at.clone());
     assert!(validate_current(&input, "device", Some(&current), later).is_err());
-    assert!(target(&input, "device", "inspect_live_document", later).is_err());
+    assert!(target(&input, "device", "document_inspect_live", later).is_err());
     assert!(validate_session_binding(&input, "device", Some(&current), later).is_err());
     input.expires_at = None;
     current.interactive_session_incarnation.push('x');

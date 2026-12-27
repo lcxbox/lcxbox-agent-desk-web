@@ -485,8 +485,8 @@ fn completed_read_history(tool_name: &str) -> Vec<ChatMessage> {
 
 #[test]
 fn released_attachment_preserves_covered_history_after_reload_and_strict_egress() {
-    use crate::conversation_attachment::{READ_ATTACHMENT_TOOL, model_read};
-    let mut conversation = completed_read_history(READ_ATTACHMENT_TOOL);
+    use crate::conversation_attachment::model_read;
+    let mut conversation = completed_read_history(crate::tool_names::CONVERSATION_READ_ATTACHMENT);
     let page = &mut conversation[2];
     page.attachment_read = Some(Box::new(model_read::ReadReceipt {
         input: serde_json::from_value(serde_json::json!({"attachment_id":"attachment"})).unwrap(),

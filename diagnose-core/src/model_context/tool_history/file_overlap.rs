@@ -64,7 +64,7 @@ pub(crate) fn select(request: &mut ModelRequest, history: &ToolHistory) {
         pinned_bases.iter().map(String::as_str).collect();
     let mut bases_by_file: HashMap<&str, Vec<(&str, String, u64, u64)>> = HashMap::new();
     for m in &request.messages {
-        if super::name(m) != Some("read_text_file") {
+        if super::name(m) != Some("file_read_text") {
             continue;
         }
         let id = &m.message_id;

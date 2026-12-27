@@ -218,8 +218,8 @@ pub fn verify_observation(
 /// Compare model-facing pairs without changing the host tool registry.
 pub fn programmatic_file_selection(render: impl Fn(&ModelRequest) -> Value) {
     use desk_diagnose_core::prompt_cache::wire_context_bytes;
-    const SEARCH: &str = "search_text_files";
-    const READ: &str = "read_text_file";
+    const SEARCH: &str = "file_search_text";
+    const READ: &str = "file_read_text";
     const COMBINED: &str = "test_select_file_evidence";
     let args = json!({"directory":"d1","relative_path":"src/one.rs","query":"^fn target"});
     let ranges = json!({"directory":"d1","relative_path":"src/one.rs","ranges":[
@@ -297,11 +297,11 @@ pub fn result_overlap(render: impl Fn(&ModelRequest) -> Value) {
     let body = render(&request);
     let messages = body["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 5);
-    assert!(!body.to_string().contains("load_conversation_history"));
+    assert!(!body.to_string().contains("conversation_load_history"));
     let reads = [1, 3].map(|i| {
         let call = &messages[i]["content"][0];
         let result = &messages[i + 1]["content"][0];
-        assert_eq!(call["name"], "read_text_file");
+        assert_eq!(call["name"], "file_read_text");
         assert_eq!(result["type"], "tool_result");
         assert_eq!(result["tool_use_id"], call["id"]);
         serde_json::from_str::<Value>(result["content"].as_str().unwrap()).unwrap()
@@ -352,7 +352,7 @@ pub fn ui_latest(render: impl Fn(&ModelRequest) -> Value) {
         [0, 1].map(|i| {
             let result = results[i];
             assert!(input.iter().any(|v| v["type"] == "function_call"
-                && v["name"] == "inspect_desktop_ui"
+                && v["name"] == "desktop_inspect_ui"
                 && v["call_id"] == result["call_id"]));
             result["output"].as_str().unwrap()
         })
@@ -362,13 +362,13 @@ pub fn ui_latest(render: impl Fn(&ModelRequest) -> Value) {
         [1, 3].map(|i| {
             if messages[i + 1]["role"] == "tool" {
                 let call = &messages[i]["tool_calls"][0];
-                assert_eq!(call["function"]["name"], "inspect_desktop_ui");
+                assert_eq!(call["function"]["name"], "desktop_inspect_ui");
                 assert_eq!(messages[i + 1]["tool_call_id"], call["id"]);
                 return messages[i + 1]["content"].as_str().unwrap();
             }
             let call = &messages[i]["content"][0];
             let result = &messages[i + 1]["content"][0];
-            assert_eq!(call["name"], "inspect_desktop_ui");
+            assert_eq!(call["name"], "desktop_inspect_ui");
             assert_eq!(result["type"], "tool_result");
             assert_eq!(result["tool_use_id"], call["id"]);
             result["content"].as_str().unwrap()
@@ -412,7 +412,7 @@ fn verify_mixed_overviews(mut request: ModelRequest, render: impl Fn(&ModelReque
     }
     request.messages[1].tool_calls.push(ToolCallRef {
         id: "desktop".into(),
-        name: "inspect_desktop_session".into(),
+        name: "desktop_inspect_session".into(),
         arguments_json: "{}".into(),
     });
     request.messages.insert(3, ChatMessage::tool_result("receipt-desktop", "desktop",
@@ -430,7 +430,7 @@ fn verify_mixed_overviews(mut request: ModelRequest, render: impl Fn(&ModelReque
     let wire = render(&request).to_string();
     for retained in [
         "superseded",
-        "inspect_desktop_session",
+        "desktop_inspect_session",
         "SessionHost",
         "UI msg2 n=2 cut=0",
         "collapsed=30",
@@ -468,8 +468,8 @@ fn verify_desktop_replay(mut request: ModelRequest, render: impl Fn(&ModelReques
         "object_kind":"window","snapshot_id":"desktop","token":"window-original-token"
     },"width":20,"height":10}}});
     for (id, tool) in [
-        ("capture", "read_current_screen"),
-        ("recall", "read_conversation_attachment"),
+        ("capture", "desktop_capture_screen"),
+        ("recall", "conversation_read_attachment"),
     ] {
         request.messages.push(ChatMessage::agent_tool_calls(
             format!("action-{id}"),
@@ -543,12 +543,12 @@ fn verify_desktop_definitions(render: impl Fn(&ModelRequest) -> Value) {
         );
         request.tools = desk_diagnose_core::result_model_ids::test_fixtures::request_device_tools(
             &[
-                "execute_ui_actions",
-                "send_background_input",
-                "read_text_file",
-                "browser_take_snapshot",
-                "inspect_desktop_ui",
-                "read_system_info",
+                "desktop_run_ui_actions",
+                "desktop_send_background_input",
+                "file_read_text",
+                "browser_snapshot_page",
+                "desktop_inspect_ui",
+                "system_read_info",
             ],
             multiple,
         );
@@ -561,26 +561,26 @@ fn verify_desktop_definitions(render: impl Fn(&ModelRequest) -> Value) {
             let name = def["name"].as_str().unwrap();
             assert_eq!(
                 schema["properties"].get("target_ref").is_some(),
-                matches!(name, "inspect_desktop_ui" | "read_system_info"),
+                matches!(name, "desktop_inspect_ui" | "system_read_info"),
                 "{name}"
             );
             assert_eq!(
                 schema["required"]
                     .as_array()
                     .is_some_and(|fields| fields.contains(&json!("target_ref"))),
-                multiple && name == "read_system_info",
+                multiple && name == "system_read_info",
                 "{name}"
             );
         }
     }
-    for last in ["send_background_input", "preview_computer_action"] {
+    for last in ["desktop_send_background_input", "desktop_preview_action"] {
         let names = [
-            "execute_ui_actions",
-            "inspect_desktop_session",
-            "inspect_desktop_ui",
-            "launch_application",
-            "list_applications",
-            "read_current_screen",
+            "desktop_run_ui_actions",
+            "desktop_inspect_session",
+            "desktop_inspect_ui",
+            "app_launch",
+            "app_list",
+            "desktop_capture_screen",
             last,
         ];
         let mut system = build_ai_agent_system_message(None);

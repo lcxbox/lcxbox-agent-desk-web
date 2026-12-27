@@ -178,7 +178,7 @@ impl TurnSink for Events {
 fn command(id: &str, command: &str) -> ToolCall {
     ToolCall {
         id: id.into(),
-        name: "exec_command".into(),
+        name: "command_run".into(),
         arguments_json: serde_json::json!({
             "target_ref": "device-1",
             "shell": "bash",

@@ -62,6 +62,7 @@ pub mod schedule;
 pub mod service_status;
 pub use service_status::{ServiceEntry, ServiceStatusOutput, ServiceStatusParams};
 pub mod terminal_complete;
+pub mod tool_names;
 pub mod visual_evidence;
 
 use crate::exec::{CommandClassification, ExecDecision, ExecEffect, ExecIoMode};
@@ -359,133 +360,132 @@ pub enum RiskLevel {
     ToSchema,
 )]
 pub enum Capability {
-    #[serde(rename = "system.info")]
-    SystemInfo,
-    #[serde(rename = "process.list")]
-    ProcessList,
-    #[serde(rename = "network.ports")]
-    NetworkPorts,
-    #[serde(rename = "service.status")]
-    ServiceStatus,
-    #[serde(rename = "container.list")]
-    ContainerList,
-    #[serde(rename = "container.inspect")]
-    ContainerInspect,
-    #[serde(rename = "container.logs")]
-    ContainerLogs,
-    #[serde(rename = "screen.capture.current")]
-    ScreenCaptureCurrent,
-    #[serde(rename = "desktop.session.inspect")]
-    DesktopSessionInspect,
-    #[serde(rename = "desktop.ui.inspect")]
-    DesktopUiInspect,
-    #[serde(rename = "spreadsheet.copy.inspect")]
-    SpreadsheetCopyInspect,
-    #[serde(rename = "spreadsheet.copy.patch.confirmed")]
-    SpreadsheetCopyPatchConfirmed,
-    #[serde(rename = "document.copy.inspect")]
-    DocumentCopyInspect,
-    #[serde(rename = "document.copy.patch.confirmed")]
-    DocumentCopyPatchConfirmed,
-    #[serde(rename = "presentation.copy.inspect")]
-    PresentationCopyInspect,
-    #[serde(rename = "presentation.copy.patch.confirmed")]
-    PresentationCopyPatchConfirmed,
-    #[serde(rename = "spreadsheet.live.inspect")]
-    SpreadsheetLiveInspect,
-    #[serde(rename = "document.live.inspect")]
-    DocumentLiveInspect,
-    #[serde(rename = "presentation.live.inspect")]
-    PresentationLiveInspect,
-    #[serde(rename = "file.metadata.read")]
-    FileMetadataRead,
-    #[serde(rename = "file.content.read")]
-    FileContentRead,
-    #[serde(rename = "spreadsheet.file.inspect")]
-    SpreadsheetFileInspect,
-    #[serde(rename = "spreadsheet.merge.preview")]
-    SpreadsheetMergePreview,
-    #[serde(rename = "spreadsheet.workbook.create.confirmed")]
-    SpreadsheetWorkbookCreateConfirmed,
-    /// Create a new XLSX copy from a retained merge preview with one formula
-    /// cell accepted by the frozen formula AST policy. This is batch file
-    /// generation, not Excel Live mutation.
-    #[serde(rename = "spreadsheet.formula_workbook.create.confirmed")]
-    SpreadsheetFormulaWorkbookCreateConfirmed,
-    #[serde(rename = "word.document.create.confirmed")]
-    WordDocumentCreateConfirmed,
+    #[serde(rename = "system.read.info")]
+    SystemReadInfo,
+    #[serde(rename = "system.list.processes")]
+    SystemListProcesses,
+    #[serde(rename = "system.list.network_ports")]
+    SystemListNetworkPorts,
+    #[serde(rename = "system.list.services")]
+    SystemListServices,
+    #[serde(rename = "system.list.containers")]
+    SystemListContainers,
+    #[serde(rename = "system.inspect.container")]
+    SystemInspectContainer,
+    #[serde(rename = "system.read.container_logs")]
+    SystemReadContainerLogs,
+    #[serde(rename = "desktop.capture.screen")]
+    DesktopCaptureScreen,
+    #[serde(rename = "desktop.inspect.session")]
+    DesktopInspectSession,
+    #[serde(rename = "desktop.inspect.ui")]
+    DesktopInspectUi,
+    #[serde(rename = "spreadsheet.inspect.cell")]
+    SpreadsheetInspectCell,
+    #[serde(rename = "spreadsheet.update.copy.confirmed")]
+    SpreadsheetUpdateCopyConfirmed,
+    #[serde(rename = "document.inspect.file")]
+    DocumentInspectFile,
+    #[serde(rename = "document.replace.copy_body.confirmed")]
+    DocumentReplaceCopyBodyConfirmed,
+    #[serde(rename = "presentation.inspect.file")]
+    PresentationInspectFile,
+    #[serde(rename = "presentation.update.copy.confirmed")]
+    PresentationUpdateCopyConfirmed,
+    #[serde(rename = "spreadsheet.inspect.live")]
+    SpreadsheetInspectLive,
+    #[serde(rename = "document.inspect.live")]
+    DocumentInspectLive,
+    #[serde(rename = "presentation.inspect.live")]
+    PresentationInspectLive,
+    #[serde(rename = "file.list")]
+    FileList,
+    #[serde(rename = "file.read.text")]
+    FileReadText,
+    #[serde(rename = "spreadsheet.inspect.files")]
+    SpreadsheetInspectFiles,
+    #[serde(rename = "spreadsheet.preview.merge")]
+    SpreadsheetPreviewMerge,
+    /// Create a new XLSX copy (plain data or with one formula cell accepted by
+    /// the frozen pure-local formula AST policy). This is batch file generation,
+    /// not Excel Live mutation.
+    #[serde(rename = "spreadsheet.create.file.confirmed")]
+    SpreadsheetCreateFileConfirmed,
+    #[serde(rename = "document.create.report.confirmed")]
+    DocumentCreateReportConfirmed,
     /// Fetch one exact public HTTPS URL supplied verbatim by the owner. The
     /// central provider applies strict connect-time SSRF checks and bounded
     /// content extraction; this capability never reaches the device edge.
-    #[serde(rename = "web.research.fetch")]
-    WebResearchFetch,
+    #[serde(rename = "web.fetch.page")]
+    WebFetchPage,
     /// Search public Web metadata through one server-owned, bounded connector.
     /// The query is an external data egress and therefore needs an explicit
     /// exact-input ExportData grant before the central provider can run.
-    #[serde(rename = "web.research.search")]
-    WebResearchSearch,
-    #[serde(rename = "terminal.output.read")]
-    TerminalOutputRead,
+    #[serde(rename = "web.search")]
+    WebSearch,
+    #[serde(rename = "terminal.read.output")]
+    TerminalReadOutput,
     /// Central-only validation/display of an inert typed action proposal. This
     /// capability never authorizes a device read or mutation transport.
-    #[serde(rename = "agent.action.preview")]
-    AgentActionPreview,
+    #[serde(rename = "desktop.preview.action")]
+    DesktopPreviewAction,
     // Execute capabilities are reserved; their wire shape is frozen.
-    #[serde(rename = "shell.exec.readonly")]
-    ShellExecReadonly,
-    #[serde(rename = "shell.exec.confirmed")]
-    ShellExecConfirmed,
-    #[serde(rename = "desktop.ui.action.confirmed")]
-    DesktopUiActionConfirmed,
-    #[serde(rename = "desktop.input.background.confirmed")]
-    DesktopBackgroundInputConfirmed,
-    #[serde(rename = "desktop.input.fallback.confirmed")]
-    DesktopInputFallbackConfirmed,
-    #[serde(rename = "spreadsheet.live.patch.confirmed")]
-    SpreadsheetLivePatchConfirmed,
-    #[serde(rename = "document.live.patch.confirmed")]
-    DocumentLivePatchConfirmed,
-    #[serde(rename = "presentation.live.patch.confirmed")]
-    PresentationLivePatchConfirmed,
-    #[serde(rename = "file.patch.confirmed")]
-    FilePatchConfirmed,
+    #[serde(rename = "command.run.readonly")]
+    CommandRunReadonly,
+    #[serde(rename = "command.run.confirmed")]
+    CommandRunConfirmed,
+    #[serde(rename = "desktop.run.ui_actions.confirmed")]
+    DesktopRunUiActionsConfirmed,
+    #[serde(rename = "desktop.send.background_input.confirmed")]
+    DesktopSendBackgroundInputConfirmed,
+    #[serde(rename = "desktop.send.raw_input.confirmed")]
+    DesktopSendRawInputConfirmed,
+    #[serde(rename = "spreadsheet.update.live.confirmed")]
+    SpreadsheetUpdateLiveConfirmed,
+    #[serde(rename = "document.replace.live_body.confirmed")]
+    DocumentReplaceLiveBodyConfirmed,
+    #[serde(rename = "presentation.update.live.confirmed")]
+    PresentationUpdateLiveConfirmed,
+    #[serde(rename = "file.update.text.confirmed")]
+    FileUpdateTextConfirmed,
     #[serde(rename = "file.copy.confirmed")]
     FileCopyConfirmed,
-    #[serde(rename = "file.artifact.create.confirmed")]
-    FileArtifactCreateConfirmed,
-    WorkDirectoryCreateConfirmed,
-    #[serde(rename = "communication.local_draft.create.confirmed")]
-    CommunicationLocalDraftCreateConfirmed,
+    #[serde(rename = "file.create.text.confirmed")]
+    FileCreateTextConfirmed,
+    #[serde(rename = "directory.create.confirmed")]
+    DirectoryCreateConfirmed,
+    #[serde(rename = "draft.create.local.confirmed")]
+    DraftCreateLocalConfirmed,
     /// Open the Windows Outlook (new) compose surface with bounded, plain-text
     /// fields and stop for manual review. This may create a cloud-synchronised
     /// draft, but never carries send authority.
-    #[serde(rename = "communication.outlook_new.handoff.confirmed")]
-    CommunicationOutlookNewHandoffConfirmed,
+    #[serde(rename = "draft.prepare.email.confirmed")]
+    DraftPrepareEmailConfirmed,
     /// Read a bounded semantic projection from one browser page already bound
     /// to the current device, OS session, profile and connection revision.
-    #[serde(rename = "browser.page.observe")]
-    BrowserPageObserve,
+    #[serde(rename = "browser.observe")]
+    BrowserObserve,
     /// Open or navigate one browser page to an exact canonical target.
-    #[serde(rename = "browser.page.navigate.confirmed")]
-    BrowserPageNavigateConfirmed,
+    #[serde(rename = "browser.navigate.confirmed")]
+    BrowserNavigateConfirmed,
     /// Generic browser form input, file upload, or activation.
-    #[serde(rename = "browser.input.fallback.confirmed")]
-    BrowserInputFallbackConfirmed,
-    #[serde(rename = "file.delete.confirmed")]
-    FileDeleteConfirmed,
+    #[serde(rename = "browser.input.confirmed")]
+    BrowserInputConfirmed,
+    #[serde(rename = "file.delete.text.confirmed")]
+    FileDeleteTextConfirmed,
     /// Control one complete authorized Wayland output, never an application scope.
-    #[serde(rename = "desktop.output.input.confirmed")]
-    DesktopOutputInputConfirmed,
-    #[serde(rename = "application.list")]
-    ApplicationList,
-    #[serde(rename = "application.launch.confirmed")]
-    ApplicationLaunchConfirmed,
+    #[serde(rename = "desktop.send.output_input.confirmed")]
+    DesktopSendOutputInputConfirmed,
+    #[serde(rename = "app.list")]
+    AppList,
+    #[serde(rename = "app.launch.confirmed")]
+    AppLaunchConfirmed,
     #[serde(rename = "document.preview")]
     DocumentPreview,
     #[serde(rename = "document.convert.confirmed")]
     DocumentConvertConfirmed,
-    #[serde(rename = "skill.bundle.materialize.confirmed")]
-    SkillBundleMaterializeConfirmed,
+    #[serde(rename = "skill.materialize.bundle.confirmed")]
+    SkillMaterializeBundleConfirmed,
 }
 
 // ============================ Operation ============================
@@ -522,53 +522,53 @@ impl OperationInput {
     /// field that could drift from the input.
     ///
     /// Returns `Option` because exec's required capability is **not derivable
-    /// from the input alone**: the `shell.exec.readonly` vs
-    /// `shell.exec.confirmed` split is the output of server-side risk
+    /// from the input alone**: the `command.run.readonly` vs
+    /// `command.run.confirmed` split is the output of server-side risk
     /// classification, not a wire choice. Hard-coding a value here would break
-    /// authz (always returning `ShellExecConfirmed` would reject a user who
-    /// only holds `shell.exec.readonly` before the server could classify the
+    /// authz (always returning `CommandRunConfirmed` would reject a user who
+    /// only holds `command.run.readonly` before the server could classify the
     /// command). Therefore `Exec` returns `None`; callers must use
     /// `required_capability(classification)` after classification.
     pub fn capability(&self) -> Option<Capability> {
         match self {
             OperationInput::ReadContext(rc) => Some(match &rc.kind {
-                ContextKind::SystemInfo(_) => Capability::SystemInfo,
-                ContextKind::ProcessList(_) => Capability::ProcessList,
-                ContextKind::NetworkPorts(_) => Capability::NetworkPorts,
-                ContextKind::ServiceStatus(_) => Capability::ServiceStatus,
-                ContextKind::ContainerList(_) => Capability::ContainerList,
-                ContextKind::ContainerInspect(_) => Capability::ContainerInspect,
-                ContextKind::ContainerLogs(_) => Capability::ContainerLogs,
-                ContextKind::ScreenCaptureCurrent(_) => Capability::ScreenCaptureCurrent,
-                ContextKind::DesktopSessionInspect(_) => Capability::DesktopSessionInspect,
-                ContextKind::DesktopUiInspect(_) => Capability::DesktopUiInspect,
-                ContextKind::SpreadsheetLiveInspect(_) => Capability::SpreadsheetLiveInspect,
-                ContextKind::SpreadsheetCopyInspect(_) => Capability::SpreadsheetCopyInspect,
-                ContextKind::DocumentCopyInspect(_) => Capability::DocumentCopyInspect,
-                ContextKind::DocumentLiveInspect(_) => Capability::DocumentLiveInspect,
-                ContextKind::PresentationCopyInspect(_) => Capability::PresentationCopyInspect,
-                ContextKind::PresentationLiveInspect(_) => Capability::PresentationLiveInspect,
-                ContextKind::FileMetadataInspect(_) => Capability::FileMetadataRead,
-                ContextKind::FileDirectoryResolve(_) => Capability::FileMetadataRead,
-                ContextKind::FileContentRead(_) => Capability::FileContentRead,
-                ContextKind::SpreadsheetFileInspect(_) => Capability::SpreadsheetFileInspect,
-                ContextKind::SpreadsheetMergePreview(_) => Capability::SpreadsheetMergePreview,
+                ContextKind::SystemInfo(_) => Capability::SystemReadInfo,
+                ContextKind::ProcessList(_) => Capability::SystemListProcesses,
+                ContextKind::NetworkPorts(_) => Capability::SystemListNetworkPorts,
+                ContextKind::ServiceStatus(_) => Capability::SystemListServices,
+                ContextKind::ContainerList(_) => Capability::SystemListContainers,
+                ContextKind::ContainerInspect(_) => Capability::SystemInspectContainer,
+                ContextKind::ContainerLogs(_) => Capability::SystemReadContainerLogs,
+                ContextKind::ScreenCaptureCurrent(_) => Capability::DesktopCaptureScreen,
+                ContextKind::DesktopSessionInspect(_) => Capability::DesktopInspectSession,
+                ContextKind::DesktopUiInspect(_) => Capability::DesktopInspectUi,
+                ContextKind::SpreadsheetLiveInspect(_) => Capability::SpreadsheetInspectLive,
+                ContextKind::SpreadsheetCopyInspect(_) => Capability::SpreadsheetInspectCell,
+                ContextKind::DocumentCopyInspect(_) => Capability::DocumentInspectFile,
+                ContextKind::DocumentLiveInspect(_) => Capability::DocumentInspectLive,
+                ContextKind::PresentationCopyInspect(_) => Capability::PresentationInspectFile,
+                ContextKind::PresentationLiveInspect(_) => Capability::PresentationInspectLive,
+                ContextKind::FileMetadataInspect(_) => Capability::FileList,
+                ContextKind::FileDirectoryResolve(_) => Capability::FileList,
+                ContextKind::FileContentRead(_) => Capability::FileReadText,
+                ContextKind::SpreadsheetFileInspect(_) => Capability::SpreadsheetInspectFiles,
+                ContextKind::SpreadsheetMergePreview(_) => Capability::SpreadsheetPreviewMerge,
                 ContextKind::TerminalOutputInspect(_) | ContextKind::TerminalOutputSelection(_) => {
-                    Capability::TerminalOutputRead
+                    Capability::TerminalReadOutput
                 }
-                ContextKind::ApplicationList(_) => Capability::ApplicationList,
-                ContextKind::ApplicationLaunchResolve(_) => Capability::ApplicationList,
+                ContextKind::ApplicationList(_) => Capability::AppList,
+                ContextKind::ApplicationLaunchResolve(_) => Capability::AppList,
                 ContextKind::DocumentPreview(_) | ContextKind::DocumentPreviewPage(_) => {
                     Capability::DocumentPreview
                 }
-                ContextKind::FileContentSearch(_) => Capability::FileContentRead,
+                ContextKind::FileContentSearch(_) => Capability::FileReadText,
             }),
             OperationInput::Exec(_) => None,
         }
     }
 
-    /// Exec capability mapping. The `shell.exec.readonly` vs
-    /// `shell.exec.confirmed` split is **not** derivable from the wire input —
+    /// Exec capability mapping. The `command.run.readonly` vs
+    /// `command.run.confirmed` split is **not** derivable from the wire input —
     /// it is the output of server-side risk classification — so it is resolved
     /// here from a [`CommandClassification`] instead.
     ///
@@ -581,10 +581,10 @@ impl OperationInput {
     pub fn required_capability(classification: &CommandClassification) -> Option<Capability> {
         match (classification.decision, classification.effect) {
             (ExecDecision::ConfirmRequired, Some(ExecEffect::ReadOnly)) => {
-                Some(Capability::ShellExecReadonly)
+                Some(Capability::CommandRunReadonly)
             }
             (ExecDecision::ConfirmRequired, Some(ExecEffect::Mutating)) => {
-                Some(Capability::ShellExecConfirmed)
+                Some(Capability::CommandRunConfirmed)
             }
             _ => None,
         }
@@ -1248,7 +1248,7 @@ mod tests {
                 adapter: Some("lcxbox-openai-tools".into()),
             },
             scope: AgentScope {
-                granted: vec![Capability::ProcessList, Capability::SystemInfo],
+                granted: vec![Capability::SystemListProcesses, Capability::SystemReadInfo],
                 expires_at: Some("2026-06-12T18:00:00Z".into()),
                 policy_name: Some("policy_default".into()),
             },
@@ -1398,17 +1398,91 @@ mod tests {
     fn capability_serializes_to_dotted_names() {
         // Pin the dotted wire form so a future rename is caught.
         assert_eq!(
-            serde_json::to_string(&Capability::ProcessList).unwrap(),
-            "\"process.list\""
+            serde_json::to_string(&Capability::SystemListProcesses).unwrap(),
+            "\"system.list.processes\""
         );
         assert_eq!(
-            serde_json::to_string(&Capability::ScreenCaptureCurrent).unwrap(),
-            "\"screen.capture.current\""
+            serde_json::to_string(&Capability::DesktopCaptureScreen).unwrap(),
+            "\"desktop.capture.screen\""
         );
         assert_eq!(
-            serde_json::to_string(&Capability::ShellExecConfirmed).unwrap(),
-            "\"shell.exec.confirmed\""
+            serde_json::to_string(&Capability::CommandRunConfirmed).unwrap(),
+            "\"command.run.confirmed\""
         );
+        assert_eq!(
+            serde_json::to_string(&Capability::DirectoryCreateConfirmed).unwrap(),
+            "\"directory.create.confirmed\""
+        );
+    }
+
+    #[test]
+    fn capability_wire_names_are_unique_and_match_audit_names() {
+        let all = [
+            Capability::SystemReadInfo,
+            Capability::SystemListProcesses,
+            Capability::SystemListNetworkPorts,
+            Capability::SystemListServices,
+            Capability::SystemListContainers,
+            Capability::SystemInspectContainer,
+            Capability::SystemReadContainerLogs,
+            Capability::DesktopCaptureScreen,
+            Capability::DesktopInspectSession,
+            Capability::DesktopInspectUi,
+            Capability::SpreadsheetInspectCell,
+            Capability::SpreadsheetUpdateCopyConfirmed,
+            Capability::DocumentInspectFile,
+            Capability::DocumentReplaceCopyBodyConfirmed,
+            Capability::PresentationInspectFile,
+            Capability::PresentationUpdateCopyConfirmed,
+            Capability::SpreadsheetInspectLive,
+            Capability::DocumentInspectLive,
+            Capability::PresentationInspectLive,
+            Capability::FileList,
+            Capability::FileReadText,
+            Capability::SpreadsheetInspectFiles,
+            Capability::SpreadsheetPreviewMerge,
+            Capability::SpreadsheetCreateFileConfirmed,
+            Capability::DocumentCreateReportConfirmed,
+            Capability::WebFetchPage,
+            Capability::WebSearch,
+            Capability::TerminalReadOutput,
+            Capability::DesktopPreviewAction,
+            Capability::CommandRunReadonly,
+            Capability::CommandRunConfirmed,
+            Capability::DesktopRunUiActionsConfirmed,
+            Capability::DesktopSendBackgroundInputConfirmed,
+            Capability::DesktopSendRawInputConfirmed,
+            Capability::SpreadsheetUpdateLiveConfirmed,
+            Capability::DocumentReplaceLiveBodyConfirmed,
+            Capability::PresentationUpdateLiveConfirmed,
+            Capability::FileUpdateTextConfirmed,
+            Capability::FileCopyConfirmed,
+            Capability::FileCreateTextConfirmed,
+            Capability::DirectoryCreateConfirmed,
+            Capability::DraftCreateLocalConfirmed,
+            Capability::DraftPrepareEmailConfirmed,
+            Capability::BrowserObserve,
+            Capability::BrowserNavigateConfirmed,
+            Capability::BrowserInputConfirmed,
+            Capability::FileDeleteTextConfirmed,
+            Capability::DesktopSendOutputInputConfirmed,
+            Capability::AppList,
+            Capability::AppLaunchConfirmed,
+            Capability::DocumentPreview,
+            Capability::DocumentConvertConfirmed,
+            Capability::SkillMaterializeBundleConfirmed,
+        ];
+        assert_eq!(all.len(), 53);
+        let mut seen = std::collections::BTreeSet::new();
+        for cap in all {
+            let wire = serde_json::to_value(cap).unwrap();
+            let wire_str = wire.as_str().unwrap();
+            assert_eq!(wire_str, cap.as_str(), "mismatch for {cap:?}");
+            assert!(
+                seen.insert(wire_str.to_owned()),
+                "duplicate capability wire name: {wire_str}"
+            );
+        }
     }
 
     #[test]
@@ -1416,41 +1490,41 @@ mod tests {
         let cases = [
             (
                 ContextKind::SystemInfo(SystemInfoParams::default()),
-                Capability::SystemInfo,
+                Capability::SystemReadInfo,
             ),
             (
                 ContextKind::ProcessList(ProcessListParams::default()),
-                Capability::ProcessList,
+                Capability::SystemListProcesses,
             ),
             (
                 ContextKind::NetworkPorts(NetworkPortsParams::default()),
-                Capability::NetworkPorts,
+                Capability::SystemListNetworkPorts,
             ),
             (
                 ContextKind::ServiceStatus(ServiceStatusParams::default()),
-                Capability::ServiceStatus,
+                Capability::SystemListServices,
             ),
             (
                 ContextKind::ContainerList(ContainerListParams::default()),
-                Capability::ContainerList,
+                Capability::SystemListContainers,
             ),
             (
                 ContextKind::ContainerInspect(ContainerInspectParams::default()),
-                Capability::ContainerInspect,
+                Capability::SystemInspectContainer,
             ),
             (
                 ContextKind::ContainerLogs(ContainerLogsParams::default()),
-                Capability::ContainerLogs,
+                Capability::SystemReadContainerLogs,
             ),
             (
                 ContextKind::ScreenCaptureCurrent(ScreenCaptureParams::default()),
-                Capability::ScreenCaptureCurrent,
+                Capability::DesktopCaptureScreen,
             ),
             (
                 ContextKind::DesktopSessionInspect(computer_use::DesktopSessionInspectParams {
                     include_active_application: true,
                 }),
-                Capability::DesktopSessionInspect,
+                Capability::DesktopInspectSession,
             ),
             (
                 ContextKind::DesktopUiInspect(computer_use::UiInspectParams {
@@ -1467,7 +1541,7 @@ mod tests {
                     max_nodes: 256,
                     max_bytes: 65_536,
                 }),
-                Capability::DesktopUiInspect,
+                Capability::DesktopInspectUi,
             ),
             (
                 ContextKind::FileMetadataInspect(computer_use::FileMetadataInspectParams {
@@ -1487,7 +1561,7 @@ mod tests {
                     max_depth: None,
                     include_ignored_dirs: false,
                 }),
-                Capability::FileMetadataRead,
+                Capability::FileList,
             ),
             (
                 ContextKind::FileContentRead(computer_use::FileContentReadParams::for_file(
@@ -1499,7 +1573,7 @@ mod tests {
                     65_536,
                     computer_use::TextReadSelection::Whole,
                 )),
-                Capability::FileContentRead,
+                Capability::FileReadText,
             ),
             (
                 ContextKind::FileContentSearch(computer_use::FileContentSearchParams {
@@ -1519,7 +1593,7 @@ mod tests {
                     max_bytes: 32_768,
                     include_ignored_dirs: false,
                 }),
-                Capability::FileContentRead,
+                Capability::FileReadText,
             ),
             (
                 ContextKind::TerminalOutputInspect(computer_use::TerminalOutputInspectParams {
@@ -1527,7 +1601,7 @@ mod tests {
                     roots: vec![],
                     max_bytes: 32_768,
                 }),
-                Capability::TerminalOutputRead,
+                Capability::TerminalReadOutput,
             ),
         ];
         for (kind, expected) in cases {

@@ -174,16 +174,16 @@ async fn assigned_run() -> AssignedRun {
         &db,
         &mut root,
         "create",
-        core_tools::CREATE,
-        serde_json::json!({"name":"checker","instructions":"Check the disks"}),
+        desk_agent_protocol::tool_names::SUBAGENT_MANAGE,
+        serde_json::json!({"operation":"create","name":"checker","instructions":"Check the disks"}),
     )
     .await
     .unwrap();
     // A replay of the same call returns its committed result.
     let call = ToolCall {
         id: "create".into(),
-        name: core_tools::CREATE.into(),
-        arguments_json: serde_json::json!({"name":"checker","instructions":"Check the disks"})
+        name: desk_agent_protocol::tool_names::SUBAGENT_MANAGE.into(),
+        arguments_json: serde_json::json!({"operation":"create","name":"checker","instructions":"Check the disks"})
             .to_string(),
     };
     let operation = core_tools::parse_observed(&root, &call, &ToolObservation::default()).unwrap();
@@ -202,8 +202,8 @@ async fn assigned_run() -> AssignedRun {
         &db,
         &mut root,
         "assign",
-        core_tools::ASSIGN,
-        serde_json::json!({"subagent_id":created["subagent_id"],"title":"Disk usage",
+        desk_agent_protocol::tool_names::SUBAGENT_MANAGE_TASK,
+        serde_json::json!({"operation":"assign","subagent_id":created["subagent_id"],"title":"Disk usage",
             "details":"Check the free space","acceptance_criteria":["Report the free space"]}),
     )
     .await
@@ -278,8 +278,8 @@ async fn mailbox_pages_only_executable_children_before_decoding() {
             &db,
             &mut root,
             name,
-            core_tools::CREATE,
-            serde_json::json!({"name":name,"instructions":"Check the disks"}),
+            desk_agent_protocol::tool_names::SUBAGENT_MANAGE,
+            serde_json::json!({"operation":"create","name":name,"instructions":"Check the disks"}),
         )
         .await
         .unwrap();
@@ -287,8 +287,8 @@ async fn mailbox_pages_only_executable_children_before_decoding() {
             &db,
             &mut root,
             &format!("assign-{name}"),
-            core_tools::ASSIGN,
-            serde_json::json!({"subagent_id":created["subagent_id"],"title":"Disk usage",
+            desk_agent_protocol::tool_names::SUBAGENT_MANAGE_TASK,
+            serde_json::json!({"operation":"assign","subagent_id":created["subagent_id"],"title":"Disk usage",
                 "details":"Check the free space","acceptance_criteria":["Report the free space"]}),
         )
         .await
@@ -833,8 +833,8 @@ async fn a_subagent_has_no_main_agent_tools_and_reports_only_its_own_tasks() {
             &db,
             &mut child,
             "child-create",
-            core_tools::CREATE,
-            serde_json::json!({"name":"nested","instructions":"x"}),
+            desk_agent_protocol::tool_names::SUBAGENT_MANAGE,
+            serde_json::json!({"operation":"create","name":"nested","instructions":"x"}),
         )
         .await
         .is_err()
@@ -843,8 +843,8 @@ async fn a_subagent_has_no_main_agent_tools_and_reports_only_its_own_tasks() {
         &db,
         &mut child,
         "child-foreign",
-        core_tools::UPDATE_TASK,
-        serde_json::json!({"task_id":"task-unknown","state":"in_progress","expected_revision":1}),
+        desk_agent_protocol::tool_names::SUBAGENT_REPORT,
+        serde_json::json!({"operation":"update_task","task_id":"task-unknown","state":"in_progress","expected_revision":1}),
     )
     .await
     .unwrap_err();
@@ -853,8 +853,8 @@ async fn a_subagent_has_no_main_agent_tools_and_reports_only_its_own_tasks() {
         &db,
         &mut child,
         "child-start",
-        core_tools::UPDATE_TASK,
-        serde_json::json!({"task_id":assigned.task_id,"state":"in_progress","expected_revision":1}),
+        desk_agent_protocol::tool_names::SUBAGENT_REPORT,
+        serde_json::json!({"operation":"update_task","task_id":assigned.task_id,"state":"in_progress","expected_revision":1}),
     )
     .await
     .unwrap();
@@ -1190,12 +1190,10 @@ async fn main_wake_after_release(adjust: bool) {
 
 #[tokio::test]
 async fn wake_and_fresh_children_compacted_notifications_recall_and_clear_once() {
+    use desk_agent_protocol::tool_names::CONVERSATION_LOAD_HISTORY as LOAD_CONVERSATION_HISTORY_TOOL_NAME;
     use desk_diagnose_core::{
         chat::{ChatMessage, ToolCall},
-        conversation_history::{
-            HistoryLoadContext, HistoryPage, LOAD_CONVERSATION_HISTORY_TOOL_NAME,
-            load_history_page_bounded,
-        },
+        conversation_history::{HistoryLoadContext, HistoryPage, load_history_page_bounded},
         model_context::{
             CompressorProvenanceV1, ContextBuildPlan, PinnedContextPolicy,
             apply_validated_checkpoint, parse_validated_context_summary, plan_model_context,
@@ -1559,7 +1557,7 @@ async fn fork_skill_commits_a_private_child_and_wakes_after_its_report() {
         &db,
         &mut root,
         "fork-call",
-        "load_skill",
+        "skill_load",
         serde_json::json!({"skill_ref":"platform/checker"}),
     )
     .await;
@@ -1736,8 +1734,8 @@ async fn idle_children_are_filtered_in_sql_and_waiting_device_is_discovered() {
         &db,
         &mut root,
         "device-wait",
-        core_tools::CREATE,
-        serde_json::json!({"name": "device-wait", "instructions": "Wait for device"}),
+        desk_agent_protocol::tool_names::SUBAGENT_MANAGE,
+        serde_json::json!({"operation":"create","name": "device-wait", "instructions": "Wait for device"}),
     )
     .await
     .unwrap();

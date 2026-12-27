@@ -17,7 +17,7 @@ mod exemption_tests;
 mod sandbox;
 pub use sandbox::{DeviceExecSandbox, identity_name};
 
-pub const COMMAND_TOOL: &str = crate::exec_tools::EXEC_TOOL_NAME;
+pub const COMMAND_TOOL: &str = crate::tool_names::COMMAND_RUN;
 
 /// Trusted, per-request policy. Never deserialize this from model arguments.
 #[derive(Debug, Clone)]

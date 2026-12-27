@@ -19,7 +19,7 @@ pub(super) fn original(output: &ToolRunOutput, ephemeral: bool) -> DataEnvelope 
         },
         tool_call_id: "c1".into(),
         provider_id: "test.provider".into(),
-        tool_name: "exec_command".into(),
+        tool_name: "command_run".into(),
         source_object_id: "device:c1".into(),
         source_envelope_ids: vec!["original-input".into()],
         sensitivity: Sensitivity::Sensitive,
@@ -41,7 +41,7 @@ pub(super) fn original(output: &ToolRunOutput, ephemeral: bool) -> DataEnvelope 
 
 fn model() -> ScriptModel {
     ScriptModel {
-        turns: RefCell::new([tool_use("c1", "exec_command"), answer("done")].into()),
+        turns: RefCell::new([tool_use("c1", "command_run"), answer("done")].into()),
         requests: Rc::new(RefCell::new(vec![])),
     }
 }
@@ -69,8 +69,8 @@ async fn original_result_preserves_label_without_factory_or_new_input_binding() 
             data_envelope: Some(envelope.clone()),
         }]);
         let reg = vec![mutating_tool(
-            "exec_command",
-            Capability::ShellExecConfirmed,
+            "command_run",
+            Capability::CommandRunConfirmed,
         )];
         let clock = || "2026-08-30T12:00:00Z".to_string();
         let mut user = ChatMessage::text("u", ChatRole::User, "restart it");
@@ -145,8 +145,8 @@ async fn inconsistent_original_result_is_not_saved_acknowledged_or_relabelled() 
             data_envelope: Some(envelope),
         }]);
         let reg = vec![mutating_tool(
-            "exec_command",
-            Capability::ShellExecConfirmed,
+            "command_run",
+            Capability::CommandRunConfirmed,
         )];
         let clock = || "t".to_string();
         let error = run_agent_turn(
@@ -201,8 +201,8 @@ async fn original_result_save_failure_leaves_delivery_unacknowledged() {
         data_envelope: Some(envelope.clone()),
     }]);
     let reg = vec![mutating_tool(
-        "exec_command",
-        Capability::ShellExecConfirmed,
+        "command_run",
+        Capability::CommandRunConfirmed,
     )];
     let clock = || "t".to_string();
     assert!(
@@ -232,10 +232,10 @@ async fn original_result_save_failure_leaves_delivery_unacknowledged() {
 #[tokio::test]
 async fn original_failure_preserves_receipt_reports_failure_and_stops_the_group() {
     let sess = MemSession::default();
-    let mut first = tool_use("c1", "exec_command");
+    let mut first = tool_use("c1", "command_run");
     first.tool_calls.push(ToolCall {
         id: "c2".into(),
-        name: "exec_command".into(),
+        name: "command_run".into(),
         arguments_json: r#"{"shell":"bash","command":"pwd","timeout_ms":10000}"#.into(),
     });
     let model = ScriptModel {
@@ -259,8 +259,8 @@ async fn original_failure_preserves_receipt_reports_failure_and_stops_the_group(
         data_envelope: Some(envelope.clone()),
     }]);
     let reg = vec![mutating_tool(
-        "exec_command",
-        Capability::ShellExecConfirmed,
+        "command_run",
+        Capability::CommandRunConfirmed,
     )];
     let events = Rc::new(RefCell::new(vec![]));
     let clock = || "t".to_string();
@@ -287,7 +287,7 @@ async fn original_failure_preserves_receipt_reports_failure_and_stops_the_group(
         .iter()
         .find(|m| m.tool_call_id.as_deref() == Some("c2"))
         .unwrap();
-    assert!(skipped.text.contains("not executed") && skipped.text.contains("exec_command"));
+    assert!(skipped.text.contains("not executed") && skipped.text.contains("command_run"));
     assert!(
         events
             .borrow()
@@ -332,8 +332,8 @@ async fn original_failure_rejects_corruption_and_never_acks_before_save() {
             data_envelope: Some(envelope),
         }]);
         let reg = vec![mutating_tool(
-            "exec_command",
-            Capability::ShellExecConfirmed,
+            "command_run",
+            Capability::CommandRunConfirmed,
         )];
         let clock = || "t".to_string();
         assert!(

@@ -63,7 +63,7 @@ fn released_pending_calls_hold_the_input_slot() {
     let mut session = PersistedAgentSession::new("root", "owner", "", 1, scope, "now");
     let call = |id: &str| ToolCallRef {
         id: id.into(),
-        name: "read_current_screen".into(),
+        name: "desktop_capture_screen".into(),
         arguments_json: "{}".into(),
     };
     session

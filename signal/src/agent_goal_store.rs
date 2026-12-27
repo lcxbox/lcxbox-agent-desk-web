@@ -2502,7 +2502,7 @@ async fn settle_slice_afterimage(
         GoalSegmentEnd::Control(_) => {
             if let Some(source) = match desk_diagnose_core::goal::latest_call_output(
                 &session.conversation,
-                desk_diagnose_core::goal_tools::CONTROL_GOAL_TOOL_NAME,
+                desk_agent_protocol::tool_names::GOAL_CONTROL,
             ) {
                 Some(output) => crate::schedule_store::ScheduleStore::model_output_source_on(
                     &txn, session, output,

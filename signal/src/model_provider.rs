@@ -182,8 +182,8 @@ impl ModelProviderConfig {
             granted.retain(|capability| {
                 !matches!(
                     capability,
-                    desk_agent_protocol::Capability::ShellExecConfirmed
-                        | desk_agent_protocol::Capability::ShellExecReadonly
+                    desk_agent_protocol::Capability::CommandRunConfirmed
+                        | desk_agent_protocol::Capability::CommandRunReadonly
                 )
             });
         }

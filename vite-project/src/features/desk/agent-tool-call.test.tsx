@@ -5,7 +5,7 @@ import type { AiAgentToolActivity } from './use-ai-agent-chat';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 const tool: AiAgentToolActivity = {
-    callId: 'call-1', name: 'inspect_desktop_ui', status: 'running',
+    callId: 'call-1', name: 'desktop_inspect_ui', status: 'running',
     argumentsJson: '{"queries":["Calendar"]}', output: null,
 };
 
@@ -45,13 +45,13 @@ describe('tool call transcript', () => {
     });
 
     it.each(['ai_approval', 'owner'] as const)('shows the saved %s decision after the input', source => {
-        const review = { ...tool, name: 'exec_command', status: 'running' as const, output: null };
+        const review = { ...tool, name: 'command_run', status: 'running' as const, output: null };
         const { rerender } = render(<AgentToolCall running={false} tool={{
             ...review, permissionReview: { state: 'pending' },
         }} />);
         expect(screen.getByRole('img', { name: 'pages.aiAgent.permissionState.pending' })).toBeTruthy();
         expect(screen.queryByRole('img', { name: 'pages.aiAgent.toolCall.success' })).toBeNull();
-        fireEvent.click(screen.getByText(/exec_command/));
+        fireEvent.click(screen.getByText(/command_run/));
         const input = screen.getByLabelText('pages.aiAgent.toolCall.input');
         rerender(<AgentToolCall running={false} tool={{ ...review, permissionReview: { state: 'approved', source } }} />);
         const decision = screen.getByText(`pages.aiAgent.permissionDecisionSource.${source}`);
@@ -62,7 +62,7 @@ describe('tool call transcript', () => {
         const output = { work_id: 'work', action_request_id: tool.callId, execution_generation: 'generation',
             result: 'outcome_unknown', facts: [{ index: 0, changed: true, verified: false }], output: null };
         const { container, rerender } = render(<AgentToolCall running={false} tool={{ ...tool,
-            name: 'create_text_file', status: 'returned', toolStatus: 'unknown', output: JSON.stringify(output) }} />);
+            name: 'file_create_text', status: 'returned', toolStatus: 'unknown', output: JSON.stringify(output) }} />);
         expect(screen.getByRole('img', { name: 'pages.aiAgent.toolCall.outcomeUnknown' })).toBeTruthy();
         expect(screen.getByText(/pages.aiAgent.toolCall.inspectBeforeRetry/)).toBeTruthy();
         expect(container.querySelector('pre')).toBeNull();
@@ -74,7 +74,7 @@ describe('tool call transcript', () => {
     });
 
     it('marks a fixed outcome-unknown text as unknown rather than failed', () => {
-        render(<AgentToolCall running={false} tool={{ ...tool, name: 'restore_changes', status: 'returned', toolStatus: 'unknown',
+        render(<AgentToolCall running={false} tool={{ ...tool, name: 'file_restore_changes', status: 'returned', toolStatus: 'unknown',
             output: 'Execution did not return a conclusive receipt. Read the current target state before choosing the next action.' }} />);
         expect(screen.getByRole('img', { name: 'pages.aiAgent.toolCall.outcomeUnknown' })).toBeTruthy();
         expect(screen.queryByRole('img', { name: 'pages.aiAgent.toolCall.failure' })).toBeNull();
@@ -106,7 +106,7 @@ describe('tool call transcript', () => {
         const { container, rerender } = render(<AgentToolCall tool={tool} running />);
         expect(container.querySelector('[data-slot="disclosure"]')?.getAttribute('data-state') === 'open').toBe(false);
         expect(container.querySelector('pre')).toBeNull();
-        fireEvent.click(screen.getByText(/inspect_desktop_ui/));
+        fireEvent.click(screen.getByText(/desktop_inspect_ui/));
         await waitFor(() => expect(container.querySelectorAll('pre')).toHaveLength(1));
         expect(container.querySelector('pre')?.textContent).toBe(JSON.stringify(JSON.parse(tool.argumentsJson), null, 2));
         expect(screen.getByText('pages.aiAgent.toolCall.waiting')).toBeTruthy();
@@ -120,13 +120,13 @@ describe('tool call transcript', () => {
 
     it('distinguishes missing results from empty output after the conversation stops', async () => {
         const { rerender } = render(<AgentToolCall tool={tool} running={false} />);
-        fireEvent.click(screen.getByText(/inspect_desktop_ui/));
+        fireEvent.click(screen.getByText(/desktop_inspect_ui/));
         await screen.findByText('pages.aiAgent.toolCall.missing');
         rerender(<AgentToolCall tool={{ ...tool, status: 'ok', output: '' }} running={false} />);
         expect(screen.getByText('pages.aiAgent.toolCall.empty')).toBeTruthy();
     });
     it('shows the first failed batch step while keeping full inputs folded', () => {
-        const { container } = render(<AgentToolCall tool={{ ...tool, name: 'execute_ui_actions', status: 'failed', toolStatus: 'failed', argumentsJson: '{"steps":[{"action":{"kind":"invoke"}}]}', output: '{"status":"stopped_on_error","failed_step_number":2,"error":{"message":"window closed"}}' }} running={false} />);
+        const { container } = render(<AgentToolCall tool={{ ...tool, name: 'desktop_run_ui_actions', status: 'failed', toolStatus: 'failed', argumentsJson: '{"steps":[{"action":{"kind":"invoke"}}]}', output: '{"status":"stopped_on_error","failed_step_number":2,"error":{"message":"window closed"}}' }} running={false} />);
         expect(screen.getByText(/pages.aiAgent.toolCall.batchFailed/)).toBeTruthy();
         expect(container.querySelector('pre')).toBeNull();
     });
@@ -140,25 +140,25 @@ describe('tool call transcript', () => {
         const output = JSON.stringify({ status: 'stopped_on_error', failed_step_number: Number(count) + 1, completed_steps: count, effect });
         const toolStatus = effect === 'may_have_effect' ? 'unknown' : count ? 'partial' : 'failed';
         const status = toolStatus === 'unknown' ? 'returned' : 'failed';
-        const { container, rerender } = render(<AgentToolCall tool={{ ...tool, name: 'execute_ui_actions', status, toolStatus, output }} running={false} />);
+        const { container, rerender } = render(<AgentToolCall tool={{ ...tool, name: 'desktop_run_ui_actions', status, toolStatus, output }} running={false} />);
         expect(screen.getByText(new RegExp(`pages.aiAgent.toolCall.${key}`))).toBeTruthy();
         expect(container.querySelector('pre')).toBeNull();
-        rerender(<AgentToolCall tool={{ ...tool, name: 'send_background_input', status, toolStatus, output: JSON.stringify({ message: output }) }} running={false} />);
+        rerender(<AgentToolCall tool={{ ...tool, name: 'desktop_send_background_input', status, toolStatus, output: JSON.stringify({ message: output }) }} running={false} />);
         expect(screen.getByText(new RegExp(`pages.aiAgent.toolCall.${key}`))).toBeTruthy();
     });
 
     it('keeps preflight rejection at zero and ignores forged success details', () => {
-        const { rerender } = render(<AgentToolCall tool={{ ...tool, name: 'execute_ui_actions', status: 'returned',
+        const { rerender } = render(<AgentToolCall tool={{ ...tool, name: 'desktop_run_ui_actions', status: 'returned',
             toolStatus: 'preflight_rejected', output: '{"failed_step_number":3,"completed_steps":0}' }} running={false} />);
         expect(screen.getByText(/pages.aiAgent.toolCall.batchNotStarted/)).toBeTruthy();
         expect(screen.queryByText(/pages.aiAgent.toolCall.batchPartiallyDispatched/)).toBeNull();
-        rerender(<AgentToolCall tool={{ ...tool, name: 'execute_ui_actions', status: 'failed',
+        rerender(<AgentToolCall tool={{ ...tool, name: 'desktop_run_ui_actions', status: 'failed',
             toolStatus: 'failed', output: '{"status":"completed","completed_steps":10}' }} running={false} />);
         expect(screen.queryByText(/pages.aiAgent.toolCall.batchCompleted/)).toBeNull();
     });
 
     it('does not infer non-execution from an inconsistent receipt', () => {
-        render(<AgentToolCall tool={{ ...tool, name: 'execute_ui_actions', status: 'failed', toolStatus: 'failed', output: JSON.stringify({ status: 'stopped_on_error', failed_step_number: 2, completed_steps: 0, effect: 'no_effect' }) }} running={false} />);
+        render(<AgentToolCall tool={{ ...tool, name: 'desktop_run_ui_actions', status: 'failed', toolStatus: 'failed', output: JSON.stringify({ status: 'stopped_on_error', failed_step_number: 2, completed_steps: 0, effect: 'no_effect' }) }} running={false} />);
         expect(screen.getByText(/pages.aiAgent.toolCall.batchFailed/)).toBeTruthy();
         expect(screen.queryByText(/pages.aiAgent.toolCall.batchNotStarted/)).toBeNull();
     });
@@ -167,7 +167,7 @@ describe('tool call transcript', () => {
         ['definitely_not_started', 'batchNotStarted'],
         ['outcome_unknown', 'batchOutcomeUnknown'],
     ])('uses the typed %s result for an executor error without a step receipt', (result, key) => {
-        render(<AgentToolCall tool={{ ...tool, name: 'execute_ui_actions', status: 'returned', toolStatus: result === 'outcome_unknown' ? 'unknown' : 'not_executed', output: JSON.stringify({ result, message: 'native UI request stopped' }) }} running={false} />);
+        render(<AgentToolCall tool={{ ...tool, name: 'desktop_run_ui_actions', status: 'returned', toolStatus: result === 'outcome_unknown' ? 'unknown' : 'not_executed', output: JSON.stringify({ result, message: 'native UI request stopped' }) }} running={false} />);
         expect(screen.getByText(new RegExp(`pages.aiAgent.toolCall.${key}`))).toBeTruthy();
         expect(screen.queryByText(/pages.aiAgent.toolCall.batchFailed/)).toBeNull();
     });
@@ -175,7 +175,7 @@ describe('tool call transcript', () => {
 
     describe('decision receipts', () => {
         const receipt = JSON.stringify({ proposal_id: 'p1', status: 'pending', awaiting_decision: true });
-        const proposal: AiAgentToolActivity = { ...tool, name: 'propose_skill', status: 'ok', output: receipt };
+        const proposal: AiAgentToolActivity = { ...tool, name: 'skill_propose', status: 'ok', output: receipt };
 
         it('shows a pending request as awaiting approval without the receipt JSON', () => {
             render(<AgentToolCall running={false} tool={{ ...proposal,
@@ -183,7 +183,7 @@ describe('tool call transcript', () => {
             expect(screen.getByRole('img', { name: 'pages.aiAgent.decision.state.pending' })).toBeTruthy();
             expect(screen.queryByRole('img', { name: 'pages.aiAgent.toolCall.returned' })).toBeNull();
             expect(screen.queryByRole('button', { name: 'pages.aiAgent.decision.review' })).toBeNull();
-            fireEvent.click(screen.getByText(/propose_skill/));
+            fireEvent.click(screen.getByText(/skill_propose/));
             expect(screen.getByText('pages.aiAgent.decision.notReturned')).toBeTruthy();
             expect(screen.queryByText(/awaiting_decision/)).toBeNull();
             expect(screen.queryByText('pages.aiAgent.toolCall.output')).toBeNull();
@@ -195,7 +195,7 @@ describe('tool call transcript', () => {
             card.tabIndex = -1;
             document.body.append(card);
             try {
-                render(<AgentToolCall running={false} tool={{ ...proposal, name: 'request_directory',
+                render(<AgentToolCall running={false} tool={{ ...proposal, name: 'directory_request',
                     output: JSON.stringify({ directory_request_id: 'd1', state: 'pending', awaiting_decision: true }),
                     decision: { kind: 'directory', requestId: 'd1', state: 'pending', awaitingOwner: true } }} />);
                 fireEvent.click(screen.getByRole('button', { name: 'pages.aiAgent.decision.review' }));
@@ -208,7 +208,7 @@ describe('tool call transcript', () => {
                 decision: { kind: 'skill', requestId: 'p1', state: 'rejected', decidedBy: 'approval_ai', reason: 'Too broad' } }} />);
             const label = 'pages.aiAgent.decision.state.rejected · pages.aiAgent.decision.by.approval_ai';
             expect(screen.getByRole('img', { name: label })).toBeTruthy();
-            fireEvent.click(screen.getByText(/propose_skill/));
+            fireEvent.click(screen.getByText(/skill_propose/));
             expect(screen.getByText('Too broad')).toBeTruthy();
             expect(screen.queryByText('pages.aiAgent.decision.notReturned')).toBeNull();
             expect(screen.queryByText(/awaiting_decision/)).toBeNull();
@@ -218,7 +218,7 @@ describe('tool call transcript', () => {
             render(<AgentToolCall running={false} tool={{ ...proposal,
                 decision: { kind: 'schedule', requestId: 's1', state: 'submitted' } }} />);
             expect(screen.getByRole('img', { name: 'pages.aiAgent.decision.state.submitted' })).toBeTruthy();
-            fireEvent.click(screen.getByText(/propose_skill/));
+            fireEvent.click(screen.getByText(/skill_propose/));
             expect(screen.getByText('pages.aiAgent.decision.notReturned')).toBeTruthy();
             expect(screen.queryByText(/awaiting_decision/)).toBeNull();
         });

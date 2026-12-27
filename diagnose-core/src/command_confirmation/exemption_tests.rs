@@ -209,10 +209,9 @@ fn approve(
             launch_confirmation: None,
             skill_materialize_confirmation: None,
             item_id: "command".into(),
-            provider_id: "system.command".into(),
+            provider_id: "command.exec".into(),
             tool_name: COMMAND_TOOL.into(),
-            expected_effect:
-                desk_agent_protocol::capability_provider::CapabilityEffect::ExecuteCommand,
+            expected_effect: desk_agent_protocol::capability_provider::CapabilityEffect::RunCommand,
             resource_scope: confirmation.resource_scope().unwrap(),
             operation_scope: vec![COMMAND_TOOL.into()],
             export_destinations: vec![],

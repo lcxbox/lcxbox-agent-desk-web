@@ -45,8 +45,8 @@ impl desk_diagnose_core::seam::ModelSeam for SkillRoutingModel {
         self.requests.borrow_mut().push(request);
         let mut turn = if first {
             ModelTurn { stop_reason: StopReason::ToolUse, tool_calls: vec![
-                ToolCall { id: "load-skill".into(), name: desk_diagnose_core::skills::LOAD_TOOL.into(), arguments_json: serde_json::json!({"skill_ref":"issue-analysis"}).to_string() },
-                ToolCall { id: "load-reference".into(), name: desk_diagnose_core::skills::LOAD_TOOL.into(), arguments_json: serde_json::json!({"skill_ref":"issue-analysis","resource":"references/checklist.md"}).to_string() },
+                ToolCall { id: "load-skill".into(), name: desk_agent_protocol::tool_names::SKILL_LOAD.into(), arguments_json: serde_json::json!({"skill_ref":"issue-analysis"}).to_string() },
+                ToolCall { id: "load-reference".into(), name: desk_agent_protocol::tool_names::SKILL_LOAD.into(), arguments_json: serde_json::json!({"skill_ref":"issue-analysis","resource":"references/checklist.md"}).to_string() },
             ], provider_meta: ProviderResponseMeta { stop_reason: StopReason::ToolUse,
                 replay: Some(ReplayDisposition::NotRequired { source_context_key: SourceContextKey::derive(WireProtocol::OpenAiChatCompletions, "test", "test", "test") }), ..Default::default() }, ..Default::default() }
         } else {
@@ -112,7 +112,7 @@ async fn batch_skill_load_projects_first_party_text_and_rechecks_its_original_le
             requests[0]
                 .tools
                 .iter()
-                .any(|tool| tool.name == desk_diagnose_core::skills::LOAD_TOOL)
+                .any(|tool| tool.name == desk_agent_protocol::tool_names::SKILL_LOAD)
         );
         assert!(
             !requests[0]
@@ -368,7 +368,7 @@ async fn setup_with_subscription(
 }
 
 fn call(request_id: &str, number: u64, method: &str) -> ToolCall {
-    ToolCall {id:"read-issue".into(), name:external_tools::TOOL_NAME.into(),
+    ToolCall {id:"read-issue".into(), name:desk_agent_protocol::tool_names::ISSUE_READ.into(),
         arguments_json:serde_json::json!({"request_id":request_id,"tool_ref":access(number).tool_ref(),"args":{"method":method}}).to_string()}
 }
 

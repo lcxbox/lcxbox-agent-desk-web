@@ -7,7 +7,7 @@ fn history() -> Vec<ChatMessage> {
     let mut call = ChatMessage::text("call", ChatRole::Assistant, "");
     call.tool_calls.push(ToolCallRef {
         id: "capture".into(),
-        name: "read_current_screen".into(),
+        name: "desktop_capture_screen".into(),
         arguments_json: "{}".into(),
     });
     let text = json!({"ReadContext":{"ScreenCaptureCurrent":{
@@ -30,7 +30,7 @@ fn history() -> Vec<ChatMessage> {
         },
         provenance: DataProvenance {
             source_provider_id: crate::ai_agent::CURRENT_SCREEN_PROVIDER_ID.into(),
-            source_tool_name: "read_current_screen".into(),
+            source_tool_name: "desktop_capture_screen".into(),
             source_object_id: None,
             source_envelope_ids: vec![],
         },
@@ -65,7 +65,7 @@ fn intact_output_observation_allows_best_effort_without_relabeling() {
     let registry = crate::ai_agent::ai_agent_provider_registry();
     let mut call = crate::chat::ToolCall {
         id: "input".into(),
-        name: crate::ai_agent::linux::OUTPUT_TOOL.into(),
+        name: crate::tool_names::DESKTOP_SEND_OUTPUT_INPUT.into(),
         arguments_json: json!({"target": reference, "action": action}).to_string(),
     };
     for surface in [
@@ -98,7 +98,7 @@ fn output_id_call_preserves_model_input_and_exact_frame() {
     let history = history();
     let original = crate::chat::ToolCall {
         id: "input".into(),
-        name: crate::ai_agent::linux::OUTPUT_TOOL.into(),
+        name: crate::tool_names::DESKTOP_SEND_OUTPUT_INPUT.into(),
         arguments_json: json!({"output_id":"output", "action":{"step":
             desk_agent_protocol::computer_use::RawInputStep::KeyPress {
                 key: desk_agent_protocol::computer_use::RawInputKey::Enter,
@@ -212,7 +212,7 @@ fn altered_or_wrong_source_observations_cannot_supply_output_references() {
                     .as_mut()
                     .unwrap()
                     .provenance
-                    .source_tool_name = "inspect_desktop_ui".into()
+                    .source_tool_name = "desktop_inspect_ui".into()
             }
             2 => history[1].role = ChatRole::User,
             _ => history[0].tool_calls.clear(),

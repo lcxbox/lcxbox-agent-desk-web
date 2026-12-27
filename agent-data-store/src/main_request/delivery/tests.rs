@@ -58,7 +58,7 @@ fn open_call(session: &mut PersistedAgentSession) {
         "",
         vec![ToolCallRef {
             id: "open".into(),
-            name: "wait_for_task".into(),
+            name: "background_wait_task".into(),
             arguments_json: "{}".into(),
         }],
     ));
@@ -383,7 +383,7 @@ fn a_subagent_result_continues_its_dispatching_turn() {
 fn stop_call(id: &str, task: &str) -> ToolCallRef {
     ToolCallRef {
         id: id.into(),
-        name: desk_diagnose_core::wait_tools::STOP_TASK_TOOL_NAME.into(),
+        name: desk_agent_protocol::tool_names::COMMAND_STOP.into(),
         arguments_json: serde_json::json!({ "background_task_id": task }).to_string(),
     }
 }
@@ -396,7 +396,7 @@ fn a_result_is_delivered_on_its_call_or_on_a_stop_of_its_task() {
         "",
         vec![ToolCallRef {
             id: "exec".into(),
-            name: "exec_command".into(),
+            name: "command_run".into(),
             arguments_json: "{}".into(),
         }],
     ));

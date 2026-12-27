@@ -253,7 +253,7 @@ pub async fn stage_bundle_authorized(
                 file_recovery_registration: None,
                 version: AUTHORIZATION_BLOCK_VERSION,
                 scope: AgentScope {
-                    granted: vec![Capability::SkillBundleMaterializeConfirmed],
+                    granted: vec![Capability::SkillMaterializeBundleConfirmed],
                     expires_at: None,
                     policy_name: Some("skill-bundle-staging".into()),
                 },

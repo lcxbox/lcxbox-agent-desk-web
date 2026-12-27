@@ -955,7 +955,7 @@ mod tests {
             capability_id: "command".into(),
             tool_name: "tool".into(),
             tool_schema_version: 1,
-            effect: CapabilityEffect::ExecuteCommand,
+            effect: CapabilityEffect::RunCommand,
             risk_tier: CapabilityRiskTier::R2,
             canonical_input_sha256: "0".repeat(64),
             resources: vec![],

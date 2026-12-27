@@ -44,7 +44,7 @@ async fn owner_deletion_after_a_real_tool_result_blocks_cached_history_reuse() {
     let sessions = session_store(&frame);
     let read = SessionSeam::conversation_search(&sessions)
         .unwrap()
-        .search_conversations(frame.context(), &search_request(&frame))
+        .conversation_search(frame.context(), &search_request(&frame))
         .await
         .unwrap();
     assert!(read.result.hits.iter().any(|hit| hit.source_id == source));
@@ -89,7 +89,7 @@ async fn owner_deletion_after_a_real_tool_result_blocks_cached_history_reuse() {
     assert!(
         SessionSeam::conversation_search(&sessions)
             .unwrap()
-            .search_conversations(frame.context(), &search_request(&frame))
+            .conversation_search(frame.context(), &search_request(&frame))
             .await
             .is_err()
     );
@@ -170,7 +170,7 @@ async fn actual_personal_session_port_searches_native_history_and_replays_the_sa
     let port = SessionSeam::conversation_search(&sessions).unwrap();
     let before = state(&frame).await;
     let read = port
-        .search_conversations(frame.context(), &search_request(&frame))
+        .conversation_search(frame.context(), &search_request(&frame))
         .await
         .unwrap();
     assert_eq!(
@@ -193,7 +193,7 @@ async fn actual_personal_session_port_searches_native_history_and_replays_the_sa
     assert_eq!(stored.queries, before.queries + 1);
     assert_eq!(stored.projections, before.projections + 1);
     let replay = port
-        .search_conversations(frame.context(), &search_request(&frame))
+        .conversation_search(frame.context(), &search_request(&frame))
         .await
         .unwrap();
     assert_eq!(serde_json::to_string(&replay.result).unwrap(), body);
@@ -210,7 +210,7 @@ async fn actual_personal_session_port_reads_the_observed_original_window() {
         serde_json::from_str(&frame.context().tool_call.arguments_json).unwrap();
     let before = state(&frame).await;
     let read = port
-        .read_conversation(frame.context(), &request)
+        .conversation_read(frame.context(), &request)
         .await
         .unwrap();
     assert_eq!(
@@ -265,7 +265,7 @@ async fn temporary_non_agent_and_delegated_contexts_cannot_borrow_a_personal_hos
             session: &changed,
             ..frame.context()
         };
-        assert!(port.search_conversations(context, &request).await.is_err());
+        assert!(port.conversation_search(context, &request).await.is_err());
     }
     assert_eq!(state(&frame).await, before);
 }
@@ -278,7 +278,7 @@ async fn an_unaccepted_native_producer_or_changed_original_arguments_cannot_ente
     assert!(
         SessionSeam::conversation_search(&sessions)
             .unwrap()
-            .search_conversations(frame.context(), &search_request(&frame))
+            .conversation_search(frame.context(), &search_request(&frame))
             .await
             .is_err()
     );
@@ -293,7 +293,7 @@ async fn an_unaccepted_native_producer_or_changed_original_arguments_cannot_ente
     assert!(
         SessionSeam::conversation_search(&sessions)
             .unwrap()
-            .search_conversations(frame.context(), &request)
+            .conversation_search(frame.context(), &request)
             .await
             .is_err()
     );
@@ -317,7 +317,7 @@ async fn the_current_history_switch_is_checked_even_when_the_host_supports_a_por
     assert!(
         tools
             .iter()
-            .any(|tool| tool.name() == data_tools::SEARCH_CONVERSATIONS)
+            .any(|tool| tool.name() == desk_agent_protocol::tool_names::CONVERSATION_SEARCH)
     );
     frame
         .store
@@ -339,7 +339,7 @@ async fn the_current_history_switch_is_checked_even_when_the_host_supports_a_por
     assert!(
         SessionSeam::conversation_search(&sessions)
             .unwrap()
-            .search_conversations(frame.context(), &search_request(&frame))
+            .conversation_search(frame.context(), &search_request(&frame))
             .await
             .is_err()
     );
@@ -353,12 +353,9 @@ async fn the_current_history_switch_is_checked_even_when_the_host_supports_a_por
         true,
         frame.now,
     );
-    assert!(
-        !tools
-            .iter()
-            .any(|tool| tool.name() == data_tools::SEARCH_CONVERSATIONS
-                || tool.name() == data_tools::READ_CONVERSATION)
-    );
+    assert!(!tools.iter().any(|tool| tool.name()
+        == desk_agent_protocol::tool_names::CONVERSATION_SEARCH
+        || tool.name() == desk_agent_protocol::tool_names::CONVERSATION_READ));
 }
 
 #[tokio::test]
@@ -377,7 +374,7 @@ async fn memory_mutation_host_and_context_gates_reject_without_durable_side_effe
         let host = Sessions::new(frame.store.db.clone()).with_client_metadata(None, surface);
         assert!(SessionSeam::memory_mutation(&host).is_none());
         assert!(
-            MemoryMutationSeam::manage_memory(&host, frame.context(), &request)
+            MemoryMutationSeam::memory_manage(&host, frame.context(), &request)
                 .await
                 .is_err()
         );
@@ -393,7 +390,7 @@ async fn memory_mutation_host_and_context_gates_reject_without_durable_side_effe
             _ => changed.trigger_origin = TriggerOrigin::SubAgentMailbox,
         }
         assert!(
-            port.manage_memory(
+            port.memory_manage(
                 AgentDataCall {
                     session: &changed,
                     ..frame.context()
@@ -450,7 +447,7 @@ async fn native_callbacks_refresh_context_without_acquiring_memory_or_history_to
         assert!(
             SessionSeam::conversation_search(&host)
                 .unwrap()
-                .search_conversations(frame.context(), &search_request(&frame))
+                .conversation_search(frame.context(), &search_request(&frame))
                 .await
                 .is_err()
         );
@@ -462,7 +459,7 @@ async fn native_callbacks_refresh_context_without_acquiring_memory_or_history_to
         assert!(
             SessionSeam::memory_mutation(&host)
                 .unwrap()
-                .manage_memory(frame.context(), &request)
+                .memory_manage(frame.context(), &request)
                 .await
                 .is_err()
         );
@@ -519,7 +516,7 @@ async fn explicit_child_wait_keeps_the_original_history_scope_and_budget() {
     );
     let found = SessionSeam::conversation_search(&host)
         .unwrap()
-        .search_conversations(frame.context(), &search_request(&frame))
+        .conversation_search(frame.context(), &search_request(&frame))
         .await
         .unwrap();
     assert!(found.result.hits.iter().any(|hit| hit.source_id == source));

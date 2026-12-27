@@ -167,15 +167,15 @@ export function AgentPermissionRequest({ request, canDecide, disabled = false, b
             {decision && <p className="text-xs text-muted-foreground">
                 {t(`pages.aiAgent.permissionDecisionSource.${decision.source}`)}
             </p>}
-            {request.items.some((item) => ['execute_ui_actions', 'send_background_input', 'send_raw_input'].includes(item.toolName))
-                && ['inspect_desktop_session', 'inspect_desktop_ui'].every((name) => request.items.some((item) => item.toolName === name)) && (
+            {request.items.some((item) => ['desktop_run_ui_actions', 'desktop_send_background_input', 'desktop_send_raw_input'].includes(item.toolName))
+                && ['desktop_inspect_session', 'desktop_inspect_ui'].every((name) => request.items.some((item) => item.toolName === name)) && (
                 <p className="text-xs text-muted-foreground">{t('pages.aiAgent.permissionIncludedDesktopReads')}</p>
             )}
             <div className="space-y-2">
                 {request.items.map((item) => {
                     const decidedItem = decision?.items.find((entry) => entry.itemId === item.itemId);
                     const reason = item.itemId === `included-${item.toolName}`
-                        && ['inspect_desktop_session', 'inspect_desktop_ui'].includes(item.toolName)
+                        && ['desktop_inspect_session', 'desktop_inspect_ui'].includes(item.toolName)
                         ? t('pages.aiAgent.permissionIncludedDesktopReadReason') : permissionReasonLabel(t, item.reason);
                     const defaultItemIds = defaultApprovedItemIds(request);
                     const selected = permissionSelections[request.requestId]
@@ -184,7 +184,7 @@ export function AgentPermissionRequest({ request, canDecide, disabled = false, b
                     const reusableWebHost = isReusableWebHost(item);
                     const commandConfirmation = item.commandConfirmation;
                     const outputBlocked = outputApprovalBlocked(item);
-                    const launchBlocked = item.toolName === 'launch_application' && !validLaunchReview(item.launchConfirmation);
+                    const launchBlocked = item.toolName === 'launch_app' && !validLaunchReview(item.launchConfirmation);
                     const skillMaterializeBlocked = skillMaterializeApprovalBlocked(item);
                     const approvalBlocked = permissionItemApprovalBlocked(item);
                     const edit = permissionEdits[request.requestId]?.[item.itemId]
@@ -195,7 +195,7 @@ export function AgentPermissionRequest({ request, canDecide, disabled = false, b
                         ?? item.operationScope;
                     const scopes = splitBindingFingerprints(item.resourceScope, item.applicationScope?.application_name);
                     // The tool, its effect and its only operation often name the same
-                    // thing (exec_command: "Run command" three times); show it once.
+                    // thing (command_run: "Run command" three times); show it once.
                     // Hidden operations keep no checkbox and are always submitted.
                     const toolLabel = permissionToolLabel(t, item.toolName);
                     const effectLabel = permissionEffectLabel(t, item.expectedEffect, item.toolName);
@@ -233,13 +233,15 @@ export function AgentPermissionRequest({ request, canDecide, disabled = false, b
                                 </div>}
                                 {item.tableConfirmation && <div className="mt-2 space-y-2 text-sm">
                                     <p className="break-all font-medium">{item.tableConfirmation.fileName}</p>
-                                    <p>{t('pages.aiAgent.artifact.rows')} {item.tableConfirmation.rows} · {t('pages.aiAgent.artifact.columns')} {item.tableConfirmation.columns}</p>
-                                    <table className="w-full table-fixed text-left text-xs">
+                                    {item.tableConfirmation.previewId && <p className="break-all font-mono text-xs">preview_id: {item.tableConfirmation.previewId}</p>}
+                                    {item.tableConfirmation.formulaCell && <p className="break-all font-mono text-xs">{item.tableConfirmation.formulaCell.targetCell}: {item.tableConfirmation.formulaCell.formula}</p>}
+                                    {item.tableConfirmation.rows != null && item.tableConfirmation.columns != null && <p>{t('pages.aiAgent.artifact.rows')} {item.tableConfirmation.rows} · {t('pages.aiAgent.artifact.columns')} {item.tableConfirmation.columns}</p>}
+                                    {item.tableConfirmation.sample.length > 0 && <table className="w-full table-fixed text-left text-xs">
                                         <caption>{t('pages.aiAgent.artifact.sample')}</caption>
                                         <tbody>{item.tableConfirmation.sample.map((row, i) => <tr key={i}>
                                             {row.map((cell, j) => <td key={j} className="whitespace-pre-wrap break-all border p-1">{cell}</td>)}
                                         </tr>)}</tbody>
-                                    </table>
+                                    </table>}
                                     <Disclosure title={t('pages.aiAgent.artifact.input')}>
                                         <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-all text-xs">{item.tableConfirmation.inputJson}</pre>
                                     </Disclosure>
@@ -259,7 +261,7 @@ export function AgentPermissionRequest({ request, canDecide, disabled = false, b
                                     {toolLabel}{effectLabel !== toolLabel && <> · {effectLabel}</>}
                                     {item.selectedReadDeviceRef && <> · {t('pages.aiAgent.permissionReadTarget', { target: item.selectedReadDeviceRef })}</>}
                                 </p>
-                                {item.toolName === 'execute_ui_actions' && operationScope.some((operation) =>
+                                {item.toolName === 'desktop_run_ui_actions' && operationScope.some((operation) =>
                                     ['ui:set_value', 'ui:set_range_value', 'ui:set_expanded', 'ui:toggle', 'ui:focus', 'ui:select'].includes(operation)) && (
                                     <p className="mt-1 text-xs text-muted-foreground">{t('pages.aiAgent.localUiCheck')}</p>
                                 )}

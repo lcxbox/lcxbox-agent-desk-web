@@ -237,7 +237,7 @@ describe('agent transcript', () => {
         };
         const readTool = [{
             callId: 'c1',
-            name: 'read_text_file',
+            name: 'file_read_text',
             status: 'completed' as const,
             argumentsJson: JSON.stringify({ directory_request_id: 'd1', relative_path: 'a.log' }),
             output: JSON.stringify({ ReadContext: { FileContentRead: { display_name: 'a.log', content: 'ok' } } }),

@@ -88,28 +88,28 @@ fn two_phase_parse_rejects_unknown_inner_read_kind() {
 #[test]
 fn authorize_respects_granted_set() {
     assert!(authorize(
-        Capability::ProcessList,
+        Capability::SystemListProcesses,
         &default_read_scope().granted
     ));
-    assert!(!authorize(Capability::ProcessList, &[]));
+    assert!(!authorize(Capability::SystemListProcesses, &[]));
     assert!(!authorize(
-        Capability::ScreenCaptureCurrent,
-        &[Capability::SystemInfo]
+        Capability::DesktopCaptureScreen,
+        &[Capability::SystemReadInfo]
     ));
     assert!(authorize(
-        Capability::DesktopSessionInspect,
+        Capability::DesktopInspectSession,
         &default_read_scope().granted
     ));
     assert!(authorize(
-        Capability::DesktopUiInspect,
+        Capability::DesktopInspectUi,
         &default_read_scope().granted
     ));
     assert!(!authorize(
-        Capability::DocumentCopyInspect,
+        Capability::DocumentInspectFile,
         &default_read_scope().granted
     ));
     assert!(!authorize(
-        Capability::DesktopUiActionConfirmed,
+        Capability::DesktopRunUiActionsConfirmed,
         &default_read_scope().granted
     ));
 }
@@ -325,10 +325,10 @@ async fn controller_reads_recheck_scope_and_current_collection_policy_before_for
         assert!(ipc.try_recv().is_err());
     }
     for (kind, capability) in [
-        ("container_logs", Capability::ContainerLogs),
-        ("container_inspect", Capability::ContainerInspect),
-        ("screen_capture_current", Capability::ScreenCaptureCurrent),
-        ("container_list", Capability::ContainerList),
+        ("container_logs", Capability::SystemReadContainerLogs),
+        ("container_inspect", Capability::SystemInspectContainer),
+        ("screen_capture_current", Capability::DesktopCaptureScreen),
+        ("container_list", Capability::SystemListContainers),
     ] {
         let request = frame(kind, serde_json::json!({"container_id":"sample"}));
         for allow in [false, true, false] {
@@ -356,8 +356,8 @@ async fn controller_reads_recheck_scope_and_current_collection_policy_before_for
                 .await
                 .unwrap();
             let allowed = match capability {
-                Capability::ContainerList => true,
-                Capability::ScreenCaptureCurrent => !allow,
+                Capability::SystemListContainers => true,
+                Capability::DesktopCaptureScreen => !allow,
                 _ => allow,
             };
             if allowed {

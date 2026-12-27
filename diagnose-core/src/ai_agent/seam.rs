@@ -448,22 +448,22 @@ pub trait MemorySeam {
         maximum_bytes: usize,
         now_unix_ms: u64,
     ) -> Result<CurrentMemoryBlock, AgentError>;
-    async fn read_memories(
+    async fn memory_read(
         &self,
         context: AgentDataCall<'_>,
         request: &MemoryReadRequest,
     ) -> Result<AgentDataRead<MemoryReadResult>, AgentError>;
-    async fn search_memories(
+    async fn memory_search(
         &self,
         context: AgentDataCall<'_>,
         request: &MemorySearchRequest,
     ) -> Result<AgentDataRead<MemorySearchResult>, AgentError>;
-    async fn read_memory_history(
+    async fn memory_read_history(
         &self,
         context: AgentDataCall<'_>,
         request: &MemoryHistoryRequest,
     ) -> Result<AgentDataRead<MemoryHistoryResult>, AgentError>;
-    async fn read_memory_source(
+    async fn memory_read_source(
         &self,
         context: AgentDataCall<'_>,
         source_id: &str,
@@ -473,7 +473,7 @@ pub trait MemorySeam {
 /// Mutation authority is independent of access to already saved facts.
 #[async_trait(?Send)]
 pub trait MemoryMutationSeam {
-    async fn manage_memory(
+    async fn memory_manage(
         &self,
         context: AgentDataCall<'_>,
         request: &MemoryWriteRequest,
@@ -489,12 +489,12 @@ pub trait MemoryMutationSeam {
 
 #[async_trait(?Send)]
 pub trait ConversationSearchSeam {
-    async fn search_conversations(
+    async fn conversation_search(
         &self,
         context: AgentDataCall<'_>,
         request: &ConversationSearchRequest,
     ) -> Result<AgentDataRead<ConversationSearchResult>, AgentError>;
-    async fn read_conversation(
+    async fn conversation_read(
         &self,
         context: AgentDataCall<'_>,
         request: &ConversationReadRequest,

@@ -31,8 +31,8 @@ fn page(n: usize) -> ModelRequest {
             "",
             vec![ToolCallRef {
                 id: "same-id".into(),
-                name: tools::LIST_TASKS.into(),
-                arguments_json: "{}".into(),
+                name: crate::tool_names::SUBAGENT_LIST.into(),
+                arguments_json: r#"{"target":"tasks"}"#.into(),
             }],
         )
         .with_turn_id(id);
@@ -52,7 +52,7 @@ fn page(n: usize) -> ModelRequest {
             projection::envelope(
                 &result_id,
                 &content,
-                tools::LIST_TASKS,
+                crate::tool_names::SUBAGENT_LIST,
                 std::slice::from_ref(owner.data_envelope.as_ref().unwrap()),
             )
             .unwrap(),
@@ -135,7 +135,7 @@ fn only_uninterrupted_main_turn_accepts_a_matching_reply() {
     session.trigger_origin = crate::session::TriggerOrigin::User;
     reply.tool_calls.push(ToolCall {
         id: "wait".into(),
-        name: tools::WAIT_UPDATES.into(),
+        name: crate::tool_names::SUBAGENT_WAIT.into(),
         arguments_json: "{}".into(),
     });
     assert!(accepted_tasks(&session, &reply).is_empty());

@@ -61,7 +61,7 @@
       "conversation_id": "conversation-1",
       "locale": "en-US",
       "selected_capability_ids": [
-        "desktop.session.inspect"
+        "desktop.inspect.session"
       ],
       "selected_attachment_ids": [
         "attachment-1"
@@ -105,7 +105,7 @@
       "request_id": "request-1",
       "seq": 4,
       "kind": "tool_started",
-      "tool_name": "read_system_info",
+      "tool_name": "system_read_info",
       "tool_arguments_json": "{}",
       "tool_call_id": "call-1",
       "awaiting_approval": false
@@ -162,13 +162,13 @@
     "generated_at_unix_ms": 1788086400000,
     "entries": [
       {
-        "provider_id": "desktop",
-        "provider_display_name_key": "agent.provider.desktop",
+        "provider_id": "desktop.session",
+        "provider_display_name_key": "agent.provider.desktop.session",
         "provider_version": 1,
         "capability": {
-          "capability_id": "desktop.session.inspect",
-          "tool_name": "read_desktop_session",
-          "display_name_key": "agent.capability.desktopSession",
+          "capability_id": "desktop.inspect.session",
+          "tool_name": "desktop_inspect_session",
+          "display_name_key": "agent.capability.desktop_inspect_session",
           "input_schema_version": 1,
           "output_schema_version": 1,
           "effect": "read_device",
@@ -223,7 +223,7 @@
     "conversation_id": "conversation-1",
     "client_request_id": "context-request-1",
     "selected_capability_ids": [
-      "desktop.session.inspect"
+      "desktop.inspect.session"
     ]
   },
   "context_updated": {
@@ -290,9 +290,9 @@
         "items": [
           {
             "itemId": "permission-item-1",
-            "providerId": "shell",
-            "toolName": "exec_command",
-            "expectedEffect": "execute_command",
+            "providerId": "command.exec",
+            "toolName": "command_run",
+            "expectedEffect": "run_command",
             "resourceScope": [
               "device-1"
             ],
@@ -314,10 +314,10 @@
         "deviceId": "device-1",
         "taskId": "task-1",
         "callId": "call-1",
-        "providerId": "shell",
-        "capabilityId": "shell.command.execute",
-        "toolName": "exec_command",
-        "effect": "execute_command",
+        "providerId": "command.exec",
+        "capabilityId": "command.run",
+        "toolName": "command_run",
+        "effect": "run_command",
         "state": "running",
         "progressSequence": 2,
         "supportsCancel": true,
@@ -329,9 +329,9 @@
       {
         "grantId": "grant-1",
         "inputRevision": 3,
-        "providerId": "shell",
-        "capabilityId": "shell.command.execute",
-        "toolName": "exec_command",
+        "providerId": "command.exec",
+        "capabilityId": "command.run",
+        "toolName": "command_run",
         "riskTier": "r3",
         "resourceScope": [
           "device-1"

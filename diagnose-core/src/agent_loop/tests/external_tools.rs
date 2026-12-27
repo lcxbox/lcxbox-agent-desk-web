@@ -1,5 +1,5 @@
 use super::*;
-use crate::external_tools::{IssueAccess, IssueTarget, TOOL_NAME};
+use crate::external_tools::{IssueAccess, IssueTarget};
 use crate::seam::{ReadOutcome, ToolOutputFormat};
 
 struct IssueTools {
@@ -64,7 +64,7 @@ async fn external_issue_read_uses_host_port_without_device_grants_and_rejects_wr
                 internal: false,
             },
         };
-        let mut turn = tool_use("read-issue", TOOL_NAME);
+        let mut turn = tool_use("read-issue", crate::tool_names::ISSUE_READ);
         turn.tool_calls[0].arguments_json =
             serde_json::json!({"tool_ref":selected.tool_ref(), "args":{"method":method}})
                 .to_string();
@@ -91,7 +91,12 @@ async fn external_issue_read_uses_host_port_without_device_grants_and_rejects_wr
         assert_eq!(result, LoopOutcome::Answered("done".into()));
         assert_eq!(tools.reads.borrow().len(), usize::from(method == "get"));
         let requests = model.requests.borrow();
-        assert!(requests[0].tools.iter().any(|tool| tool.name == TOOL_NAME));
+        assert!(
+            requests[0]
+                .tools
+                .iter()
+                .any(|tool| tool.name == crate::tool_names::ISSUE_READ)
+        );
         assert!(
             requests[1]
                 .messages

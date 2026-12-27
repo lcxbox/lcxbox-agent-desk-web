@@ -26,11 +26,11 @@ function input(): ObservationRecord {
 }
 
 it('shows a pre-dispatch limit separately from input rejection', () => {
-    const record: ObservationRecord = { ...input(), tool: 'read_text_file', outcome: 'blocked',
+    const record: ObservationRecord = { ...input(), tool: 'file_read_text', outcome: 'blocked',
         input_conclusion: null, input_issue: 'repeat_limit', permission: 'not_reached',
         correction_group: null, correction_group_root: null, correction_input: null, correction_status: 'uncorrelated' };
     render(<ObservationDetails record={record} expanded select={vi.fn()}/>);
-    expect(screen.getByRole('button', { name: /read_text_file · Blocked before dispatch/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /file_read_text · Blocked before dispatch/ })).toBeTruthy();
     expect(screen.getByText('Tool call limit reached for this turn')).toBeTruthy();
 });
 

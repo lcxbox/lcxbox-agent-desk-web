@@ -534,7 +534,7 @@ fn control_display_witness(
             && message
                 .tool_calls
                 .iter()
-                .any(|call| call.name == desk_diagnose_core::goal_tools::CONTROL_GOAL_TOOL_NAME)
+                .any(|call| call.name == desk_agent_protocol::tool_names::GOAL_CONTROL)
             && proof.bind_visible_message(message).is_ok()
     })
 }

@@ -33,7 +33,7 @@ impl SignalAiAgentTools {
         authority_expiry: u64,
         candidates: Vec<UiRetirementTarget>,
     ) -> Result<ToolRunOutput, ProviderInvokeError> {
-        if call.name == WEB_FETCH_TOOL_NAME {
+        if call.name == WEB_FETCH_PAGE {
             let validated = validate_fetch_arguments(call)?;
             let max_fetch_bytes = crate::web_research_policy::max_fetch_bytes(&self.db).await;
             return desk_diagnose_core::future::boxed(|| async {
@@ -42,7 +42,7 @@ impl SignalAiAgentTools {
             .await
             .map_err(Into::into);
         }
-        if call.name == WEB_SEARCH_TOOL_NAME {
+        if call.name == WEB_SEARCH {
             let validated = validate_search_arguments(call)?;
             let config =
                 desk_diagnose_core::future::boxed(|| async { self.current_search_config().await })
@@ -55,13 +55,13 @@ impl SignalAiAgentTools {
         }
         let (capability, mut input) = build_read_operation(call)?;
         let live_target = match capability {
-            desk_agent_protocol::Capability::SpreadsheetLiveInspect => {
+            desk_agent_protocol::Capability::SpreadsheetInspectLive => {
                 self.selected_live_spreadsheet.clone()
             }
-            desk_agent_protocol::Capability::DocumentLiveInspect => {
+            desk_agent_protocol::Capability::DocumentInspectLive => {
                 self.selected_live_document.clone()
             }
-            desk_agent_protocol::Capability::PresentationLiveInspect => {
+            desk_agent_protocol::Capability::PresentationInspectLive => {
                 self.selected_live_presentation.clone()
             }
             _ => None,
@@ -69,9 +69,9 @@ impl SignalAiAgentTools {
         if self.selected_device_fence.is_none()
             && matches!(
                 capability,
-                desk_agent_protocol::Capability::SpreadsheetLiveInspect
-                    | desk_agent_protocol::Capability::DocumentLiveInspect
-                    | desk_agent_protocol::Capability::PresentationLiveInspect
+                desk_agent_protocol::Capability::SpreadsheetInspectLive
+                    | desk_agent_protocol::Capability::DocumentInspectLive
+                    | desk_agent_protocol::Capability::PresentationInspectLive
             )
             && !desk_diagnose_core::input_read_context::object_read::is_batch_document_read(
                 &call.name,
@@ -87,19 +87,19 @@ impl SignalAiAgentTools {
             })?;
             input = OperationInput::ReadContext(ReadContextInput {
                 kind: match capability {
-                    desk_agent_protocol::Capability::SpreadsheetLiveInspect => {
+                    desk_agent_protocol::Capability::SpreadsheetInspectLive => {
                         ContextKind::SpreadsheetLiveInspect(LiveDocumentInspectParams {
                             target: Some(target),
                             max_bytes: 256 * 1024,
                         })
                     }
-                    desk_agent_protocol::Capability::DocumentLiveInspect => {
+                    desk_agent_protocol::Capability::DocumentInspectLive => {
                         ContextKind::DocumentLiveInspect(LiveDocumentInspectParams {
                             target: Some(target),
                             max_bytes: 256 * 1024,
                         })
                     }
-                    desk_agent_protocol::Capability::PresentationLiveInspect => {
+                    desk_agent_protocol::Capability::PresentationInspectLive => {
                         ContextKind::PresentationLiveInspect(LiveDocumentInspectParams {
                             target: Some(target),
                             max_bytes: 256 * 1024,
@@ -514,7 +514,7 @@ mod tests {
             serde_json::to_vec(&output).unwrap().len() - serde_json::to_vec(typed).unwrap().len();
         for requested in [32_768_usize, 65_536, 262_144] {
             let call = ToolCall {
-                name: "inspect_desktop_ui".into(),
+                name: "desktop_inspect_ui".into(),
                 id: "read".into(),
                 arguments_json: serde_json::json!({"query":"Save", "max_bytes":requested})
                     .to_string(),

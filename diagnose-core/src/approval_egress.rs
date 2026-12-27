@@ -754,7 +754,7 @@ pub(crate) fn is_completed_history_receipt(
         && !is_historical_permission_pause_result(message)
         && matches!(
             source.provenance.source_tool_name.as_str(),
-            crate::exec_tools::EXEC_TOOL_NAME | crate::wait_tools::WAIT_TOOL_NAME
+            crate::tool_names::COMMAND_RUN | crate::tool_names::BACKGROUND_WAIT_TASK
         )
         && ((message.tool_ok.is_some() && message.background_task_id.is_none()) || typed_completion)
         && !message.background_task_id.as_ref().is_some_and(|id| {
@@ -772,9 +772,9 @@ pub(crate) fn is_completed_history_receipt(
                             // A command that settled within `stop_task` is
                             // recorded as that call's result under the
                             // command's own receipt.
-                            || (call.name == crate::wait_tools::STOP_TASK_TOOL_NAME
+                            || (call.name == crate::tool_names::COMMAND_STOP
                                 && source.provenance.source_tool_name
-                                    == crate::exec_tools::EXEC_TOOL_NAME))
+                                    == crate::tool_names::COMMAND_RUN))
                 })
         })
 }
@@ -900,7 +900,7 @@ mod tests {
             "",
             vec![crate::chat::ToolCallRef {
                 id: "read".into(),
-                name: crate::conversation_attachment::READ_ATTACHMENT_TOOL.into(),
+                name: crate::tool_names::CONVERSATION_READ_ATTACHMENT.into(),
                 arguments_json: "{}".into(),
             }],
         );
@@ -948,7 +948,7 @@ mod tests {
             "",
             vec![ToolCallRef {
                 id: "command-call".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: r#"{"shell":"powershell","command":"Get-Date"}"#.into(),
             }],
         );
@@ -971,12 +971,12 @@ mod tests {
         device_id: &str,
     ) -> Result<AuthorizedApprovalReview, ApprovalReviewError> {
         let action_json = r#"{"shell":"powershell","command":"Get-Date"}"#;
-        let descriptor_json = r#"{"tool_name":"exec_command","provider_id":"manager.exec"}"#;
+        let descriptor_json = r#"{"tool_name":"command_run","provider_id":"manager.exec"}"#;
         authorize_action(
             session,
             source,
             device_id,
-            "exec_command",
+            "command_run",
             action_json,
             descriptor_json,
         )
@@ -1090,7 +1090,7 @@ mod tests {
             "",
             vec![ToolCallRef {
                 id: "inspect".into(),
-                name: "inspect_desktop_ui".into(),
+                name: "desktop_inspect_ui".into(),
                 arguments_json: json!({"root":app,"focused_only":true}).to_string(),
             }],
         );
@@ -1120,7 +1120,7 @@ mod tests {
             other.data_envelope = Some(envelope_for(&other, Sensitivity::UserContent));
             session.conversation.push(other);
         }
-        let tool = "send_background_input";
+        let tool = "desktop_send_background_input";
         let action=json!({"application":app,"target":window,"steps":[{"kind":"type_text","text":"hello"}]}).to_string();
         agent.tool_calls[0].name = tool.into();
         agent.tool_calls[0].arguments_json = action.clone();
@@ -1135,7 +1135,7 @@ mod tests {
             "device",
             tool,
             &action,
-            r#"{"tool_name":"send_background_input","provider_id":"device.computer"}"#,
+            r#"{"tool_name":"desktop_send_background_input","provider_id":"device.computer"}"#,
         )
         .unwrap();
         let request = authorized.model_request(&candidate).unwrap();
@@ -1208,14 +1208,14 @@ mod tests {
             request_id: "command-request".into(),
         };
         let action_json = r#"{"shell":"bash","command":"curl -H \"Authorization: Bearer <secret:abcdefghijklmnop>\" -u \"u:<secret:bcdefghijklmnopq>\" https://api.example.com"}"#;
-        let descriptor_json = r#"{"tool_name":"exec_command","provider_id":"manager.exec"}"#;
+        let descriptor_json = r#"{"tool_name":"command_run","provider_id":"manager.exec"}"#;
         let mut candidate = crate::approval_review::source_review_candidate_for_device(
             SourceReviewInput {
                 session: &session,
                 delegation: &delegation,
                 goal: None,
                 source: source.clone(),
-                tool_name: "exec_command",
+                tool_name: "command_run",
                 descriptor_json,
                 risk: CapabilityRiskTier::R3,
                 input_kind: ApprovalInputKind::ExactCall,
@@ -1244,7 +1244,7 @@ mod tests {
             tool_call_id: "command-call",
             turn_id: "turn",
             lease_token: session.lease_token,
-            tool_name: "exec_command",
+            tool_name: "command_run",
             action_json,
             descriptor_json,
             risk: CapabilityRiskTier::R3,
@@ -1425,7 +1425,7 @@ mod tests {
             "",
             vec![ToolCallRef {
                 id: "completed-call".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: "{}".into(),
             }],
         );
@@ -1442,7 +1442,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .provenance
-            .source_tool_name = "exec_command".into();
+            .source_tool_name = "command_run".into();
         receipt
             .data_envelope
             .as_mut()
@@ -1510,7 +1510,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .provenance
-            .source_tool_name = "exec_command".into();
+            .source_tool_name = "command_run".into();
         message
             .data_envelope
             .as_mut()
@@ -1530,13 +1530,13 @@ mod tests {
         );
     }
 
-    /// A command that settled within `stop_task` is recorded under its own
+    /// A command that settled within `command_stop` is recorded under its own
     /// receipt as the stop call's result; it stays reviewable after its
     /// window like the command's own completion. Another tool's call does not
     /// adopt a command receipt.
     #[test]
     fn a_command_receipt_settled_by_stop_task_outlives_its_window() {
-        for (tool, kept) in [("stop_task", true), ("read_task_output", false)] {
+        for (tool, kept) in [("command_stop", true), ("command_read_output", false)] {
             let mut session = source_review_session();
             let mut parent = ChatMessage::agent_tool_calls(
                 "old-call",
@@ -1556,7 +1556,7 @@ mod tests {
             receipt.tool_ok = Some(true);
             receipt.data_envelope = Some(envelope_for(&receipt, Sensitivity::Sensitive));
             let envelope = receipt.data_envelope.as_mut().unwrap();
-            envelope.provenance.source_tool_name = "exec_command".into();
+            envelope.provenance.source_tool_name = "command_run".into();
             envelope.retention.expires_at_unix_ms = Some(1);
             session.conversation.extend([parent, receipt]);
             let source = ApprovalSource::ConcreteCall {
@@ -2008,7 +2008,7 @@ mod tests {
             "",
             vec![ToolCallRef {
                 id: "command-call".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: r#"{"shell":"powershell","command":"Get-Date"}"#.into(),
             }],
         );
@@ -2019,13 +2019,13 @@ mod tests {
             work_id: "12".into(),
         };
         let action_json = r#"{"shell":"powershell","command":"Get-Date"}"#;
-        let descriptor_json = r#"{"tool_name":"exec_command","provider_id":"manager.exec"}"#;
+        let descriptor_json = r#"{"tool_name":"command_run","provider_id":"manager.exec"}"#;
         let candidate = source_review_candidate(SourceReviewInput {
             session: &session,
             delegation: &delegation,
             goal: None,
             source: source.clone(),
-            tool_name: "exec_command",
+            tool_name: "command_run",
             descriptor_json,
             risk: CapabilityRiskTier::R3,
             input_kind: ApprovalInputKind::ExactCall,
@@ -2048,7 +2048,7 @@ mod tests {
             tool_call_id: "command-call",
             turn_id: "turn",
             lease_token: session.lease_token,
-            tool_name: "exec_command",
+            tool_name: "command_run",
             action_json,
             descriptor_json,
             risk: CapabilityRiskTier::R3,
@@ -2209,10 +2209,10 @@ mod tests {
             items: vec![GrantRequestItem {
                 item_id: "call-exec".into(),
                 provider_id: "manager.exec".into(),
-                tool_name: crate::exec_tools::EXEC_TOOL_NAME.into(),
-                expected_effect: CapabilityEffect::ExecuteCommand,
+                tool_name: crate::tool_names::COMMAND_RUN.into(),
+                expected_effect: CapabilityEffect::RunCommand,
                 resource_scope: confirmation.resource_scope().unwrap(),
-                operation_scope: vec!["exec_command".into()],
+                operation_scope: vec!["command_run".into()],
                 export_destinations: vec![],
                 canonical_input_json: Some(canonical.clone()),
                 canonical_input_digest_sha256: Some(format!(
@@ -2236,7 +2236,7 @@ mod tests {
             "",
             vec![ToolCallRef {
                 id: "call-exec".into(),
-                name: crate::exec_tools::EXEC_TOOL_NAME.into(),
+                name: crate::tool_names::COMMAND_RUN.into(),
                 arguments_json: canonical,
             }],
         );
@@ -2252,7 +2252,7 @@ mod tests {
             item_id: "call-exec".into(),
         };
         let descriptor_json = serde_json::json!({
-            "tool_name": "exec_command",
+            "tool_name": "command_run",
             "provider_id": "manager.exec",
             "description": "exec",
             "effect": "mutating",
@@ -2320,7 +2320,7 @@ mod tests {
         let mut session = source_review_session();
         let call = crate::chat::ToolCall {
             id: "ask-call".into(),
-            name: crate::owner_question::TOOL.into(),
+            name: crate::tool_names::ASK_USER.into(),
             arguments_json: r#"{"questions":[{"question":"Which dir?"}]}"#.into(),
         };
         let mut issuing = ChatMessage::agent_tool_calls("ask-issuer", "", vec![call.to_ref()])
@@ -2387,14 +2387,14 @@ mod tests {
             profile_revision: 1,
         };
         let action_json = r#"{"shell":"powershell","command":"Get-Date"}"#;
-        let descriptor_json = r#"{"tool_name":"exec_command","provider_id":"manager.exec"}"#;
+        let descriptor_json = r#"{"tool_name":"command_run","provider_id":"manager.exec"}"#;
         let mut bad_candidate = crate::approval_review::source_review_candidate_for_device(
             SourceReviewInput {
                 session: &session,
                 delegation: &delegation,
                 goal: None,
                 source: source.clone(),
-                tool_name: "exec_command",
+                tool_name: "command_run",
                 descriptor_json,
                 risk: CapabilityRiskTier::R3,
                 input_kind: ApprovalInputKind::ExactCall,

@@ -688,7 +688,7 @@ impl SignalCapabilityGrantStore {
                 "capability grant revocation conflicted".into(),
             ));
         }
-        if grant.tool_name == desk_diagnose_core::work_directory::TOOL
+        if grant.tool_name == desk_agent_protocol::tool_names::DIRECTORY_CREATE
             && let Some(row) = agent_session::Entity::find()
                 .filter(agent_session::Column::ConversationId.eq(&grant.run_id))
                 .one(&txn)
@@ -1447,7 +1447,7 @@ impl SignalCapabilityGrantStore {
                 })
                 || session.conversation_id != grant.run_id
                 || grant.tool_name != payload.tool_name
-                || (payload.tool_name == desk_diagnose_core::work_directory::TOOL
+                || (payload.tool_name == desk_agent_protocol::tool_names::DIRECTORY_CREATE
                     && !desk_diagnose_core::work_directory::approved_background(
                         &session,
                         &work.turn_id,
@@ -1518,7 +1518,7 @@ impl SignalCapabilityGrantStore {
             model_export,
         )) = command
         {
-            if payload.tool_name != desk_diagnose_core::command_confirmation::COMMAND_TOOL {
+            if payload.tool_name != desk_agent_protocol::tool_names::COMMAND_RUN {
                 return Err(DbErr::Custom(
                     "command claim requires a command capability".into(),
                 ));
@@ -2208,7 +2208,7 @@ async fn validate_selected_dispatch(
                 CapabilityRiskTier::R0 | CapabilityRiskTier::R1
             )
         }
-        desk_diagnose_core::command_confirmation::COMMAND_TOOL => {
+        desk_agent_protocol::tool_names::COMMAND_RUN => {
             request.call.risk_tier == CapabilityRiskTier::R3
                 && session.allows_new_mutation()
                 && command_authority_current_on(txn, request, session).await?
@@ -2648,7 +2648,7 @@ mod tests {
             target_device_id: "device-1".into(),
             target_session_id: Some("session-1".into()),
             provider_id: "file.workspace".into(),
-            capability_id: "file.artifact.create".into(),
+            capability_id: "file.create.text".into(),
             tool_name: "create_artifact".into(),
             tool_schema_version: 1,
             effect: CapabilityEffect::WriteArtifact,
@@ -2731,7 +2731,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let db = file_db(&directory.path().join("concrete-review.db")).await;
         let mut issued = grant(1);
-        issued.tool_name = "execute_ui_actions".into();
+        issued.tool_name = "desktop_run_ui_actions".into();
         issued.issued_by = CapabilityGrantIssuer::AiApproval(AiApprovalGrantProvenance {
             delegation_id: "delegation-1".into(),
             delegation_revision: 1,
@@ -2860,7 +2860,7 @@ mod tests {
                 target_device_id: "device-1",
                 target_session_id: Some("session-1"),
                 provider_id: "file.workspace",
-                capability_id: "file.artifact.create",
+                capability_id: "file.create.text",
                 tool_name: "create_artifact",
                 tool_schema_version: 1,
                 effect: CapabilityEffect::WriteArtifact,
@@ -2958,7 +2958,7 @@ mod tests {
         .unwrap();
         insert_session(&db, 1, 1).await;
         let mut grant = grant(1);
-        grant.tool_name = desk_diagnose_core::command_confirmation::COMMAND_TOOL.into();
+        grant.tool_name = desk_agent_protocol::tool_names::COMMAND_RUN.into();
         let row = agent_session::Entity::find()
             .one(&db)
             .await
@@ -2998,7 +2998,7 @@ mod tests {
         // This fixture tests durable identity/claim transactions, not classification.
         let make_request = || {
             let mut value = request("command-call", input, &digest, &resources, &operations, 1);
-            value.call.tool_name = desk_diagnose_core::command_confirmation::COMMAND_TOOL;
+            value.call.tool_name = desk_agent_protocol::tool_names::COMMAND_RUN;
             value
         };
         store.prepare(make_request()).await.unwrap();
@@ -3017,7 +3017,7 @@ mod tests {
             },
             tool_call_id: "original-model-call".into(),
             provider_id: "file.workspace".into(),
-            tool_name: desk_diagnose_core::command_confirmation::COMMAND_TOOL.into(),
+            tool_name: desk_agent_protocol::tool_names::COMMAND_RUN.into(),
             source_object_id: "device-1:original-model-call".into(),
             source_envelope_ids: vec!["original-envelope".into()],
             sensitivity: desk_agent_protocol::data_lineage::Sensitivity::Secret,
@@ -3677,9 +3677,9 @@ mod tests {
         insert_session(&db, 1, 1).await;
         let store = SignalCapabilityGrantStore::new(db.clone());
         let mut issued = grant(1);
-        issued.provider_id = "web.research".into();
-        issued.capability_id = "web.research.fetch".into();
-        issued.tool_name = "fetch_public_web_page".into();
+        issued.provider_id = "web.fetch".into();
+        issued.capability_id = "web.fetch.page".into();
+        issued.tool_name = "web_fetch_page".into();
         issued.effect = CapabilityEffect::ReadExternal;
         issued.risk_tier = CapabilityRiskTier::R1;
         issued.resource_scope = vec!["external_web_host:example.com".into()];
@@ -3882,7 +3882,7 @@ mod tests {
         let db = file_db(&directory.path().join("grant-read-pages.db")).await;
         let store = SignalCapabilityGrantStore::new(db.clone());
         let mut read_grant = grant(1);
-        read_grant.tool_name = desk_diagnose_core::tool_names::READ_TEXT_FILE.into();
+        read_grant.tool_name = desk_diagnose_core::tool_names::FILE_READ_TEXT.into();
         store.issue(&read_grant).await.unwrap();
         let scope = [vec!["root:selected".into()], vec!["create_new".into()]];
         // Window and search arguments are not part of the canonical input, so
@@ -3898,7 +3898,7 @@ mod tests {
             [resources, operations]: &'a [Vec<String>; 2],
         ) -> PrepareCapabilityCall<'a> {
             let mut request = request(call_id, json, digest, resources, operations, 1);
-            request.call.tool_name = desk_diagnose_core::tool_names::READ_TEXT_FILE;
+            request.call.tool_name = desk_diagnose_core::tool_names::FILE_READ_TEXT;
             request
         }
         let remaining = || async {
@@ -5023,21 +5023,21 @@ mod tests {
             for index in 0..count {
                 let (name, provider, capability, input) = match index {
                     0..7 => (
-                        "inspect_files",
+                        "file_list",
                         "file.workspace",
-                        "file.metadata.read",
+                        "file.list",
                         serde_json::json!({"directory_request_id":"dir-root","relative_path":format!("src/{index}")}),
                     ),
                     7..53 => (
-                        "search_text_files",
+                        "file_search_text",
                         "file.search",
-                        "file.content.search",
+                        "file.search.text",
                         serde_json::json!({"directory_request_id":"dir-root","relative_path":"src","query":format!("needle-{index}")}),
                     ),
                     _ => (
-                        "read_text_file",
+                        "file_read_text",
                         "file.content",
-                        "file.content.read",
+                        "file.read.text",
                         serde_json::json!({"directory_request_id":"dir-root","relative_path":format!("src/{index}.rs")}),
                     ),
                 };

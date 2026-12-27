@@ -148,7 +148,7 @@ mod tests {
             "live",
             "desc",
             "2026-06-16T00:00:00Z",
-            vec![(Capability::ProcessList, process_outcome())],
+            vec![(Capability::SystemListProcesses, process_outcome())],
         );
         assert_eq!(snap.contexts.len(), 1);
         assert!(snap.contexts[0].size_bytes > 0);
@@ -162,7 +162,7 @@ mod tests {
             "live",
             "desc",
             "2026-06-16T00:00:00Z",
-            vec![(Capability::ProcessList, process_outcome())],
+            vec![(Capability::SystemListProcesses, process_outcome())],
         );
         let json = snap.to_json_pretty().unwrap();
         let back = EvidenceSnapshot::from_json(&json).unwrap();
@@ -175,7 +175,7 @@ mod tests {
             "live",
             "desc",
             "2026-06-16T00:00:00Z",
-            vec![(Capability::ScreenCaptureCurrent, process_outcome())],
+            vec![(Capability::DesktopCaptureScreen, process_outcome())],
         );
         // None is skipped from the serialized form.
         assert!(!snap.to_json_pretty().unwrap().contains("image_data_url"));
@@ -210,8 +210,8 @@ mod tests {
             "d",
             "t",
             vec![
-                (Capability::ProcessList, process_outcome()),
-                (Capability::ContainerInspect, err),
+                (Capability::SystemListProcesses, process_outcome()),
+                (Capability::SystemInspectContainer, err),
             ],
         );
         let json = snap.to_json_pretty().unwrap();

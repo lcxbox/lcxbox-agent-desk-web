@@ -41,11 +41,11 @@ pub fn blocks_targeting(session: &PersistedAgentSession, tool_name: &str) -> boo
         })
         && matches!(
             tool_name,
-            "preview_computer_action"
-                | "execute_ui_actions"
-                | "send_background_input"
-                | "send_raw_input"
-                | "execute_wayland_output_input"
+            "desktop_preview_action"
+                | "desktop_run_ui_actions"
+                | "desktop_send_background_input"
+                | "desktop_send_raw_input"
+                | "desktop_send_output_input"
         )
 }
 
@@ -61,7 +61,7 @@ pub fn note_successful_observation(
     if session.surface != crate::session::AgentSessionSurface::AiAgent
         || !matches!(
             tool_name,
-            crate::tool_names::READ_CURRENT_SCREEN | crate::tool_names::INSPECT_DESKTOP_UI
+            crate::tool_names::DESKTOP_CAPTURE_SCREEN | crate::tool_names::DESKTOP_INSPECT_UI
         )
     {
         return Ok(());
@@ -82,7 +82,7 @@ pub fn note_successful_observation(
     {
         return Err("visual verification fence is bound to another input revision");
     }
-    if tool_name == crate::tool_names::READ_CURRENT_SCREEN {
+    if tool_name == crate::tool_names::DESKTOP_CAPTURE_SCREEN {
         session.pending_visual_verification = Some(VisualVerificationFence {
             focus_input_revision: session.input_revision,
             source_tool_call_id: call_id.to_string(),
@@ -214,7 +214,7 @@ pub(crate) fn selected_image_device<'a>(
     let source = envelope.provenance.source_object_id.as_deref()?;
     let prefix = source.strip_suffix(call_id)?.strip_suffix(':')?;
     (!prefix.is_empty()
-        && envelope.provenance.source_tool_name == crate::tool_names::READ_CURRENT_SCREEN)
+        && envelope.provenance.source_tool_name == crate::tool_names::DESKTOP_CAPTURE_SCREEN)
         .then_some(prefix)
 }
 
@@ -351,7 +351,7 @@ mod tests {
             },
             provenance: DataProvenance {
                 source_provider_id: "computer_use".into(),
-                source_tool_name: "read_current_screen".into(),
+                source_tool_name: "desktop_capture_screen".into(),
                 source_object_id: Some("display-1".into()),
                 source_envelope_ids: Vec::new(),
             },
@@ -557,22 +557,22 @@ mod tests {
             vec![
                 ToolCallRef {
                     id: "screen-1".into(),
-                    name: "read_current_screen".into(),
+                    name: "desktop_capture_screen".into(),
                     arguments_json: "{}".into(),
                 },
                 ToolCallRef {
                     id: "ui-same-batch".into(),
-                    name: "inspect_desktop_ui".into(),
+                    name: "desktop_inspect_ui".into(),
                     arguments_json: "{}".into(),
                 },
             ],
         ));
-        note_successful_observation(&mut session, "screen-1", "read_current_screen").unwrap();
-        assert!(blocks_targeting(&session, "preview_computer_action"));
-        assert!(blocks_targeting(&session, "execute_wayland_output_input"));
-        assert!(blocks_targeting(&session, "send_raw_input"));
+        note_successful_observation(&mut session, "screen-1", "desktop_capture_screen").unwrap();
+        assert!(blocks_targeting(&session, "desktop_preview_action"));
+        assert!(blocks_targeting(&session, "desktop_send_output_input"));
+        assert!(blocks_targeting(&session, "desktop_send_raw_input"));
 
-        note_successful_observation(&mut session, "ui-same-batch", "inspect_desktop_ui").unwrap();
+        note_successful_observation(&mut session, "ui-same-batch", "desktop_inspect_ui").unwrap();
         assert!(session.pending_visual_verification.is_some());
 
         session.conversation.push(ChatMessage::agent_tool_calls(
@@ -580,17 +580,17 @@ mod tests {
             "",
             vec![ToolCallRef {
                 id: "screen-2".into(),
-                name: "read_current_screen".into(),
+                name: "desktop_capture_screen".into(),
                 arguments_json: "{}".into(),
             }],
         ));
-        assert!(!blocks_targeting(&session, "send_background_input"));
-        note_successful_observation(&mut session, "screen-2", "read_current_screen").unwrap();
-        assert!(blocks_targeting(&session, "send_background_input"));
+        assert!(!blocks_targeting(&session, "desktop_send_background_input"));
+        note_successful_observation(&mut session, "screen-2", "desktop_capture_screen").unwrap();
+        assert!(blocks_targeting(&session, "desktop_send_background_input"));
         session
             .conversation
             .push(ChatMessage::agent_tool_calls("agent-3", "", vec![]));
-        assert!(!blocks_targeting(&session, "send_raw_input"));
-        assert!(!blocks_targeting(&session, "execute_wayland_output_input"));
+        assert!(!blocks_targeting(&session, "desktop_send_raw_input"));
+        assert!(!blocks_targeting(&session, "desktop_send_output_input"));
     }
 }

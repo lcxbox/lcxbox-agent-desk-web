@@ -5,17 +5,17 @@ pub fn supports(name: &str) -> bool {
     crate::input_read_context::object_read::is_batch_document_read(name)
         || matches!(
             name,
-            crate::tool_names::INSPECT_SPREADSHEETS
-                | crate::tool_names::PREVIEW_SPREADSHEET_MERGE
-                | crate::tool_names::PREVIEW_DOCUMENT
-                | crate::tool_names::CONVERT_DOCUMENT
+            crate::tool_names::SPREADSHEET_INSPECT_FILES
+                | crate::tool_names::SPREADSHEET_PREVIEW_MERGE
+                | crate::tool_names::DOCUMENT_PREVIEW
+                | crate::tool_names::DOCUMENT_CONVERT
         )
 }
 
 pub fn multiple(name: &str) -> bool {
     matches!(
         name,
-        crate::tool_names::INSPECT_SPREADSHEETS | crate::tool_names::PREVIEW_SPREADSHEET_MERGE
+        crate::tool_names::SPREADSHEET_INSPECT_FILES | crate::tool_names::SPREADSHEET_PREVIEW_MERGE
     )
 }
 
@@ -85,7 +85,7 @@ pub fn selectors(call: &ToolCall) -> Result<Vec<ToolCall>, AgentError> {
             };
             let selector = ToolCall {
                 id: call.id.clone(),
-                name: crate::tool_names::READ_TEXT_FILE.into(),
+                name: crate::tool_names::FILE_READ_TEXT.into(),
                 arguments_json: selector.to_string(),
             };
             if read_result_id(&selector)?.is_none() {
@@ -131,7 +131,7 @@ pub fn add_schema(tool: &mut crate::registry::RegisteredTool) {
             serde_json::json!({"type":"array","minItems":1,"maxItems":8,"items":selector});
     } else {
         schema["properties"]["source"] = selector;
-        if tool.spec.name == crate::tool_names::CONVERT_DOCUMENT {
+        if tool.spec.name == crate::tool_names::DOCUMENT_CONVERT {
             required.push("source".into());
         }
     }

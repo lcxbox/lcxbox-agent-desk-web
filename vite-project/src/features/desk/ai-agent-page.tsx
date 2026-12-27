@@ -111,7 +111,7 @@ import {
 } from './ai-agent-features';
 import { AgentFailedRequests } from './agent-failed-requests';
 
-const CURRENT_SCREEN_CAPABILITY_ID = 'screen.capture.current';
+const CURRENT_SCREEN_CAPABILITY_ID = 'desktop.capture.screen';
 
 function StreamingPartialPreview({ text }: { text: string }) {
     const deferred = useDeferredValue(text);
@@ -733,7 +733,7 @@ export function AiAgentWorkspace({
     };
 
     const displayNameForTool = useCallback((name: string) => {
-        if (name === 'call_external_tool') return t('pages.aiAgent.issueSources.readTool');
+        if (name === 'issue_read') return t('pages.aiAgent.issueSources.readTool');
         const key = capabilities.snapshot?.entries.find(entry => entry.capability.tool_name === name)?.capability.display_name_key;
         return key ? t(key, { defaultValue: name }) : name;
     }, [t, capabilities.snapshot]);

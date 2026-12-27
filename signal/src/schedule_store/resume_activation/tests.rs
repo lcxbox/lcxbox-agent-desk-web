@@ -585,7 +585,7 @@ async fn begin_proposal_turn(
         .unwrap();
     let call = desk_diagnose_core::chat::ToolCall {
         id: "review-call".into(),
-        name: desk_diagnose_core::schedule::proposal::REQUEST_SCHEDULE.into(),
+        name: desk_agent_protocol::tool_names::SCHEDULE_REQUEST.into(),
         arguments_json: arguments.to_string(),
     };
     let mut parent = desk_diagnose_core::model_message_labels::model_bound_user_message(

@@ -1250,7 +1250,7 @@ async fn owner_question_closes_once_at_its_server_deadline_and_resumes_the_same_
         let mut claimed = claimed_fixture(&db, cid, now).await;
         let call = ToolCall {
             id: "zone-call".into(),
-            name: owner_question::TOOL.into(),
+            name: desk_agent_protocol::tool_names::ASK_USER.into(),
             arguments_json: r#"{"questions":[{"question":"Which time zone?"}]}"#.into(),
         };
         let mut issuing = ChatMessage::agent_tool_calls(
@@ -1456,7 +1456,7 @@ async fn owner_question_closes_once_at_its_server_deadline_and_resumes_the_same_
         if offset > 0 {
             let new_call = ToolCall {
                 id: "format-call".into(),
-                name: owner_question::TOOL.into(),
+                name: desk_agent_protocol::tool_names::ASK_USER.into(),
                 arguments_json: r#"{"questions":[{"question":"Which format?"}]}"#.into(),
             };
             let mut issued =
@@ -1696,7 +1696,7 @@ async fn directed_goal_reply_proposes_a_revision_and_requires_the_owner_decision
         assert!(
             registry::lookup_for_session(
                 &goal_tools::open_registry(),
-                goal_tools::REQUEST_GOAL_TOOL_NAME,
+                desk_agent_protocol::tool_names::GOAL_REQUEST,
                 &planning
             )
             .is_some()
@@ -1742,7 +1742,7 @@ async fn directed_goal_reply_proposes_a_revision_and_requires_the_owner_decision
         };
         let call = ToolCall {
             id: "propose-french".into(),
-            name: goal_tools::REQUEST_GOAL_TOOL_NAME.into(),
+            name: desk_agent_protocol::tool_names::GOAL_REQUEST.into(),
             arguments_json: serde_json::json!({"goal_text": revised_text}).to_string(),
         };
         let parsed = goal_tools::parse_open(&call).unwrap();

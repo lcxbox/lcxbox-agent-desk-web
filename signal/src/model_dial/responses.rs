@@ -1,7 +1,7 @@
 //! Stateless Responses projection. Only the host-approved view is rendered.
 
 use super::*;
-use desk_diagnose_core::capability_disclosure::LOAD_CAPABILITY_DETAILS_TOOL_NAME as DISCOVERY;
+use desk_agent_protocol::tool_names::DESCRIBE_TOOLS as DISCOVERY;
 use desk_diagnose_core::model_observability::{OutputOutcome, RequestOutcome};
 use desk_diagnose_core::model_profile::{ProfileError, ReasoningContract};
 use std::collections::{BTreeMap, BTreeSet};

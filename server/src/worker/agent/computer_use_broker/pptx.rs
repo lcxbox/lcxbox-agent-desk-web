@@ -12,7 +12,7 @@ pub(super) fn readiness(
     let enabled = ceiling.observation_enabled() && ceiling.office_semantic;
     let ready = enabled;
     ComputerUseCapabilityReadiness {
-        capability: Capability::PresentationCopyInspect,
+        capability: Capability::PresentationInspectFile,
         adapter: ComputerUseAdapterRef {
             kind: ComputerUseAdapterKind::OfficePowerPoint,
             version: office_batch::PPTX_ADAPTER_VERSION.into(),
@@ -33,7 +33,7 @@ pub(super) fn mutation_readiness(
     session_reason: Option<ComputerUseReadinessReason>,
 ) -> ComputerUseCapabilityReadiness {
     let mut report = readiness(ceiling, session_ready, session_reason);
-    report.capability = Capability::PresentationCopyPatchConfirmed;
+    report.capability = Capability::PresentationUpdateCopyConfirmed;
     report
 }
 
@@ -301,7 +301,7 @@ mod tests {
                         let mutation = mutation_readiness(&ceiling, session_ready, None);
                         assert_eq!(
                             mutation.capability,
-                            Capability::PresentationCopyPatchConfirmed
+                            Capability::PresentationUpdateCopyConfirmed
                         );
                         assert_eq!(mutation.ready, report.ready);
                         assert_eq!(mutation.reason, report.reason);

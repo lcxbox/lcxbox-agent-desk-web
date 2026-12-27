@@ -40,9 +40,9 @@ mod tests {
         assert_eq!(windows.adapter_id, ADAPTER_ID);
         assert_eq!(windows.adapter_version, TEXT_FILE_ADAPTER_VERSION);
         for (id, tool) in [
-            (TEXT_FILE_UPDATE_CAPABILITY_ID, "update_text_file"),
-            (TEXT_FILE_DELETE_CAPABILITY_ID, "delete_text_file"),
-            (RESTORE_CHANGES_CAPABILITY_ID, "restore_changes"),
+            (TEXT_FILE_UPDATE_CAPABILITY_ID, "file_update_text"),
+            (TEXT_FILE_DELETE_CAPABILITY_ID, "file_delete_text"),
+            (RESTORE_CHANGES_CAPABILITY_ID, "file_restore_changes"),
         ] {
             let capability = providers.capability(id).unwrap();
             assert_eq!(capability.wire.tool_name, tool);

@@ -11,7 +11,7 @@ async fn agent_turns_are_normalized_before_the_loop_sees_them() {
             "/v1/chat/completions",
             actix_web::web::post().to(|| async {
                 let arguments = serde_json::json!({"query":"Calculator","verbose":true,"max_depth":null}).to_string();
-                let delta = serde_json::json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"inspect_desktop_ui","arguments":arguments}}]},"finish_reason":"tool_calls"}]});
+                let delta = serde_json::json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"desktop_inspect_ui","arguments":arguments}}]},"finish_reason":"tool_calls"}]});
                 actix_web::HttpResponse::Ok().content_type("text/event-stream").body(format!(
                     "data: {delta}\n\ndata: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":5,\"completion_tokens\":2}}}}\n\ndata: [DONE]\n\n"
                 ))
@@ -37,7 +37,7 @@ async fn agent_turns_are_normalized_before_the_loop_sees_them() {
         inner: SignalModelSeam::from_config(&config).unwrap(),
     };
     let tool = desk_diagnose_core::ai_agent::ai_agent_provider_registry()
-        .capability_for_tool("inspect_desktop_ui")
+        .capability_for_tool("desktop_inspect_ui")
         .unwrap()
         .registered_tool();
     let mut request = ModelRequest::text_only(
@@ -69,7 +69,7 @@ async fn agent_turns_are_normalized_before_the_loop_sees_them() {
 
 fn tool_for_requirements() -> desk_diagnose_core::registry::RegisteredTool {
     desk_diagnose_core::ai_agent::ai_agent_provider_registry()
-        .capability_for_tool("inspect_desktop_ui")
+        .capability_for_tool("desktop_inspect_ui")
         .unwrap()
         .registered_tool()
 }

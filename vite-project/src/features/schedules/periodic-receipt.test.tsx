@@ -10,7 +10,7 @@ const id = '12345678-1234-1234-1234-123456789abc';
 const receipt = { schedule_id: id, kind: 'conversation_resume', state: 'active', awaiting_decision: false,
     rule: { kind: 'interval', every_seconds: 7200, anchor_at: '2026-12-01T00:05:00Z' }, until: { max_runs: 3, end_at: '2026-12-02T00:00:00Z' },
     next_run_at_utc_ms: Date.parse('2026-12-01T00:05:00Z') };
-const tool = { callId: 'call', name: 'request_scheduled_task', status: 'ok' as const, argumentsJson: '{}', output: JSON.stringify(receipt) };
+const tool = { callId: 'call', name: 'schedule_request', status: 'ok' as const, argumentsJson: '{}', output: JSON.stringify(receipt) };
 
 it('shows the creation rule of an enabled periodic resume once and links to the conversation tasks', () => {
     const { rerender } = render(<MemoryRouter><PeriodicResumeReceipts tools={[tool, { ...tool, callId: 'again' }]} /></MemoryRouter>);

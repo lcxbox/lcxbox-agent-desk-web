@@ -2702,7 +2702,7 @@ mod tests {
             .filter(|tool| {
                 matches!(
                     tool.name(),
-                    "inspect_desktop_ui" | "execute_ui_actions" | "read_current_screen"
+                    "desktop_inspect_ui" | "desktop_run_ui_actions" | "desktop_capture_screen"
                 )
             })
             .map(|tool| tool.spec)
@@ -2714,7 +2714,7 @@ mod tests {
                 "",
                 vec![desk_diagnose_core::chat::ToolCallRef {
                     id: "read".into(),
-                    name: "inspect_desktop_session".into(),
+                    name: "desktop_inspect_session".into(),
                     arguments_json: "{}".into(),
                 }],
             ),
@@ -3207,14 +3207,14 @@ mod tests {
                     "",
                     vec![ToolCallRef {
                         id: "call_1".to_string(),
-                        name: "read_system_info".to_string(),
+                        name: "system_read_info".to_string(),
                         arguments_json: r#"{"detail":"brief"}"#.to_string(),
                     }],
                 ),
                 ChatMessage::tool_result("t", "call_1", r#"{"cpu":42}"#),
             ],
             tools: vec![ToolSpec {
-                name: "read_system_info".to_string(),
+                name: "system_read_info".to_string(),
                 description: "Read system information".to_string(),
                 parameters_schema: json!({
                     "type": "object",
@@ -3621,7 +3621,7 @@ mod tests {
     fn openai_body_advertises_tools_and_replays_tool_history() {
         let body = build_openai_body("gpt-test", &tool_request(ToolChoice::Auto));
         assert_eq!(body["tools"][0]["type"], "function");
-        assert_eq!(body["tools"][0]["function"]["name"], "read_system_info");
+        assert_eq!(body["tools"][0]["function"]["name"], "system_read_info");
         assert_eq!(
             body["tools"][0]["function"]["parameters"]["properties"]["detail"]["type"],
             "string"
@@ -3690,7 +3690,7 @@ mod tests {
     #[test]
     fn anthropic_body_advertises_tools_and_replays_tool_history() {
         let body = build_anthropic_body("claude-x", &tool_request(ToolChoice::Required));
-        assert_eq!(body["tools"][0]["name"], "read_system_info");
+        assert_eq!(body["tools"][0]["name"], "system_read_info");
         assert_eq!(
             body["tools"][0]["input_schema"]["properties"]["detail"]["type"],
             "string"
@@ -3740,7 +3740,7 @@ mod tests {
         // OpenAI: the model names two calls `call_1`.
         let mut stream = OpenAiStreamState::default();
         for payload in [
-            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read_system_info","arguments":"{}"}},{"index":1,"id":"call_1","type":"function","function":{"name":"read_system_info","arguments":"{}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"system_read_info","arguments":"{}"}},{"index":1,"id":"call_1","type":"function","function":{"name":"system_read_info","arguments":"{}"}}]}}]}"#,
             r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
         ] {
             assert!(stream.apply(payload).is_none());
@@ -3778,7 +3778,7 @@ mod tests {
         for payload in [
             r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"#,
             r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}}"#,
-            r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_1","name":"read_system_info","input":{}}}"#,
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_1","name":"system_read_info","input":{}}}"#,
             r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#,
             r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}"#,
         ] {
@@ -3889,12 +3889,12 @@ mod tests {
                     vec![
                         ToolCallRef {
                             id: "call_image".into(),
-                            name: "read_current_screen".into(),
+                            name: "desktop_capture_screen".into(),
                             arguments_json: "{}".into(),
                         },
                         ToolCallRef {
                             id: "call_system".into(),
-                            name: "read_system_info".into(),
+                            name: "system_read_info".into(),
                             arguments_json: "{}".into(),
                         },
                     ],
@@ -4131,7 +4131,7 @@ mod tests {
     fn openai_stream_assembles_fragmented_tool_call() {
         let mut s = OpenAiStreamState::default();
         for payload in [
-            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_7","type":"function","function":{"name":"exec_command","arguments":"{\"command\":"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_7","type":"function","function":{"name":"command_run","arguments":"{\"command\":"}}]}}]}"#,
             r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"ps aux\"}"}}]}}]}"#,
             r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
         ] {
@@ -4141,7 +4141,7 @@ mod tests {
         assert_eq!(turn.stop_reason, StopReason::ToolUse);
         assert_eq!(turn.tool_calls.len(), 1);
         assert_eq!(turn.tool_calls[0].id, "call_7");
-        assert_eq!(turn.tool_calls[0].name, "exec_command");
+        assert_eq!(turn.tool_calls[0].name, "command_run");
         assert_eq!(turn.tool_calls[0].arguments_json, r#"{"command":"ps aux"}"#);
     }
 
@@ -4201,7 +4201,7 @@ mod tests {
     fn anthropic_stream_assembles_fragmented_tool_use() {
         let mut s = AnthropicStreamState::default();
         for payload in [
-            r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_9","name":"exec_command","input":{}}}"#,
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_9","name":"command_run","input":{}}}"#,
             r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"command\":"}}"#,
             r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"\"ps aux\"}"}}"#,
             r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":10}}"#,
@@ -4212,7 +4212,7 @@ mod tests {
         assert_eq!(turn.stop_reason, StopReason::ToolUse);
         assert_eq!(turn.tool_calls.len(), 1);
         assert_eq!(turn.tool_calls[0].id, "toolu_9");
-        assert_eq!(turn.tool_calls[0].name, "exec_command");
+        assert_eq!(turn.tool_calls[0].name, "command_run");
         assert_eq!(turn.tool_calls[0].arguments_json, r#"{"command":"ps aux"}"#);
     }
 
@@ -4304,7 +4304,7 @@ mod tests {
         };
         for payload in [
             r#"{"choices":[{"delta":{"reasoning_content":"step "}}]}"#,
-            r#"{"choices":[{"delta":{"reasoning_content":"two","tool_calls":[{"index":0,"id":"call_1","function":{"name":"read_system_info","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#,
+            r#"{"choices":[{"delta":{"reasoning_content":"two","tool_calls":[{"index":0,"id":"call_1","function":{"name":"system_read_info","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#,
         ] {
             let _ = openai.apply(payload);
         }
@@ -4333,7 +4333,7 @@ mod tests {
             r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"#,
             r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-only"}}"#,
             r#"{"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"opaque"}}"#,
-            r#"{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_1","name":"read_system_info","input":{}}}"#,
+            r#"{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_1","name":"system_read_info","input":{}}}"#,
             r#"{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#,
             r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}"#,
         ] {
@@ -4489,7 +4489,7 @@ mod tests {
 
         let direct_tool = all_tools
             .iter()
-            .find(|tool| tool.name() == "read_system_info")
+            .find(|tool| tool.name() == "system_read_info")
             .unwrap();
         let (direct, direct_elapsed_ms) = call(
             seam,
@@ -4500,19 +4500,19 @@ mod tests {
         .await;
         results.push(json!({
             "case": "direct_system_read",
-            "success": direct.tool_calls.iter().any(|tool| tool.name == "read_system_info"),
+            "success": direct.tool_calls.iter().any(|tool| tool.name == "system_read_info"),
             "usage": usage(&direct, direct_elapsed_ms),
         }));
 
         for (case, target, request) in [
             (
                 "file_read_discovery",
-                "read_text_file",
+                "file_read_text",
                 "The user explicitly selected a text file and asks you to read it. Start the capability protocol now; do not answer in prose.",
             ),
             (
                 "iwork_discovery",
-                "inspect_document_file",
+                "document_inspect_file",
                 "The user explicitly selected a Pages document and asks you to inspect it with Pages. Start the capability protocol now; do not answer in prose.",
             ),
             (
@@ -4542,7 +4542,7 @@ mod tests {
             }));
         }
 
-        let target = "replace_document_copy_body";
+        let target = "document_replace_copy_body";
         let mut state = CapabilityDisclosureState::default();
         let synthetic_load = ToolCall {
             id: "eval-load".into(),
@@ -4912,7 +4912,7 @@ mod tests {
         let discovery = capability_discovery_tool_registry().remove(0);
         let direct_tool = all_tools
             .iter()
-            .find(|tool| tool.name() == "read_system_info")
+            .find(|tool| tool.name() == "system_read_info")
             .unwrap();
         let index = capability_name_index_prompt(
             &registry,
@@ -4949,7 +4949,7 @@ mod tests {
         let short = invoke(seam, short_messages, short_tools).await;
         results.push(json!({
             "case": "short_followup",
-            "success": short.tool_calls.iter().any(|call| call.name == "read_system_info"),
+            "success": short.tool_calls.iter().any(|call| call.name == "system_read_info"),
             "projected_request_bytes": short_bytes,
             "input_tokens": short.usage.input_tokens,
             "output_tokens": short.usage.output_tokens,
@@ -5008,7 +5008,7 @@ mod tests {
             "permission_attempts": 0,
         }));
 
-        let target = "replace_document_copy_body";
+        let target = "document_replace_copy_body";
         let target_tool = all_tools.iter().find(|tool| tool.name() == target).unwrap();
         let mut disclosure = CapabilityDisclosureState::default();
         apply_load_call(

@@ -17,12 +17,14 @@ fn invalid(message: impl Into<String>) -> AgentError {
 
 fn fields(tool: &str) -> &'static [(&'static str, &'static str)] {
     match tool {
-        "execute_ui_actions" => &[("application", "application_id"), ("target", "element_id")],
-        crate::tool_names::INSPECT_DESKTOP_UI => &[("root", "root_id")],
-        "send_background_input" => &[("application", "application_id"), ("target", "window_id")],
-        "send_raw_input" => &[("target", "application_id")],
-        "execute_wayland_output_input" => &[("target", "output_id")],
-        crate::tool_names::READ_CURRENT_SCREEN => &[("window", "window_id")],
+        "desktop_run_ui_actions" => &[("application", "application_id"), ("target", "element_id")],
+        crate::tool_names::DESKTOP_INSPECT_UI => &[("root", "root_id")],
+        "desktop_send_background_input" => {
+            &[("application", "application_id"), ("target", "window_id")]
+        }
+        "desktop_send_raw_input" => &[("target", "application_id")],
+        "desktop_send_output_input" => &[("target", "output_id")],
+        crate::tool_names::DESKTOP_CAPTURE_SCREEN => &[("window", "window_id")],
         _ => &[],
     }
 }
@@ -30,9 +32,9 @@ fn fields(tool: &str) -> &'static [(&'static str, &'static str)] {
 pub fn needs_resolution(tool: &str) -> bool {
     tool == crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME
         || !fields(tool).is_empty()
-        || tool == crate::tool_names::INSPECT_FILES
+        || tool == crate::tool_names::FILE_LIST
         || crate::provider_preflight::ArtifactCallPreflight::needs_directory(tool)
-        || tool == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
+        || tool == crate::tool_names::SKILL_MATERIALIZE_BUNDLE
         || crate::browser_model_ids::supports(tool)
         || crate::result_model_ids::supports(tool)
         || crate::document_model_ids::supports(tool)
@@ -94,9 +96,9 @@ fn resolve(history: &[ChatMessage], id: &str, _now_ms: u64) -> Result<ObjectRef,
         if !matches!(
             observed_by,
             Some(
-                crate::tool_names::INSPECT_DESKTOP_UI
-                    | crate::tool_names::INSPECT_DESKTOP_SESSION
-                    | crate::tool_names::READ_CURRENT_SCREEN
+                crate::tool_names::DESKTOP_INSPECT_UI
+                    | crate::tool_names::DESKTOP_INSPECT_SESSION
+                    | crate::tool_names::DESKTOP_CAPTURE_SCREEN
             )
         ) {
             continue;
@@ -246,11 +248,11 @@ pub(crate) fn resolve_routed<'a>(
     if crate::ai_agent::data_tools::is_data_tool(&call.name)
         || matches!(
             call.name.as_str(),
-            crate::schedule::proposal::REQUEST_SCHEDULE
-                | crate::schedule::management_tools::LIST
-                | crate::schedule::management_tools::CANCEL
-                | crate::skills::authoring::PROPOSE_TOOL
-                | crate::skills::authoring::REMOVE_TOOL
+            crate::tool_names::SCHEDULE_REQUEST
+                | crate::tool_names::SCHEDULE_LIST
+                | crate::tool_names::SCHEDULE_CANCEL
+                | crate::tool_names::SKILL_PROPOSE
+                | crate::tool_names::SKILL_PROPOSE_REMOVAL
         )
     {
         return Ok((call.clone(), None));
@@ -290,8 +292,8 @@ pub(crate) fn resolve_routed<'a>(
             .map_or(device, |d| d.device_id.as_str());
         if let Some(items) = value.get_mut("items").and_then(Value::as_array_mut) {
             for item in items {
-                if item["tool_name"] == "execute_ui_actions"
-                    || item["tool_name"] == "send_background_input"
+                if item["tool_name"] == "desktop_run_ui_actions"
+                    || item["tool_name"] == "desktop_send_background_input"
                 {
                     if let Some(scope) = item
                         .get_mut("application_scope")
@@ -303,7 +305,7 @@ pub(crate) fn resolve_routed<'a>(
                         }
                         let binding = ToolCall {
                             id: call.id.clone(),
-                            name: "inspect_desktop_ui".into(),
+                            name: "desktop_inspect_ui".into(),
                             arguments_json: json!({"root_id":id}).to_string(),
                         };
                         let app = resolve_device_input(&binding, session, device, now_ms)?;
@@ -313,7 +315,7 @@ pub(crate) fn resolve_routed<'a>(
                 }
                 let Some(tool) = item["tool_name"].as_str().filter(|name| {
                     crate::file_model_input::uses_handles(name)
-                        || (*name == crate::tool_names::INSPECT_DESKTOP_UI
+                        || (*name == crate::tool_names::DESKTOP_INSPECT_UI
                             && item["exact_input"].is_object())
                 }) else {
                     continue;
@@ -382,10 +384,10 @@ fn resolve_device_input<'a>(
     crate::file_model_input::complete_device_input(&call.name, &mut value, session, device, now)?;
     if matches!(
         call.name.as_str(),
-        crate::provider_preflight::text_file::UPDATE_TEXT_TOOL
-            | crate::provider_preflight::text_file::DELETE_TEXT_TOOL
-            | crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL
-            | "create_word_report"
+        crate::tool_names::FILE_UPDATE_TEXT
+            | crate::tool_names::FILE_DELETE_TEXT
+            | crate::tool_names::FILE_RESTORE_CHANGES
+            | "document_create_report"
     ) && !crate::result_model_ids::preserves_explicit_evidence(
         &call.name,
         &serde_json::from_str(&call.arguments_json).map_err(|_| invalid("Invalid evidence"))?,
@@ -438,7 +440,7 @@ pub(crate) fn resolve_single_call_with_references(
     let object = value
         .as_object_mut()
         .ok_or_else(|| invalid("Tool arguments must be a JSON object."))?;
-    if call.name == crate::tool_names::INSPECT_DESKTOP_UI
+    if call.name == crate::tool_names::DESKTOP_INSPECT_UI
         && object.get("element_only") == Some(&Value::Bool(true))
         && object.get("query").is_some_and(|q| !q.is_null())
     {
@@ -455,7 +457,7 @@ pub(crate) fn resolve_single_call_with_references(
         let Some(id) = object.remove(*model) else {
             continue;
         };
-        if id.is_null() && call.name != "execute_ui_actions" {
+        if id.is_null() && call.name != "desktop_run_ui_actions" {
             continue;
         }
         let id = id
@@ -480,7 +482,7 @@ pub(crate) fn resolve_single_call_with_references(
         }
         object.insert((*internal).into(), serde_json::to_value(reference).unwrap());
     }
-    if call.name == crate::ai_agent::linux::OUTPUT_TOOL {
+    if call.name == crate::tool_names::DESKTOP_SEND_OUTPUT_INPUT {
         let target: ObjectRef = serde_json::from_value(
             object
                 .get("target")
@@ -505,14 +507,14 @@ pub(crate) fn resolve_single_call_with_references(
         action.insert("screen".into(), json!(screen));
         action.insert("frame".into(), json!(frame));
     }
-    if call.name == "execute_ui_actions"
+    if call.name == "desktop_run_ui_actions"
         && (!object.contains_key("application") || !object.contains_key("target"))
     {
         return Err(invalid(
             r#"Required shape: {"application_id":"<application ID>","element_id":"<control ID>","action":{"kind":"invoke"}}. set_value uses {"kind":"set_value","params":{"value":"text"}}. No action was executed."#,
         ));
     }
-    if call.name == "send_background_input" {
+    if call.name == "desktop_send_background_input" {
         if object.contains_key("geometry") {
             return Err(invalid(
                 "The server supplies window geometry; do not provide geometry",
@@ -538,7 +540,7 @@ pub(crate) fn resolve_single_call_with_references(
                     .iter()
                     .filter(|m| m.role == ChatRole::Assistant)
                     .flat_map(|m| &m.tool_calls)
-                    .any(|c| &c.id == id && c.name == crate::tool_names::READ_CURRENT_SCREEN)
+                    .any(|c| &c.id == id && c.name == crate::tool_names::DESKTOP_CAPTURE_SCREEN)
             });
             if !from_capture {
                 continue;
@@ -622,7 +624,7 @@ pub(crate) fn project_arguments(
             project_arguments(tool, item, locators);
         }
         let mut result = json!({"application_id":all[0]["application_id"],"steps":[]});
-        if tool == "send_background_input" {
+        if tool == "desktop_send_background_input" {
             result["window_id"] = all[0]["window_id"].clone();
         }
         let mut steps = Vec::with_capacity(all.len());
@@ -630,7 +632,7 @@ pub(crate) fn project_arguments(
             let obj = item.as_object_mut().unwrap();
             obj.remove("application_id");
             obj.remove("window_id");
-            if tool == "send_background_input" {
+            if tool == "desktop_send_background_input" {
                 let Some(action) = obj.remove("action") else {
                     return;
                 };
@@ -643,13 +645,13 @@ pub(crate) fn project_arguments(
         *value = result;
         return;
     }
-    if tool == crate::ai_agent::linux::OUTPUT_TOOL
+    if tool == crate::tool_names::DESKTOP_SEND_OUTPUT_INPUT
         && let Some(action) = value.get_mut("action").and_then(Value::as_object_mut)
     {
         action.remove("screen");
         action.remove("frame");
     }
-    if tool == "send_background_input" {
+    if tool == "desktop_send_background_input" {
         if let Some(object) = value.as_object_mut() {
             object.remove("geometry");
         }
@@ -818,7 +820,7 @@ fn ui_action_guidance(message: &ChatMessage) -> Option<String> {
     if !matches!(
         message.tool_status?,
         ToolStatus::Unverified | ToolStatus::Unknown | ToolStatus::Partial
-    ) || label.provenance.source_tool_name != "execute_ui_actions"
+    ) || label.provenance.source_tool_name != "desktop_run_ui_actions"
         || !(label.envelope_id.starts_with("action-result-")
             || label.envelope_id.starts_with("mutation-result-"))
         || crate::ui_retirement::device(message)?.is_empty()
@@ -1134,7 +1136,7 @@ pub(crate) fn project_single_tool_message_for_model(
     }
     if !crate::ui_model_tree::format(&mut projected, ui_references)
         && crate::model_context::tool_history::name(message)
-            == Some(crate::tool_names::INSPECT_DESKTOP_UI)
+            == Some(crate::tool_names::DESKTOP_INSPECT_UI)
         && serde_json::from_str::<Value>(&message.text)
             .is_ok_and(|v| v.pointer("/ReadContext/DesktopUiInspect").is_some())
     {
@@ -1180,7 +1182,7 @@ pub(crate) fn collect_first_sent_projection<'a>(
             && message.attachment_read.is_none()
         {
             if crate::model_context::tool_history::name(message)
-                == Some(crate::tool_names::INSPECT_DESKTOP_UI)
+                == Some(crate::tool_names::DESKTOP_INSPECT_UI)
             {
                 visible.entry(message.message_id.clone()).or_default();
             }
@@ -1245,7 +1247,7 @@ fn project_terminal_inputs(messages: &mut Vec<ChatMessage>) {
         if let Some(label) = &message.data_envelope
             && label.provenance.source_tool_name == "terminal_input"
             && let [call] = message.tool_calls.as_slice()
-            && call.name == "read_terminal_output"
+            && call.name == "terminal_read_output"
         {
             inputs.insert(
                 call.id.clone(),
@@ -1518,8 +1520,8 @@ fn project_review_message(
             // root id; show its alias when exactly one observed object of an
             // accepted kind has that id.
             let observed = match tool.as_str() {
-                crate::tool_names::READ_CURRENT_SCREEN => Some(("window_id", &["w"][..])),
-                crate::tool_names::INSPECT_DESKTOP_UI => {
+                crate::tool_names::DESKTOP_CAPTURE_SCREEN => Some(("window_id", &["w"][..])),
+                crate::tool_names::DESKTOP_INSPECT_UI => {
                     Some(("root_id", &["s", "a", "w", "e"][..]))
                 }
                 _ => None,
@@ -1665,7 +1667,7 @@ pub fn project_tool(tool: &mut crate::chat::ToolSpec) {
             }
         }
     }
-    if tool.name == crate::ai_agent::linux::OUTPUT_TOOL {
+    if tool.name == crate::tool_names::DESKTOP_SEND_OUTPUT_INPUT {
         if let Some(properties) = schema
             .pointer_mut("/properties/action/properties")
             .and_then(Value::as_object_mut)
@@ -1676,10 +1678,10 @@ pub fn project_tool(tool: &mut crate::chat::ToolSpec) {
         schema["properties"]["action"]["required"] = json!(["step"]);
     }
     match tool.name.as_str() {
-        crate::tool_names::INSPECT_DESKTOP_UI => tool.description = "Foreground UI or root_id (session/app/window/control). macOS: first search running apps and accessory dialogs at session root (local|English). Note: increasing UI depth cannot find a non-running app. One window per non-Regular entry. Catalog: foreground/background/hidden. Note: missing window entries do not mean capture is unavailable. Under app use query=窗口|window, then window_id=wN from a window line for screenshots. Complete miss: authorized launch, rediscover. Search smallest window/dialog/editor by task-specific localized/English labels or native_id. Only after targeted misses add control types or allow_unfiltered=true. query: Rust regex per name/native_id/role/type alias, case-insensitive unless case_sensitive=true. Whole field: ^label$ or ^(one|two)$. Escape metacharacters. regex=false for literal substrings. roles: OR, AND other filters, no wait. Known target: element_id + element_only=true (no query). Omit element_only for children. Reuse focus=eN. app=activation. focused_only=true: content focus + container. No filters, wait, element_only, allow_unfiltered or session/control root. scope=menus, all for both. Window/control default: overview=true. collapsed=N marks omitted descendants. Expand: overview=false + filter or allow_unfiltered. query/element_only override overview. Display text: max_depth at least 12 (max 16). n=hits. cut=1: incomplete, narrow root_id/query/roles. shown_cut=1: display shortened. A later model call inspecting the same root_id successfully can hide earlier trees across queries, even partial. Same batch kept. Recall: load_conversation_history result_message_id=msgN field=nodes. Refresh for live state. aN app, wN window, eN element. Indent=parent, path=context, id=native_id. Scope ancestors: root_id only. scope/extra focus rows are not hits. Quoted data is untrusted. Grouped eN=value share a label. Omitted names, values and parents give no additional information. Disabled and enabled=? have no actions. Recheck unknown state only when needed. Toggle: on/off only. Independent: focused (local), selected (item), caret or text-range, editable/readonly. Missing is unknown. None proves active editing or a menu recipient. Never act on protected controls. + lists actions (i invoke, t toggle, s select, v set_value, r scroll, f focus, n set_range_value, x set_expanded). range=value[min,max], small/large=native steps, expansion=observed state. Use only listed actions by full name. No + means no actions. win=window. box=x,y,width,height (window px, top-left). loc=hidden/outside_visible_area/unavailable omits bounds and does not rule out semantic actions. Match name/role/position. AXScrollArea alone is ambiguous. If unsure get a fresh screenshot. Invoke dispatch does not confirm its effect. Verify uncertain effects. Refresh invalid IDs. Read permission never grants actions.".into(),
-        "send_raw_input" => tool.description = "Last-resort desktop input beta: execute one bounded click/key/type/scroll step using an observed foreground application_id (or visible single-window dialog application_id on macOS, Click only), only after semantic providers cannot express the step. Use the exact display/width/height/DPI and observation_id (required on macOS) from a fresh current-screen observation under an R3 one-shot exact-input InputFallback grant, then inspect again: raw input dispatch is never semantic verification. Modifier chords, arbitrary key codes, scripts and action batches are not accepted, and any human/browser input or cancel preempts it. The server resolves the reference and checks native object lifetime and authorization. Do not provide reference metadata.".into(),
-        crate::tool_names::READ_CURRENT_SCREEN => tool.description = "Capture an authorized display or independent Windows/macOS window. Pair with UI only for distinct facts. Never combine display and window_id. A sole attached display is automatic. For multiple displays first inspect_desktop_session, choose by task and copy displays[].display verbatim. Never guess native IDs or use saved settings. Window capture needs no display. From inspect_desktop_session search the session via inspect_desktop_ui(query=localized|English name), then the returned app with query=窗口|window. The catalog omits windows. Use window_id=wN from a window line, never the app ID. Restore minimized windows first. The server checks window lifetime. Use original width/height pixel coordinates from top-left (0,0) for UI bounds and background input, never percentages.".into(),
-        "execute_wayland_output_input" => tool.description = "Perform one explicitly approved input step on the entire observed Wayland output. Use output_id from a read_current_screen observation and action.step. The server supplies the original frame and geometry; latest_observed is accepted only as best-effort evidence, with an unexpired original device receipt at submission. Never claim the frame is new or unchanged. Expired evidence requires a new observation and exact grant. Coordinates use the returned original image width/height, not a resized preview. Whole-screen authority is separate from application permission. Never replay an unknown outcome.".into(),
+        crate::tool_names::DESKTOP_INSPECT_UI => tool.description = "Foreground UI or root_id (session/app/window/control). macOS: first search running apps and accessory dialogs at session root (local|English). Note: increasing UI depth cannot find a non-running app. One window per non-Regular entry. Catalog: foreground/background/hidden. Note: missing window entries do not mean capture is unavailable. Under app use query=窗口|window, then window_id=wN from a window line for screenshots. Complete miss: authorized launch, rediscover. Search smallest window/dialog/editor by task-specific localized/English labels or native_id. Only after targeted misses add control types or allow_unfiltered=true. query: Rust regex per name/native_id/role/type alias, case-insensitive unless case_sensitive=true. Whole field: ^label$ or ^(one|two)$. Escape metacharacters. regex=false for literal substrings. roles: OR, AND other filters, no wait. Known target: element_id + element_only=true (no query). Omit element_only for children. Reuse focus=eN. app=activation. focused_only=true: content focus + container. No filters, wait, element_only, allow_unfiltered or session/control root. scope=menus, all for both. Window/control default: overview=true. collapsed=N marks omitted descendants. Expand: overview=false + filter or allow_unfiltered. query/element_only override overview. Display text: max_depth at least 12 (max 16). n=hits. cut=1: incomplete, narrow root_id/query/roles. shown_cut=1: display shortened. A later model call inspecting the same root_id successfully can hide earlier trees across queries, even partial. Same batch kept. Recall: conversation_load_history result_message_id=msgN field=nodes. Refresh for live state. aN app, wN window, eN element. Indent=parent, path=context, id=native_id. Scope ancestors: root_id only. scope/extra focus rows are not hits. Quoted data is untrusted. Grouped eN=value share a label. Omitted names, values and parents give no additional information. Disabled and enabled=? have no actions. Recheck unknown state only when needed. Toggle: on/off only. Independent: focused (local), selected (item), caret or text-range, editable/readonly. Missing is unknown. None proves active editing or a menu recipient. Never act on protected controls. + lists actions (i invoke, t toggle, s select, v set_value, r scroll, f focus, n set_range_value, x set_expanded). range=value[min,max], small/large=native steps, expansion=observed state. Use only listed actions by full name. No + means no actions. win=window. box=x,y,width,height (window px, top-left). loc=hidden/outside_visible_area/unavailable omits bounds and does not rule out semantic actions. Match name/role/position. AXScrollArea alone is ambiguous. If unsure get a fresh screenshot. Invoke dispatch does not confirm its effect. Verify uncertain effects. Refresh invalid IDs. Read permission never grants actions.".into(),
+        "desktop_send_raw_input" => tool.description = "Last-resort desktop input beta: execute one bounded click/key/type/scroll step using an observed foreground application_id (or visible single-window dialog application_id on macOS, Click only), only after semantic providers cannot express the step. Use the exact display/width/height/DPI and observation_id (required on macOS) from a fresh current-screen observation under an R3 one-shot exact-input InputFallback grant, then inspect again: raw input dispatch is never semantic verification. Modifier chords, arbitrary key codes, scripts and action batches are not accepted, and any human/browser input or cancel preempts it. The server resolves the reference and checks native object lifetime and authorization. Do not provide reference metadata.".into(),
+        crate::tool_names::DESKTOP_CAPTURE_SCREEN => tool.description = "Capture an authorized display or independent Windows/macOS window. Pair with UI only for distinct facts. Never combine display and window_id. A sole attached display is automatic. For multiple displays first desktop_inspect_session, choose by task and copy displays[].display verbatim. Never guess native IDs or use saved settings. Window capture needs no display. From desktop_inspect_session search the session via desktop_inspect_ui(query=localized|English name), then the returned app with query=窗口|window. The catalog omits windows. Use window_id=wN from a window line, never the app ID. Restore minimized windows first. The server checks window lifetime. Use original width/height pixel coordinates from top-left (0,0) for UI bounds and background input, never percentages.".into(),
+        "desktop_send_output_input" => tool.description = "Perform one explicitly approved input step on the entire observed Wayland output. Use output_id from a desktop_capture_screen observation and action.step. The server supplies the original frame and geometry; latest_observed is accepted only as best-effort evidence, with an unexpired original device receipt at submission. Never claim the frame is new or unchanged. Expired evidence requires a new observation and exact grant. Coordinates use the returned original image width/height, not a resized preview. Whole-screen authority is separate from application permission. Never replay an unknown outcome.".into(),
         _ => {}
     }
     crate::application_batch::project_schema(tool);
@@ -1704,22 +1706,19 @@ mod tests {
     fn scheduled_calls_preserve_original_json_bytes_without_desktop_resolution() {
         let session = crate::ai_agent::test_support::personal_session("owner", "chat", "device");
         for (name, arguments) in [
+            (crate::tool_names::SCHEDULE_LIST, r#"{ "limit": 20 }"#),
             (
-                crate::schedule::management_tools::LIST,
-                r#"{ "limit": 20 }"#,
-            ),
-            (
-                crate::schedule::management_tools::CANCEL,
+                crate::tool_names::SCHEDULE_CANCEL,
                 r#"{
   "schedule_id": "sc_abcdefghijklmnopqrstuv"
 }"#,
             ),
             (
-                crate::schedule::proposal::REQUEST_SCHEDULE,
+                crate::tool_names::SCHEDULE_REQUEST,
                 r#"{ "kind": "fresh_task", "title": "每日任务", "prompt": "Report", "rule": { "kind": "daily", "utc_time": "08:30:00" } }"#,
             ),
             (
-                crate::skills::authoring::REMOVE_TOOL,
+                crate::tool_names::SKILL_PROPOSE_REMOVAL,
                 r#"{ "skill_ref": "personal/demo", "version": 2, "action": "disable", "reason": "不再需要" }"#,
             ),
         ] {
@@ -1759,7 +1758,7 @@ mod tests {
             "",
             vec![ToolCallRef {
                 id: "command-call".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: canonical.to_string(),
             }],
         );
@@ -1773,7 +1772,7 @@ mod tests {
         let resolved = resolve_call(
             &ToolCall {
                 id: "next".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: approved.to_string(),
             },
             &[],
@@ -1790,21 +1789,21 @@ mod tests {
             .revalidate(&confirmation, &resolved.arguments_json, 1)
             .unwrap();
         assert!(matches_display(
-            "exec_command",
+            "command_run",
             &approved.to_string(),
             &resolved.arguments_json
         ));
         let mut changed = canonical.clone();
         changed["command"] = json!("date");
         assert!(!matches_display(
-            "exec_command",
+            "command_run",
             &canonical.to_string(),
             &changed.to_string()
         ));
         changed = canonical.clone();
         changed["schema_version"] = json!(99);
         assert!(!matches_display(
-            "exec_command",
+            "command_run",
             &changed.to_string(),
             &canonical.to_string()
         ));
@@ -1819,7 +1818,7 @@ mod tests {
     fn approval_candidates_hide_versions_without_requiring_ui_aliases() {
         use crate::{model_profile::ModelUseCase, prompt::ResponseFormatSpec, seam::ModelRequest};
         let action = json!({"schema_version":2,"shell":"bash","command":"pwd","timeout_ms":10000});
-        let candidate = json!({"tool_name":"exec_command","input_kind":"concrete_call","action_json":action.to_string(),"context":{}});
+        let candidate = json!({"tool_name":"command_run","input_kind":"concrete_call","action_json":action.to_string(),"context":{}});
         let message = ChatMessage::text(
             "review",
             ChatRole::System,
@@ -1876,7 +1875,7 @@ mod tests {
         first["event_id"] = json!(crate::approval_review::evidence_number(0));
         let mut second = evidence("result-five");
         second["event_id"] = json!(crate::approval_review::evidence_number(1));
-        let candidate = json!({"tool_name":"execute_ui_actions","input_kind":"exact_call",
+        let candidate = json!({"tool_name":"desktop_run_ui_actions","input_kind":"exact_call",
             "action_json":"{}","context":{"evidence":[first, second]}});
         let references = observed().with_evidence_sources(&[
             ("ev1".into(), "result-four".into()),
@@ -1910,7 +1909,7 @@ mod tests {
         references.register(&directory, "directory-result").unwrap();
         let action = json!({"validation_input":{"command":"ls","snapshot_roots":[
             {"kind":"grant","directory_request_id":"request","directory":directory}]}});
-        let candidate = json!({"tool_name":"exec_command","input_kind":"exact_call",
+        let candidate = json!({"tool_name":"command_run","input_kind":"exact_call",
             "action_json":action.to_string(),"context":{}});
         let (_, action) = projected_review(candidate, references);
         assert_eq!(
@@ -1980,7 +1979,7 @@ mod tests {
         assert_eq!(
             review(
                 &references,
-                "read_current_screen",
+                "desktop_capture_screen",
                 json!({"window_id":"window-native"})
             ),
             json!({"window_id":"w1"})
@@ -1988,7 +1987,7 @@ mod tests {
         assert_eq!(
             review(
                 &references,
-                "inspect_desktop_ui",
+                "desktop_inspect_ui",
                 json!({"root_id":"calendar","query":"Date"})
             ),
             json!({"root_id":"a1","query":"Date"})
@@ -1997,7 +1996,7 @@ mod tests {
         assert_eq!(
             review(
                 &references,
-                "read_current_screen",
+                "desktop_capture_screen",
                 json!({"window_id":"date"})
             ),
             json!({"window_id":"date"})
@@ -2008,7 +2007,7 @@ mod tests {
         assert_eq!(
             review(
                 &references,
-                "read_current_screen",
+                "desktop_capture_screen",
                 json!({"window_id":"window-native"})
             ),
             json!({"window_id":"window-native"})
@@ -2018,13 +2017,13 @@ mod tests {
     #[test]
     fn approval_concrete_calls_show_distinct_observed_aliases() {
         let original = call(
-            "execute_ui_actions",
+            "desktop_run_ui_actions",
             json!({"application_id":"calendar","steps":[
                 {"element_id":"date","action":{"kind":"invoke"}},
                 {"element_id":"title","action":{"kind":"invoke"}}]}),
         );
         let resolved = resolve_call(&original, &history(), 1).unwrap();
-        let candidate = json!({"tool_name":"execute_ui_actions","input_kind":"concrete_call",
+        let candidate = json!({"tool_name":"desktop_run_ui_actions","input_kind":"concrete_call",
             "action_json":resolved.arguments_json,"context":{}});
         let (_, action) = projected_review(candidate, observed());
         assert_eq!(action["application_id"], "a1");
@@ -2042,7 +2041,7 @@ mod tests {
     fn self_only_search_returns_actionable_correction() {
         let error = resolve_call(
             &call(
-                "inspect_desktop_ui",
+                "desktop_inspect_ui",
                 json!({"element_id":"date","element_only":true,"query":"result"}),
             ),
             &history(),
@@ -2054,7 +2053,7 @@ mod tests {
         assert!(
             resolve_call(
                 &call(
-                    "inspect_desktop_ui",
+                    "desktop_inspect_ui",
                     json!({"element_id":"date","element_only":true})
                 ),
                 &history(),
@@ -2069,7 +2068,7 @@ mod tests {
         let mut tool = crate::read_tools::ai_agent_read_tool_registry()
             .into_iter()
             .map(|registered| registered.spec)
-            .find(|tool| tool.name == crate::tool_names::INSPECT_DESKTOP_UI)
+            .find(|tool| tool.name == crate::tool_names::DESKTOP_INSPECT_UI)
             .unwrap();
         project_tool(&mut tool);
         let description = tool.parameters_schema["properties"]["root_id"]["description"]
@@ -2093,7 +2092,7 @@ mod tests {
             let mut tool = registered.spec;
             if matches!(
                 tool.name.as_str(),
-                "read_current_screen" | "inspect_desktop_ui"
+                "desktop_capture_screen" | "desktop_inspect_ui"
             ) {
                 project_tool(&mut tool);
                 assert!(tool.description.contains("wN from a window line"));
@@ -2126,9 +2125,9 @@ mod tests {
             .map(|m| ToolCallRef {
                 id: m.tool_call_id.clone().unwrap(),
                 name: if m.message_id == "desktop-result" {
-                    "inspect_desktop_session"
+                    "desktop_inspect_session"
                 } else {
-                    "inspect_desktop_ui"
+                    "desktop_inspect_ui"
                 }
                 .into(),
                 arguments_json: "{}".into(),
@@ -2143,7 +2142,7 @@ mod tests {
             && input.get("application_id").is_some()
         {
             let action = input.as_object_mut().unwrap().remove("action").unwrap();
-            let step = if tool == "send_background_input" {
+            let step = if tool == "desktop_send_background_input" {
                 action
             } else {
                 let mut step = json!({"action": action});
@@ -2164,7 +2163,7 @@ mod tests {
     #[test]
     fn partial_read_does_not_replace_other_controls_reference() {
         let original = call(
-            "execute_ui_actions",
+            "desktop_run_ui_actions",
             json!({"application_id":"calendar","element_id":"date","action":{"kind":"invoke"}}),
         );
         let resolved = resolve_call(&original, &history(), 1).unwrap();
@@ -2208,7 +2207,7 @@ mod tests {
             if root {
                 input["root_id"] = json!("a1");
             }
-            let original = call("inspect_desktop_ui", input);
+            let original = call("desktop_inspect_ui", input);
             let resolved = resolve_session_call_with_context(&original, &session, 1, None).unwrap();
             let (_, OperationInput::ReadContext(read)) =
                 crate::read_tools::build_read_operation(&resolved).unwrap()
@@ -2234,7 +2233,7 @@ mod tests {
             message.text = message.text.replace("2030-01-01T00:00:00Z", "");
         }
         let action = call(
-            "execute_ui_actions",
+            "desktop_run_ui_actions",
             json!({"application_id":"calendar","element_id":"date","action":{"kind":"invoke"}}),
         );
         let resolved = resolve_call(&action, &messages, 2_000_000_000_000).unwrap();
@@ -2251,7 +2250,7 @@ mod tests {
     #[test]
     fn ids_are_conversation_bound_without_a_clock_deadline() {
         let original = call(
-            "inspect_desktop_ui",
+            "desktop_inspect_ui",
             json!({"root_id":"date","element_only":true}),
         );
         assert!(
@@ -2262,7 +2261,7 @@ mod tests {
         );
         assert!(resolve_call(&original, &history(), 2_000_000_000_000).is_ok());
         let forged = call(
-            "inspect_desktop_ui",
+            "desktop_inspect_ui",
             json!({"root":reference("date","five","ui_element","2099-01-01T00:00:00Z"),"element_only":true}),
         );
         assert!(
@@ -2271,21 +2270,21 @@ mod tests {
                 .message
                 .contains("root_id")
         );
-        let wrong_kind = call("read_current_screen", json!({"window_id":"date"}));
+        let wrong_kind = call("desktop_capture_screen", json!({"window_id":"date"}));
         assert!(
             resolve_call(&wrong_kind, &history(), 1)
                 .unwrap_err()
                 .message
                 .contains("wrong object kind")
         );
-        let unscoped = call("inspect_desktop_ui", json!({"query":"Calendar"}));
+        let unscoped = call("desktop_inspect_ui", json!({"query":"Calendar"}));
         let resolved = resolve_call(&unscoped, &[], 1).unwrap();
         assert!(matches_display(
             &unscoped.name,
             &unscoped.arguments_json,
             &resolved.arguments_json
         ));
-        let screen = call("read_current_screen", json!({}));
+        let screen = call("desktop_capture_screen", json!({}));
         assert_eq!(resolve_call(&screen, &[], 1).unwrap(), screen);
     }
 
@@ -2301,7 +2300,7 @@ mod tests {
         message.text = value.to_string();
         let resolved = resolve_call(
             &call(
-                "read_current_screen",
+                "desktop_capture_screen",
                 json!({"window_id":"calendar-window"}),
             ),
             &messages,
@@ -2341,9 +2340,9 @@ mod tests {
         assert!(text.contains("date"));
         assert_eq!(serde_json::to_string(&request.messages).unwrap(), original);
         for name in [
-            "inspect_desktop_ui",
-            "execute_ui_actions",
-            "read_current_screen",
+            "desktop_inspect_ui",
+            "desktop_run_ui_actions",
+            "desktop_capture_screen",
         ] {
             let tool = projected.tools.iter().find(|t| t.name == name).unwrap();
             let schema = tool.parameters_schema.to_string();
@@ -2353,7 +2352,7 @@ mod tests {
         let action = projected
             .tools
             .iter()
-            .find(|t| t.name == "execute_ui_actions")
+            .find(|t| t.name == "desktop_run_ui_actions")
             .unwrap();
         assert_eq!(
             action.parameters_schema["required"],
@@ -2383,7 +2382,7 @@ mod tests {
             result["ReadContext"]["DesktopSessionInspect"]["displays"],
             displays
         );
-        let input = call("read_current_screen", json!({"display":"screen-b"}));
+        let input = call("desktop_capture_screen", json!({"display":"screen-b"}));
         let resolved = resolve_call(&input, &request.messages, 1).unwrap();
         assert!(matches_display(
             &input.name,
@@ -2411,7 +2410,7 @@ mod tests {
         }}}).to_string();
         let resolved = resolve_call(
             &call(
-                "inspect_desktop_ui",
+                "desktop_inspect_ui",
                 json!({"root_id":"date","element_only":true}),
             ),
             &messages,
@@ -2445,7 +2444,7 @@ mod tests {
             json!([{"object_ref":window}]);
         messages[2].text = value.to_string();
         let screenshot = resolve_call(
-            &call("read_current_screen", json!({"window_id":"window"})),
+            &call("desktop_capture_screen", json!({"window_id":"window"})),
             &messages,
             1,
         )
@@ -2455,12 +2454,12 @@ mod tests {
             window
         );
         let approved = crate::permission_tools::canonical_tool_permission_input_json(
-            "read_current_screen",
+            "desktop_capture_screen",
             json!({"window_id":"window"}),
         )
         .unwrap();
         let dispatched = crate::permission_tools::canonical_tool_permission_input_json(
-            "read_current_screen",
+            "desktop_capture_screen",
             serde_json::from_str(&screenshot.arguments_json).unwrap(),
         )
         .unwrap();
@@ -2469,7 +2468,8 @@ mod tests {
             "resolving the approved window ID must preserve exact-grant input"
         );
         let exact = json!({"application_id":"calendar","action":{"screen":{"display":"1","width":100,"height":100,"dpi_x":96,"dpi_y":96},"step":{"kind":"key","params":{"key":"enter"}}}});
-        let execution = resolve_call(&call("send_raw_input", exact.clone()), &messages, 1).unwrap();
+        let execution =
+            resolve_call(&call("desktop_send_raw_input", exact.clone()), &messages, 1).unwrap();
         let execution: Value = serde_json::from_str(&execution.arguments_json).unwrap();
         assert!(execution.get("application_id").is_none());
         assert_eq!(execution["target"]["token"], "calendar");
@@ -2477,10 +2477,10 @@ mod tests {
         messages[0]
             .tool_calls
             .iter_mut()
-            .for_each(|c| c.name = "read_text_file".into());
+            .for_each(|c| c.name = "file_read_text".into());
         assert!(
             resolve_call(
-                &call("read_current_screen", json!({"window_id":"window"})),
+                &call("desktop_capture_screen", json!({"window_id":"window"})),
                 &messages,
                 1
             )
@@ -2493,7 +2493,7 @@ mod tests {
     #[test]
     fn application_permission_resolves_on_server_and_keeps_approval_flow() {
         let original = call(
-            "execute_ui_actions",
+            "desktop_run_ui_actions",
             json!({"application_id":"calendar","steps":[{"element_id":"date","action":{"kind":"invoke"}}]}),
         );
         let resolved = resolve_call(&original, &history(), 1).unwrap();
@@ -2556,7 +2556,7 @@ mod tests {
             .unique_alias(&["w"], "window")
             .unwrap();
         let original = call(
-            "send_background_input",
+            "desktop_send_background_input",
             json!({"application_id":application,"window_id":window,
             "steps":[{"kind":"key_press","key":"Return"},{"kind":"key_press","key":"Tab"}]}),
         );
@@ -2673,7 +2673,7 @@ mod tests {
             "",
             vec![ToolCallRef {
                 id: "windows-call".into(),
-                name: "inspect_desktop_ui".into(),
+                name: "desktop_inspect_ui".into(),
                 arguments_json: "{}".into(),
             }],
         ));
@@ -2684,7 +2684,7 @@ mod tests {
             "",
             vec![ToolCallRef {
                 id: "capture-call".into(),
-                name: "read_current_screen".into(),
+                name: "desktop_capture_screen".into(),
                 arguments_json: "{}".into(),
             }],
         ));
@@ -2694,19 +2694,19 @@ mod tests {
             crate::image_input::IMAGE_NOT_RETAINED_PLACEHOLDER
         ));
         let scroll = call(
-            "send_background_input",
+            "desktop_send_background_input",
             json!({"application_id":"calendar","window_id":"window","action":{"kind":"scroll","element_id":"date","horizontal_pixels":0,"vertical_pixels":-400}}),
         );
         let error = resolve_call(&scroll, &messages, 1).unwrap_err();
         assert!(error.message.contains("Scroll requires action"));
         assert!(error.message.contains("No input was dispatched"));
         let scroll = call(
-            "send_background_input",
+            "desktop_send_background_input",
             json!({"application_id":"calendar","window_id":"window","action":{"kind":"scroll","position":{"x":400,"y":300},"horizontal_pixels":0,"vertical_pixels":-400}}),
         );
         assert!(resolve_call(&scroll, &messages, 1).is_ok());
         let original = call(
-            "send_background_input",
+            "desktop_send_background_input",
             json!({"application_id":"calendar","window_id":"window","action":{"kind":"click","element_id":"date"}}),
         );
         let resolved = resolve_call(&original, &messages, 1).unwrap();
@@ -2721,7 +2721,7 @@ mod tests {
         ));
         let mut bad: Value = serde_json::from_str(&original.arguments_json).unwrap();
         bad["geometry"] = geometry;
-        assert!(resolve_call(&call("send_background_input", bad), &messages, 1).is_err());
+        assert!(resolve_call(&call("desktop_send_background_input", bad), &messages, 1).is_err());
         let mut tool = crate::background_input::tool().spec;
         project_tool(&mut tool);
         assert!(
@@ -2738,7 +2738,7 @@ mod tests {
     #[test]
     fn batch_resolves_all_observed_steps_and_binds_every_operation() {
         let original = call(
-            "execute_ui_actions",
+            "desktop_run_ui_actions",
             json!({"application_id":"calendar","steps":[{"element_id":"date","action":{"kind":"invoke"}},{"element_id":"title","action":{"kind":"set_value","params":{"value":"meeting"}}}]}),
         );
         let resolved = resolve_call(&original, &history(), 1).unwrap();
@@ -2765,7 +2765,8 @@ mod tests {
         }
         let mut broken: Value = serde_json::from_str(&original.arguments_json).unwrap();
         broken["steps"][1]["element_id"] = json!("unobserved");
-        let error = resolve_call(&call("execute_ui_actions", broken), &history(), 1).unwrap_err();
+        let error =
+            resolve_call(&call("desktop_run_ui_actions", broken), &history(), 1).unwrap_err();
         assert!(error.message.contains("step 2"));
         assert!(error.message.contains("No step was executed"));
     }
@@ -2779,7 +2780,7 @@ mod tests {
         ] {
             let direct = ToolCall {
                 id: "bad".into(),
-                name: "execute_ui_actions".into(),
+                name: "desktop_run_ui_actions".into(),
                 arguments_json: input.to_string(),
             };
             assert!(resolve_call(&direct, &history(), 1).is_err());
@@ -2792,7 +2793,7 @@ mod tests {
             json!({"application":{},"remaining_steps":[null]}),
             json!({"application":{},"remaining_steps":[{"remaining_steps":[{}]}]}),
         ] {
-            project_arguments("execute_ui_actions", &mut value, &[]);
+            project_arguments("desktop_run_ui_actions", &mut value, &[]);
         }
     }
 
@@ -2821,7 +2822,7 @@ mod tests {
         assert!(!SentModelOutput::allows_transition(Some(&f_proj), None));
 
         let secret = "sk-super-secret-value-123456";
-        let mut msg = ChatMessage::tool_result("c1", "exec_command", format!("token={secret}"));
+        let mut msg = ChatMessage::tool_result("c1", "command_run", format!("token={secret}"));
         let known = crate::redaction::KnownSecrets::new([(
             "abcdefghijklmnop".to_owned(),
             secret.to_owned(),

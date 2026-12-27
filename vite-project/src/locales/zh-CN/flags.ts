@@ -61,7 +61,7 @@ export default {
   'flags.key.agent_data_policy.limits.retrieval.time_hits': '按时间检索的匹配数',
   'flags.key.agent_data_policy.limits.retrieval.read_messages': '每次检索读取的消息数',
   'flags.key.agent_data_policy.limits.retrieval.search_window_days': '检索时间范围（天）',
-  'flags.key.agent_data_policy.limits.retrieval.search_conversations': '检索的对话数',
+  'flags.key.agent_data_policy.limits.retrieval.max_search_conversations': '检索的对话数',
   'flags.key.agent_data_policy.limits.retrieval.query_candidates': '检索候选数',
   'flags.key.agent_data_policy.limits.retrieval.relevance_roots': '按相关性检索的根记录数',
   'flags.key.agent_data_policy.limits.retrieval.fragments_per_root': '每条根记录的片段数',

@@ -63,7 +63,7 @@ async fn repeated_loading_keeps_the_static_prefix_in_all_five_modes() {
         registry.extend(crate::schedule::proposal::registry());
         registry.push(
             providers
-                .capability_for_tool("read_system_info")
+                .capability_for_tool("system_read_info")
                 .unwrap()
                 .registered_tool(),
         );
@@ -84,7 +84,7 @@ async fn repeated_loading_keeps_the_static_prefix_in_all_five_modes() {
             tool_use_args(
                 id,
                 "describe_tools",
-                r#"{"tool_names":["request_scheduled_task"]}"#,
+                r#"{"tool_names":["schedule_request"]}"#,
             )
         };
         let requests = Rc::new(RefCell::new(vec![]));
@@ -140,13 +140,13 @@ async fn repeated_loading_keeps_the_static_prefix_in_all_five_modes() {
             !requests[0]
                 .tools
                 .iter()
-                .any(|t| t.name == "request_scheduled_task")
+                .any(|t| t.name == "schedule_request")
         );
         assert!(
             requests[1]
                 .tools
                 .iter()
-                .any(|t| t.name == "request_scheduled_task")
+                .any(|t| t.name == "schedule_request")
         );
         assert_eq!(requests[1].tools, requests[2].tools);
         assert_eq!(requests[1].messages[0], requests[2].messages[0]);
@@ -189,7 +189,7 @@ async fn repeated_loading_keeps_the_static_prefix_in_all_five_modes() {
             let native = req.native_tools.as_ref().unwrap();
             assert_eq!(native.initial, initial.initial, "{:?}", native.reason);
             assert_eq!(native.results.len(), 1);
-            assert_eq!(native.results[0].names, ["request_scheduled_task"]);
+            assert_eq!(native.results[0].names, ["schedule_request"]);
             assert_eq!(native.results[0].call_id, "first");
             assert_eq!(native.added, usize::from(index == 1));
         }

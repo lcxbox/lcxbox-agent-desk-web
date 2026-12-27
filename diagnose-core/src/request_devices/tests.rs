@@ -122,7 +122,7 @@ async fn selected_file_reads_project_and_plan_only_on_the_directory_device() {
     )
     .unwrap();
     session.conversation.push(input);
-    let roots = vec!["inspect_files", "search_text_files", "read_text_file"]
+    let roots = vec!["file_list", "file_search_text", "file_read_text"]
         .into_iter()
         .map(|name| {
             registry
@@ -161,7 +161,7 @@ async fn selected_file_reads_project_and_plan_only_on_the_directory_device() {
         .decide(&subject, 1, "root", true, 1)
         .unwrap();
     let inferred = infer_single_target(
-        &tool("inspect_files", json!({"directory_request_id":"root"})),
+        &tool("file_list", json!({"directory_request_id":"root"})),
         &session,
     )
     .unwrap()
@@ -173,7 +173,7 @@ async fn selected_file_reads_project_and_plan_only_on_the_directory_device() {
     assert!(
         infer_single_target(
             &tool(
-                "inspect_files",
+                "file_list",
                 json!({"target_ref":"b","directory_request_id":"root"})
             ),
             &session
@@ -189,7 +189,7 @@ async fn selected_file_reads_project_and_plan_only_on_the_directory_device() {
     );
     assert!(read_tools(&devices[1..], &session, registry, true, None).is_empty());
     session.observe_references().unwrap();
-    let name = crate::tool_names::READ_TEXT_FILE;
+    let name = crate::tool_names::FILE_READ_TEXT;
     let resolve = |args| {
         crate::ui_model_ids::resolve_session_call_with_context(&tool(name, args), &session, 1, None)
     };
@@ -242,7 +242,7 @@ async fn selected_file_reads_project_and_plan_only_on_the_directory_device() {
             &devices,
             &reads,
             &proposal(
-                "inspect_files",
+                "file_list",
                 target_ref,
                 json!({"directory_request_id":"root"}),
             ),
@@ -273,25 +273,25 @@ async fn every_request_device_read_projects_parses_and_keeps_its_exact_target() 
         let name = descriptor.wire.tool_name.as_str();
         if matches!(
             name,
-            crate::command_confirmation::COMMAND_TOOL | "read_terminal_output"
+            crate::command_confirmation::COMMAND_TOOL | "terminal_read_output"
         ) || crate::file_model_input::is_read(name)
             || selected_action_descriptor(descriptor)
         {
             continue;
         }
         let args = match name {
-            "read_system_info"
-            | "read_network_ports"
-            | "read_container_list"
-            | "inspect_desktop_session"
-            | "inspect_live_document"
-            | "inspect_live_spreadsheet"
-            | "inspect_live_presentation"
-            | "read_current_screen" => json!({}),
-            "read_process_list" | "read_service_status" | "list_applications" => {
+            "system_read_info"
+            | "system_list_network_ports"
+            | "system_list_containers"
+            | "desktop_inspect_session"
+            | "document_inspect_live"
+            | "spreadsheet_inspect_live"
+            | "presentation_inspect_live"
+            | "desktop_capture_screen" => json!({}),
+            "system_list_processes" | "system_list_services" | "app_list" => {
                 json!({"allow_unfiltered":true})
             }
-            "inspect_desktop_ui" => json!({"query":"Calendar"}),
+            "desktop_inspect_ui" => json!({"query":"Calendar"}),
             _ => panic!("{name}: provide a native call fixture for the new selected tool"),
         };
         assert!(selected_read_descriptor(descriptor), "{name}");
@@ -304,7 +304,7 @@ async fn every_request_device_read_projects_parses_and_keeps_its_exact_target() 
             device("a", vec![descriptor.wire.capability_id.clone()]),
             device("b", vec![]),
         ];
-        if name == "inspect_desktop_ui" {
+        if name == "desktop_inspect_ui" {
             use desk_agent_protocol::computer_use::*;
             let legacy = read_tools(&devices, &session, registry, true, None);
             assert!(
@@ -338,7 +338,7 @@ async fn every_request_device_read_projects_parses_and_keeps_its_exact_target() 
                     root: false,
                 },
                 capabilities: vec![ComputerUseCapabilityReadiness {
-                    capability: Capability::DesktopUiInspect,
+                    capability: Capability::DesktopInspectUi,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::MacosAccessibility,
                         version: "1".into(),
@@ -348,7 +348,7 @@ async fn every_request_device_read_projects_parses_and_keeps_its_exact_target() 
                     reason: None,
                 }],
                 context_references: vec![ComputerUseContextReference {
-                    capability: Capability::DesktopUiInspect,
+                    capability: Capability::DesktopInspectUi,
                     object_ref: ObjectRef {
                         object_kind: ObjectKind::DesktopSession,
                         token: "desktop".into(),
@@ -394,11 +394,11 @@ async fn every_request_device_read_projects_parses_and_keeps_its_exact_target() 
                 .is_some_and(|fields| fields.contains(&json!("target_ref"))),
             !matches!(
                 name,
-                "inspect_desktop_ui"
-                    | "read_current_screen"
-                    | "inspect_live_document"
-                    | "inspect_live_spreadsheet"
-                    | "inspect_live_presentation"
+                "desktop_inspect_ui"
+                    | "desktop_capture_screen"
+                    | "document_inspect_live"
+                    | "spreadsheet_inspect_live"
+                    | "presentation_inspect_live"
             ),
             "{name}"
         );
@@ -422,7 +422,7 @@ async fn every_request_device_read_projects_parses_and_keeps_its_exact_target() 
             read_tools(&devices[1..], &session, registry, true, None).is_empty(),
             "{name}"
         );
-        if name == "read_current_screen" {
+        if name == "desktop_capture_screen" {
             assert!(read_tools(&devices, &session, registry, false, None).is_empty());
         }
         let mut wrapped = args.clone();
@@ -540,10 +540,10 @@ fn covered(
 fn process_arguments_cannot_escalate_an_unapproved_read() {
     let target = device("a", vec![]).read_target.unwrap();
     let session = session();
-    let basic = tool("read_process_list", json!({"allow_unfiltered":true}));
+    let basic = tool("system_list_processes", json!({"allow_unfiltered":true}));
     assert!(covered(&session, &basic, &target));
     let sensitive = tool(
-        "read_process_list",
+        "system_list_processes",
         json!({
             "allow_unfiltered":true, "include_command_line":true
         }),
@@ -553,7 +553,7 @@ fn process_arguments_cannot_escalate_an_unapproved_read() {
         require_observed_desktop_target(
             &session,
             "a",
-            "read_current_screen",
+            "desktop_capture_screen",
             &json!({"window_id":"w1"})
         )
         .is_err()
@@ -567,8 +567,10 @@ async fn desktop_object_approval_and_dispatch_keep_the_observed_device_and_incar
     use crate::seam::ToolOutputFormat;
 
     let registry = crate::ai_agent::ai_agent_provider_registry_ref();
-    let screen = registry.capability_for_tool("read_current_screen").unwrap();
-    let ui = registry.capability_for_tool("inspect_desktop_ui").unwrap();
+    let screen = registry
+        .capability_for_tool("desktop_capture_screen")
+        .unwrap();
+    let ui = registry.capability_for_tool("desktop_inspect_ui").unwrap();
     let mut session = session();
     let ready = vec![
         screen.wire.capability_id.clone(),
@@ -580,7 +582,7 @@ async fn desktop_object_approval_and_dispatch_keep_the_observed_device_and_incar
             "object_kind":"window"})
     };
     for (device, snapshot) in [("a", "snapshot-a"), ("b", "snapshot-b")] {
-        let mut call = tool("inspect_desktop_ui", json!({}));
+        let mut call = tool("desktop_inspect_ui", json!({}));
         call.id = format!("observe-{device}");
         let element = format!("native-element-{device}");
         let content = json!({"ReadContext":{"DesktopUiInspect":{
@@ -628,14 +630,14 @@ async fn desktop_object_approval_and_dispatch_keep_the_observed_device_and_incar
         crate::ui_model_ids::resolve_session_call_with_context(call, session, 1, None).unwrap()
     };
     for (alias, target) in [("w1", "a"), ("w2", "b")] {
-        let implicit = tool("read_current_screen", json!({"window_id":alias}));
+        let implicit = tool("desktop_capture_screen", json!({"window_id":alias}));
         let routed = infer_single_target(&implicit, &session).unwrap().unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(&routed.arguments_json).unwrap()["target_ref"],
             target
         );
         let wrong = tool(
-            "read_current_screen",
+            "desktop_capture_screen",
             json!({"window_id":alias,"target_ref":if target == "a" {"b"} else {"a"}}),
         );
         assert!(infer_single_target(&wrong, &session).is_err());
@@ -643,12 +645,12 @@ async fn desktop_object_approval_and_dispatch_keep_the_observed_device_and_incar
     let conflict = tool(
         "request_permissions",
         json!({"items":[
-            {"tool_name":"read_current_screen","exact_input":{"window_id":"w1"}},
-            {"tool_name":"read_current_screen","exact_input":{"window_id":"w2"}}
+            {"tool_name":"desktop_capture_screen","exact_input":{"window_id":"w1"}},
+            {"tool_name":"desktop_capture_screen","exact_input":{"window_id":"w2"}}
         ]}),
     );
     assert!(infer_single_target(&conflict, &session).is_err());
-    let unknown = tool("read_current_screen", json!({"window_id":"invented"}));
+    let unknown = tool("desktop_capture_screen", json!({"window_id":"invented"}));
     assert!(infer_single_target(&unknown, &session).unwrap().is_none());
     let reads = read_tools(&devices, &session, registry, true, None);
     let input_a = json!({"window":window("snapshot-a")});
@@ -662,7 +664,7 @@ async fn desktop_object_approval_and_dispatch_keep_the_observed_device_and_incar
     };
     let window_call = |alias: &str| {
         tool(
-            "read_current_screen",
+            "desktop_capture_screen",
             json!({"target_ref":"a","window_id":alias}),
         )
     };
@@ -678,7 +680,7 @@ async fn desktop_object_approval_and_dispatch_keep_the_observed_device_and_incar
     );
     let proposal_b = tool(
         REQUEST_CAPABILITY_GRANTS_TOOL_NAME,
-        json!({"target_ref":"a","items":[{"tool_name":"read_current_screen","exact_input":{"window":window("snapshot-b")},"reason":"Capture"}]}),
+        json!({"target_ref":"a","items":[{"tool_name":"desktop_capture_screen","exact_input":{"window":window("snapshot-b")},"reason":"Capture"}]}),
     );
     let mut request = plan_device_permission(
         &NoDeviceCommands,
@@ -716,7 +718,7 @@ async fn desktop_object_approval_and_dispatch_keep_the_observed_device_and_incar
     let b = devices[1].read_target.as_ref().unwrap();
     let (reference, native) = selected_read(&resolve(
         &tool(
-            "read_current_screen",
+            "desktop_capture_screen",
             json!({"target_ref":"a","window_id":"w1"}),
         ),
         &session,
@@ -730,7 +732,7 @@ async fn desktop_object_approval_and_dispatch_keep_the_observed_device_and_incar
     assert!(covered(&session, &native, a));
     assert!(!covered(
         &session,
-        &tool("read_current_screen", input_b.clone()),
+        &tool("desktop_capture_screen", input_b.clone()),
         a
     ));
     let mut reused_token = session.conversation.last().unwrap().clone();
@@ -742,16 +744,24 @@ async fn desktop_object_approval_and_dispatch_keep_the_observed_device_and_incar
         .source_object_id = Some("a:observe-b".into());
     session.conversation.push(reused_token);
     assert!(
-        require_observed_desktop_target(&session, "a", "read_current_screen", &input_b).is_ok()
+        require_observed_desktop_target(&session, "a", "desktop_capture_screen", &input_b).is_ok()
     );
     assert!(
-        !covered(&session, &tool("read_current_screen", input_b.clone()), a),
+        !covered(
+            &session,
+            &tool("desktop_capture_screen", input_b.clone()),
+            a
+        ),
         "a newly observed incarnation on the same device needs a new approval"
     );
-    assert!(!covered(&session, &tool("read_current_screen", input_b), b));
+    assert!(!covered(
+        &session,
+        &tool("desktop_capture_screen", input_b),
+        b
+    ));
     for (target, element, allowed) in [("a", "e1", true), ("b", "e1", false), ("b", "e2", true)] {
         let raw = tool(
-            "inspect_desktop_ui",
+            "desktop_inspect_ui",
             json!({"target_ref":target,"element_id":element,"element_only":true}),
         );
         if !allowed {
@@ -791,9 +801,11 @@ async fn explicit_display_must_have_been_observed_on_the_selected_device() {
 
     let registry = crate::ai_agent::ai_agent_provider_registry_ref();
     let desktop = registry
-        .capability_for_tool("inspect_desktop_session")
+        .capability_for_tool("desktop_inspect_session")
         .unwrap();
-    let screen = registry.capability_for_tool("read_current_screen").unwrap();
+    let screen = registry
+        .capability_for_tool("desktop_capture_screen")
+        .unwrap();
     let mut session = session();
     let devices = [
         device(
@@ -824,7 +836,7 @@ async fn explicit_display_must_have_been_observed_on_the_selected_device() {
     observation.data_envelope = Some(
         read_result_envelope(
             registry,
-            &tool("inspect_desktop_session", json!({})),
+            &tool("desktop_inspect_session", json!({})),
             &output,
             ReadResultLabel {
                 envelope_id: "envelope".into(),
@@ -852,7 +864,7 @@ async fn explicit_display_must_have_been_observed_on_the_selected_device() {
             &session,
             &devices,
             &reads,
-            &proposal("read_current_screen", target, json!({"display":display})),
+            &proposal("desktop_capture_screen", target, json!({"display":display})),
             "p",
             NOW,
         )
@@ -867,7 +879,7 @@ fn sole_target_uses_its_frozen_public_reference_after_reopen() {
     use crate::dynamic_run::AgentInputTarget;
 
     let mut session = session();
-    let read = tool("read_system_info", json!({}));
+    let read = tool("system_read_info", json!({}));
     assert!(infer_single_target(&read, &session).unwrap().is_none());
     session.input_revision += 1;
     session
@@ -895,12 +907,12 @@ fn sole_target_uses_its_frozen_public_reference_after_reopen() {
     assert!(restored.agent_request_device("42").is_none());
     let inferred = infer_single_target(&read, &restored).unwrap().unwrap();
     assert_eq!(selected_read(&inferred).unwrap().0, "public-mac");
-    let explicit = tool("read_system_info", json!({"target_ref":"unknown"}));
+    let explicit = tool("system_read_info", json!({"target_ref":"unknown"}));
     assert!(infer_single_target(&explicit, &restored).unwrap().is_none());
 
     let ask = tool(
         REQUEST_CAPABILITY_GRANTS_TOOL_NAME,
-        json!({"items":[{"tool_name":"inspect_desktop_ui","exact_input":{}}]}),
+        json!({"items":[{"tool_name":"desktop_inspect_ui","exact_input":{}}]}),
     );
     let inferred = infer_single_target(&ask, &restored).unwrap().unwrap();
     let args: Value = serde_json::from_str(&inferred.arguments_json).unwrap();
@@ -913,7 +925,7 @@ fn sole_target_uses_its_frozen_public_reference_after_reopen() {
     );
     let web = tool(
         REQUEST_CAPABILITY_GRANTS_TOOL_NAME,
-        json!({"items":[{"tool_name":"fetch_public_web_page","exact_input":{"url":"https://example.com/"}}]}),
+        json!({"items":[{"tool_name":"web_fetch_page","exact_input":{"url":"https://example.com/"}}]}),
     );
     assert!(infer_single_target(&web, &restored).unwrap().is_none());
 }
@@ -963,14 +975,14 @@ fn every_native_action_uses_the_registered_schema_and_original_device_projection
 async fn browser_open_permission_is_exact_and_bound_to_the_original_device() {
     let mut session = session();
     let registry = crate::ai_agent::ai_agent_provider_registry_ref();
-    let name = "browser_open_page";
+    let name = "browser_navigate";
     let descriptor = registry.capability_for_tool(name).unwrap();
     assert!(selected_action_descriptor(descriptor));
     let mut devices = [
         device("a", vec![descriptor.wire.capability_id.clone()]),
         device("b", vec![]),
     ];
-    devices[0].ready_capabilities = vec![Capability::BrowserPageObserve];
+    devices[0].ready_capabilities = vec![Capability::BrowserObserve];
     let reads = read_tools(&devices, &session, registry, true, None);
     let [(registered, callable)] = reads.as_slice() else {
         panic!("expected the browser operation")
@@ -1066,7 +1078,7 @@ async fn selected_ui_scope_bundles_observation_and_keeps_each_grant_on_the_same_
         "os":"macos","active_application":app,"active_application_name":"Calendar"
     }}})
     .to_string();
-    let call = tool("inspect_desktop_session", json!({}));
+    let call = tool("desktop_inspect_session", json!({}));
     let output = ToolRunOutput {
         ui_retirements: vec![],
         directory_registration: false,
@@ -1098,9 +1110,9 @@ async fn selected_ui_scope_bundles_observation_and_keeps_each_grant_on_the_same_
         message,
     ]);
     let names = [
-        "execute_ui_actions",
-        "inspect_desktop_session",
-        "inspect_desktop_ui",
+        "desktop_run_ui_actions",
+        "desktop_inspect_session",
+        "desktop_inspect_ui",
     ];
     let capabilities = names
         .iter()
@@ -1133,7 +1145,7 @@ async fn selected_ui_scope_bundles_observation_and_keeps_each_grant_on_the_same_
         let proposal = tool(
             REQUEST_CAPABILITY_GRANTS_TOOL_NAME,
             json!({"target_ref":"a","items":[{
-                "item_id":"ui", "tool_name":"execute_ui_actions", "reason":"Use the observed Calendar app",
+                "item_id":"ui", "tool_name":"desktop_run_ui_actions", "reason":"Use the observed Calendar app",
                 "application_scope":{"application":app,"actions":["invoke"]}
             }]}),
         );
@@ -1279,7 +1291,7 @@ fn fixed_and_selectable_single_device_share_the_projected_tool_contract() {
         assert_eq!(selected.effect, fixed_tool.effect);
         assert_eq!(selected_callable, fixed_callable);
     }
-    let call = tool("read_system_info", json!({}));
+    let call = tool("system_read_info", json!({}));
     let fixed_call = infer_single_target(&call, &fixed).unwrap().unwrap();
     let selected_call = infer_single_target(&call, &selectable).unwrap().unwrap();
     assert_eq!(fixed_call, selected_call);
@@ -1308,12 +1320,12 @@ fn approved_command_visibility_uses_live_device_authority_across_continuations()
         crate::file_scope::TrustedDirectoryGrants::from_session(&session, "a", 1);
     policy.target_session_id = "connection-a:session-1".into();
     let registry = crate::ai_agent::ai_agent_provider_registry().with_command_policy(policy);
-    let descriptor = registry.capability_for_tool("exec_command").unwrap();
+    let descriptor = registry.capability_for_tool("command_run").unwrap();
     let request = build_permission_request(
         &tool(
             REQUEST_CAPABILITY_GRANTS_TOOL_NAME,
             json!({"items":[{
-                "item_id":"command", "tool_name":"exec_command", "reason":"Check the owner task",
+                "item_id":"command", "tool_name":"command_run", "reason":"Check the owner task",
                 "exact_input":{"shell":"bash","command":"echo fixture","timeout_ms":1000}
             }]}),
         ),
@@ -1340,7 +1352,7 @@ fn approved_command_visibility_uses_live_device_authority_across_continuations()
             .provider_id
             .clone(),
         capability_id: descriptor.wire.capability_id.clone(),
-        tool_name: "exec_command".into(),
+        tool_name: "command_run".into(),
         compiled: true,
         enabled: true,
         connected: true,
@@ -1371,7 +1383,7 @@ fn approved_command_visibility_uses_live_device_authority_across_continuations()
     let mut device = device("a", vec![descriptor.wire.capability_id.clone()]);
     device
         .ready_capabilities
-        .push(Capability::ShellExecConfirmed);
+        .push(Capability::CommandRunConfirmed);
     for origin in [
         TriggerOrigin::PermissionDecision,
         TriggerOrigin::GoalContinuation,
@@ -1380,7 +1392,7 @@ fn approved_command_visibility_uses_live_device_authority_across_continuations()
         session.trigger_origin = origin;
         device.approved_read_tools =
             approved_read_tools(&session, device.read_target.as_ref().unwrap(), &grants, now);
-        assert_eq!(device.approved_read_tools, ["exec_command"], "{origin:?}");
+        assert_eq!(device.approved_read_tools, ["command_run"], "{origin:?}");
         assert!(
             command_tool(&session, std::slice::from_ref(&device), &registry)
                 .is_some_and(|(_, approved)| approved),
@@ -1403,13 +1415,13 @@ fn approved_command_visibility_uses_live_device_authority_across_continuations()
 fn native_canonical_input_excludes_the_model_device_selector() {
     let native = r#"{"overview":true}"#;
     let selected = r#"{"target_ref":"mac","overview":true}"#;
-    let expected = native_canonical_input("inspect_desktop_ui", native).unwrap();
+    let expected = native_canonical_input("desktop_inspect_ui", native).unwrap();
     assert_eq!(
-        native_canonical_input("inspect_desktop_ui", selected).as_deref(),
+        native_canonical_input("desktop_inspect_ui", selected).as_deref(),
         Some(expected.as_str())
     );
     assert!(!expected.contains("target_ref"));
-    assert!(native_canonical_input("inspect_desktop_ui", "[]").is_none());
+    assert!(native_canonical_input("desktop_inspect_ui", "[]").is_none());
 }
 
 #[test]
@@ -1425,7 +1437,7 @@ fn a_copied_device_selector_on_a_native_ui_action_must_match_the_observed_applic
         "os":"macos","active_application":app,"active_application_name":"Calendar"
     }}})
     .to_string();
-    let observe = tool("inspect_desktop_session", json!({}));
+    let observe = tool("desktop_inspect_session", json!({}));
     let mut message = ChatMessage::text("observed", ChatRole::Tool, text.clone());
     message.tool_call_id = Some(observe.id.clone());
     message.tool_ok = Some(true);
@@ -1456,7 +1468,7 @@ fn a_copied_device_selector_on_a_native_ui_action_must_match_the_observed_applic
         message,
     ]);
     let input = json!({"application":app,"steps":[{"action":{"kind":"invoke"},"element_id":"e1"}]});
-    let mut call = tool("execute_ui_actions", input);
+    let mut call = tool("desktop_run_ui_actions", input);
     for target in ["a", "b", "z"] {
         let mut value: Value = serde_json::from_str(&call.arguments_json).unwrap();
         value["target_ref"] = json!(target);
@@ -1528,7 +1540,7 @@ fn each_request_device_reports_its_command_sandbox_and_identity() {
         &std::collections::BTreeSet::new(),
     );
     let text = prompt.text();
-    assert!(text.contains("command_sandbox reports whether exec_command"));
+    assert!(text.contains("command_sandbox reports whether command_run"));
     let json = text
         .split_once("{\"request_devices\":")
         .map(|(_, rest)| format!("{{\"request_devices\":{rest}"))
@@ -1575,7 +1587,7 @@ fn catalogue_text(devices: &[RequestDevice]) -> String {
 /// the grant binds the file source, so any window of that file reuses it.
 #[test]
 fn selected_text_read_binds_the_source_like_the_runtime_grant_check() {
-    let name = crate::tool_names::READ_TEXT_FILE;
+    let name = crate::tool_names::FILE_READ_TEXT;
     let source = json!({"file_result_call_id":"call-1","entry_name":"b.txt"});
     let windowed =
         json!({"file_result_call_id":"call-1","entry_name":"b.txt","start_line":5,"max_lines":10});
@@ -1609,7 +1621,7 @@ fn approved_command_of_an_unsettled_group_does_not_authorize() {
         &tool(
             REQUEST_CAPABILITY_GRANTS_TOOL_NAME,
             json!({"items":[{
-                "item_id":"command", "tool_name":"exec_command", "reason":"Check the owner task",
+                "item_id":"command", "tool_name":"command_run", "reason":"Check the owner task",
                 "exact_input":{"shell":"bash","command":"echo fixture","timeout_ms":1000}
             }]}),
         ),
@@ -1696,7 +1708,7 @@ async fn plan_command(
         devices,
         &[],
         &proposal(
-            "exec_command",
+            "command_run",
             "a",
             json!({"shell":"bash","command":"tty","timeout_ms":1000,"io_mode":io_mode}),
         ),
@@ -1712,7 +1724,7 @@ async fn plan_command(
 async fn interactive_commands_are_requested_only_while_the_owner_is_at_hand() {
     use crate::session::TriggerOrigin;
     let mut devices = [device("a", vec![]), device("b", vec![])];
-    devices[0].ready_capabilities = vec![Capability::ShellExecConfirmed];
+    devices[0].ready_capabilities = vec![Capability::CommandRunConfirmed];
     for origin in [
         TriggerOrigin::User,
         TriggerOrigin::PermissionDecision,
@@ -1792,7 +1804,7 @@ async fn selected_device_restore_changes_loads_command_policy_for_cwd_roots() {
 
     let registry = crate::ai_agent::ai_agent_provider_registry_ref();
     let restore_cap = registry
-        .capability_for_tool(crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL)
+        .capability_for_tool(crate::tool_names::FILE_RESTORE_CHANGES)
         .unwrap();
     let mut devices = [
         device("a", vec![restore_cap.wire.capability_id.clone()]),
@@ -1800,7 +1812,7 @@ async fn selected_device_restore_changes_loads_command_policy_for_cwd_roots() {
     ];
     devices[0].ready_capabilities = vec![
         restore_cap.required_capability,
-        Capability::ShellExecConfirmed,
+        Capability::CommandRunConfirmed,
     ];
     let mut session = session();
     let cwd_dir = desk_agent_protocol::computer_use::ObjectRef {
@@ -1860,11 +1872,7 @@ async fn selected_device_restore_changes_loads_command_policy_for_cwd_roots() {
         &session,
         &devices,
         &reads,
-        &proposal(
-            crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL,
-            "a",
-            args,
-        ),
+        &proposal(crate::tool_names::FILE_RESTORE_CHANGES, "a", args),
         "restore-permission",
         NOW,
     )
@@ -1874,7 +1882,7 @@ async fn selected_device_restore_changes_loads_command_policy_for_cwd_roots() {
     assert_eq!(request.items.len(), 1);
     assert_eq!(
         request.items[0].tool_name,
-        crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL
+        crate::tool_names::FILE_RESTORE_CHANGES
     );
 }
 
@@ -1981,17 +1989,17 @@ fn c2_projected_exec_command_and_platform_specific_sandbox_notes() {
     };
 
     let mut mac = device("a", vec![]);
-    mac.ready_capabilities = vec![Capability::ShellExecConfirmed];
+    mac.ready_capabilities = vec![Capability::CommandRunConfirmed];
     mac.platform = Some("macOS");
     mac.native_readiness = Some(readiness("macos", ExecSandboxSupport::Supported));
 
     let mut win = device("b", vec![]);
-    win.ready_capabilities = vec![Capability::ShellExecConfirmed];
+    win.ready_capabilities = vec![Capability::CommandRunConfirmed];
     win.platform = Some("Windows");
     win.native_readiness = Some(readiness("windows", ExecSandboxSupport::Supported));
 
     let mut unsupported_linux = device("c", vec![]);
-    unsupported_linux.ready_capabilities = vec![Capability::ShellExecConfirmed];
+    unsupported_linux.ready_capabilities = vec![Capability::CommandRunConfirmed];
     unsupported_linux.platform = Some("Linux");
     unsupported_linux.native_readiness = Some(readiness(
         "linux",
@@ -2082,16 +2090,14 @@ fn prerequisite_hints_distinguish_each_subagents_file_selection_and_directory_to
     use crate::input_read_context::{ReadContextSelection, live_read::LiveReadTarget};
     use std::collections::BTreeSet;
     let registry = crate::ai_agent::ai_agent_provider_registry_ref();
-    let name = crate::tool_names::READ_TEXT_FILE;
+    let name = crate::tool_names::FILE_READ_TEXT;
     let id = &registry
         .capability_for_tool(name)
         .unwrap()
         .wire
         .capability_id;
     let mut devices = [device("a", vec![id.clone()]), device("b", vec![id.clone()])];
-    devices[0]
-        .ready_capabilities
-        .push(Capability::FileMetadataRead);
+    devices[0].ready_capabilities.push(Capability::FileList);
     let mut child = PersistedAgentSession::subagent_for_test(
         "child",
         "owner",
@@ -2123,7 +2129,7 @@ fn prerequisite_hints_distinguish_each_subagents_file_selection_and_directory_to
     };
     let hints = |devices: &[RequestDevice], allow, bytes| {
         let offered = if allow {
-            BTreeSet::from([crate::directory_tools::REQUEST_DIRECTORY])
+            BTreeSet::from([crate::tool_names::DIRECTORY_REQUEST])
         } else {
             BTreeSet::new()
         };
@@ -2143,10 +2149,10 @@ fn prerequisite_hints_distinguish_each_subagents_file_selection_and_directory_to
         "{text}"
     );
     assert!(
-        text.contains("request_directory") && !text.contains("secret") && !text.contains("dev2"),
+        text.contains("directory_request") && !text.contains("secret") && !text.contains("dev2"),
         "{text}"
     );
-    assert!(!hints(&devices, false, 2048).contains("request_directory"));
+    assert!(!hints(&devices, false, 2048).contains("directory_request"));
     assert!(hints(&devices, true, 4).is_empty());
     assert!(read_tools(&devices, &child, registry, true, None).is_empty());
     assert_eq!(
@@ -2191,7 +2197,7 @@ fn prerequisite_hints_distinguish_each_subagents_file_selection_and_directory_to
         context_references: vec![],
     });
     let disabled = hints(&devices, true, 2048);
-    assert!(disabled.contains("policy_disabled") && !disabled.contains("request_directory"));
+    assert!(disabled.contains("policy_disabled") && !disabled.contains("directory_request"));
     devices[0].native_readiness.as_mut().unwrap().capabilities[0].reason =
         Some(Reason::AdapterUnavailable);
     assert!(hints(&devices, true, 2048).contains("adapter_unavailable"));
@@ -2230,57 +2236,55 @@ fn device_routing_contract_covers_the_registered_inventory() {
         let (visible, required_in_multi) = match name {
             "browser_activate_element"
             | "browser_fill_form"
-            | "browser_navigate_page"
-            | "browser_take_snapshot"
+            | "browser_snapshot_page"
             | "browser_upload_file"
-            | "browser_wait_for"
-            | "convert_document"
-            | "delete_text_file"
-            | "execute_ui_actions"
-            | "execute_wayland_output_input"
-            | "inspect_document_file"
-            | "inspect_files"
-            | "inspect_presentation_file"
-            | "inspect_spreadsheet_cell"
-            | "inspect_spreadsheets"
-            | "patch_live_presentation_slide"
-            | "patch_live_spreadsheet_cell"
-            | "patch_presentation_copy"
-            | "patch_spreadsheet_copy"
-            | "preview_document"
-            | "preview_spreadsheet_merge"
-            | "read_text_file"
-            | "replace_document_copy_body"
-            | "replace_live_document_body"
-            | "restore_changes"
-            | "search_text_files"
-            | "send_background_input"
-            | "send_raw_input"
-            | "update_text_file" => (false, false),
-            "create_formula_workbook"
-            | "create_local_message_draft"
-            | "create_text_file"
-            | "create_word_report"
-            | "create_workbook"
-            | "inspect_desktop_ui"
-            | "inspect_live_document"
-            | "inspect_live_presentation"
-            | "inspect_live_spreadsheet"
-            | "materialize_skill_bundle"
-            | "read_current_screen" => (true, false),
-            "browser_open_page"
-            | "create_work_directory"
-            | "exec_command"
-            | "inspect_desktop_session"
-            | "launch_application"
-            | "list_applications"
-            | "prepare_outlook_draft"
-            | "read_container_list"
-            | "read_network_ports"
-            | "read_process_list"
-            | "read_service_status"
-            | "read_system_info"
-            | "read_terminal_output" => (true, true),
+            | "browser_wait"
+            | "document_convert"
+            | "file_delete_text"
+            | "desktop_run_ui_actions"
+            | "desktop_send_output_input"
+            | "document_inspect_file"
+            | "file_list"
+            | "presentation_inspect_file"
+            | "spreadsheet_inspect_cell"
+            | "spreadsheet_inspect_files"
+            | "presentation_update_live"
+            | "spreadsheet_update_live"
+            | "presentation_update_copy"
+            | "spreadsheet_update_copy"
+            | "document_preview"
+            | "spreadsheet_preview_merge"
+            | "file_read_text"
+            | "document_replace_copy_body"
+            | "document_replace_live_body"
+            | "file_restore_changes"
+            | "file_search_text"
+            | "desktop_send_background_input"
+            | "desktop_send_raw_input"
+            | "file_update_text" => (false, false),
+            "browser_navigate"
+            | "spreadsheet_create_file"
+            | "draft_create_local"
+            | "file_create_text"
+            | "document_create_report"
+            | "desktop_inspect_ui"
+            | "document_inspect_live"
+            | "presentation_inspect_live"
+            | "spreadsheet_inspect_live"
+            | "skill_materialize_bundle"
+            | "desktop_capture_screen" => (true, false),
+            "directory_create"
+            | "command_run"
+            | "desktop_inspect_session"
+            | "app_launch"
+            | "app_list"
+            | "draft_prepare_email"
+            | "system_list_containers"
+            | "system_list_network_ports"
+            | "system_list_processes"
+            | "system_list_services"
+            | "system_read_info"
+            | "terminal_read_output" => (true, true),
             _ => panic!("Classify the device selection contract for {name}"),
         };
         for multi in [false, true] {
@@ -2352,7 +2356,7 @@ fn calendar_actions_route_through_both_ingress_paths() {
     };
     observe(
         "a",
-        "inspect_desktop_session",
+        "desktop_inspect_session",
         "apps",
         json!({"DesktopSessionInspect":{
             "session":object("session","desktop_session"),"os":"macos",
@@ -2362,7 +2366,7 @@ fn calendar_actions_route_through_both_ingress_paths() {
     for device in ["a", "b"] {
         observe(
             device,
-            "inspect_desktop_ui",
+            "desktop_inspect_ui",
             &format!("ui-{device}"),
             json!({"DesktopUiInspect":{
                 "snapshot_id":"desktop","application_token":"calendar","adapter":{"kind":"macos_accessibility","version":"test"},"nodes":[{
@@ -2373,7 +2377,7 @@ fn calendar_actions_route_through_both_ingress_paths() {
     }
     observe(
         "a",
-        "read_current_screen",
+        "desktop_capture_screen",
         "capture",
         json!({"ScreenCaptureCurrent":{"window":window,
         "window_geometry":{"width_millipoints":600000,"height_millipoints":400000,"width_pixels":600,"height_pixels":400}}}),
@@ -2388,11 +2392,11 @@ fn calendar_actions_route_through_both_ingress_paths() {
         }
         for (name, args) in [
             (
-                "execute_ui_actions",
+                "desktop_run_ui_actions",
                 json!({"application_id":"a1","steps":[{"element_id":"e1","action":{"kind":"invoke"}}]}),
             ),
             (
-                "send_background_input",
+                "desktop_send_background_input",
                 json!({"application_id":"a1","window_id":"w1","steps":[{"kind":"scroll","position":{"x":400,"y":300},"horizontal_pixels":0,"vertical_pixels":-400}]}),
             ),
         ] {
@@ -2448,7 +2452,7 @@ fn calendar_actions_route_through_both_ingress_paths() {
                 explicit["target_ref"] = target;
                 assert!(resolve(explicit.clone()).is_err());
             }
-            if name == "execute_ui_actions" {
+            if name == "desktop_run_ui_actions" {
                 let mut mixed = args;
                 mixed["steps"]
                     .as_array_mut()

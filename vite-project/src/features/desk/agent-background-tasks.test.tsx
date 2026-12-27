@@ -75,7 +75,7 @@ describe('background task devices', () => {
             {deviceId:'linux-a',deviceName:'Build server',taskId:'command-a',callId:'call-a',executionGeneration:'generation-a',command:'make test',state:'running',updatedAt:'2026-11-06T00:00:00Z',result:null,resultTruncated:false,runInBackground:false},
             {deviceId:'gone-c',deviceName:null,taskId:'command-c',callId:'call-c',executionGeneration:'generation-c',command:'uptime',state:'succeeded',updatedAt:'2026-11-05T00:00:00Z',result:null,resultTruncated:false,runInBackground:false},
         ]} providers={[
-            {deviceId:'mac-b',deviceName:'Office Mac',taskId:'task-b',callId:'call-b',providerId:'browser',capabilityId:'browser.wait',toolName:'browser_wait_for',effect:'read_external',state:'running',progressSequence:0,supportsCancel:true,updatedAt:'2026-11-06T00:00:00Z',terminalAt:null},
+            {deviceId:'mac-b',deviceName:'Office Mac',taskId:'task-b',callId:'call-b',providerId:'browser',capabilityId:'browser.wait',toolName:'browser_wait',effect:'read_external',state:'running',progressSequence:0,supportsCancel:true,updatedAt:'2026-11-06T00:00:00Z',terminalAt:null},
         ]} tools={[]} connected canCancelProvider cancelling={null} onCancel={onCancel}/>);
         expect(screen.getByText('make test').closest('section')).toHaveTextContent('Build server');
         // Raw device ids never show, and an unknown device shows no name.

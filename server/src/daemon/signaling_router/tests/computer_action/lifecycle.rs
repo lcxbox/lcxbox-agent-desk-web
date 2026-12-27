@@ -422,7 +422,7 @@ async fn action_and_command_with_the_same_generation_finish_on_their_own_sockets
         Some(1),
     );
     let mut stamp = authz_block(
-        vec![Capability::ShellExecConfirmed],
+        vec![Capability::CommandRunConfirmed],
         vec![],
         desk_agent_protocol::RiskLevel::High,
     );

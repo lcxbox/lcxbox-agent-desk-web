@@ -253,7 +253,7 @@ mod tests {
             "",
             vec![ToolCallRef {
                 id: "call-1".into(),
-                name: desk_diagnose_core::directory_tools::REQUEST_DIRECTORY.into(),
+                name: desk_agent_protocol::tool_names::DIRECTORY_REQUEST.into(),
                 arguments_json: r#"{"path":"/work","purpose":"report"}"#.into(),
             }],
         );
@@ -282,7 +282,6 @@ mod tests {
                         token: "tok".into(),
                         snapshot_id: "snap".into(),
                         object_kind: ObjectKind::Directory,
-                        expires_at: String::new(),
                     },
                 },
             },

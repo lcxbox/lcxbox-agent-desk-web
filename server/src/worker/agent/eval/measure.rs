@@ -63,22 +63,22 @@ pub async fn measure_full_collection() -> Vec<Measurement> {
 
     let mut rows = Vec::new();
 
-    rows.push(measure("system.info", || {
+    rows.push(measure("system.read.info", || {
         Ok(ReadContextOutput::SystemInfo(
             collectors::system_info::collect(&SystemInfoParams::default()),
         ))
     }));
-    rows.push(measure("process.list", || {
+    rows.push(measure("system.list.processes", || {
         collectors::process_list::collect(&ProcessListParams::default())
             .map(ReadContextOutput::ProcessList)
             .map_err(|e| format!("{:?}", e.kind))
     }));
-    rows.push(measure("network.ports", || {
+    rows.push(measure("system.list.network_ports", || {
         collectors::network_ports::collect(&NetworkPortsParams::default())
             .map(ReadContextOutput::NetworkPorts)
             .map_err(|e| format!("{:?}", e.kind))
     }));
-    rows.push(measure("service.status", || {
+    rows.push(measure("system.list.services", || {
         collectors::service_status::collect(&ServiceStatusParams::default())
             .map(ReadContextOutput::ServiceStatus)
             .map_err(|e| format!("{:?}", e.kind))
@@ -94,14 +94,14 @@ pub async fn measure_full_collection() -> Vec<Measurement> {
                 ReadContextOutput::ContainerList(output),
             ));
             Measurement {
-                capability: "container.list",
+                capability: "system.list.containers",
                 latency_ms,
                 size_bytes: serde_json::to_vec(&outcome).map(|v| v.len()).unwrap_or(0),
                 status: "ok".to_string(),
             }
         }
         Err(e) => Measurement {
-            capability: "container.list",
+            capability: "system.list.containers",
             latency_ms,
             size_bytes: 0,
             status: format!("{:?}", e.kind),
@@ -154,7 +154,7 @@ mod tests {
         let rows = measure_full_collection().await;
         let system = rows
             .iter()
-            .find(|r| r.capability == "system.info")
+            .find(|r| r.capability == "system.read.info")
             .expect("system.info row");
         assert_eq!(system.status, "ok");
         assert!(system.size_bytes > 0);

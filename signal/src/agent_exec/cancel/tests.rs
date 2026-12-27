@@ -18,7 +18,7 @@ async fn fixture() -> (DatabaseConnection, i64) {
         .unwrap();
     crate::db::initialize_schema(&db).await.unwrap();
     let now = desk_agent_data_store::datetime::utc_now();
-    let tool = desk_diagnose_core::command_confirmation::COMMAND_TOOL;
+    let tool = desk_agent_protocol::tool_names::COMMAND_RUN;
     let origin = desk_diagnose_core::action_result::ActionResultOrigin {
         schema_version: 1,
         command_completion: None,
@@ -51,7 +51,7 @@ async fn fixture() -> (DatabaseConnection, i64) {
         capability_id: "command".into(),
         tool_name: tool.into(),
         tool_schema_version: 1,
-        effect: CapabilityEffect::ExecuteCommand,
+        effect: CapabilityEffect::RunCommand,
         risk_tier: CapabilityRiskTier::R2,
         canonical_input_sha256: format!("{:x}", Sha256::digest(b"{}")),
         resources: vec![],

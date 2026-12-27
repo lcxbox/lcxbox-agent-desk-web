@@ -20,7 +20,6 @@ use crate::{
 };
 
 pub const CAPABILITY_DISCLOSURE_SCHEMA_VERSION: u16 = 1;
-pub const LOAD_CAPABILITY_DETAILS_TOOL_NAME: &str = "describe_tools";
 /// The current 47-name inventory serializes below 2 KiB. Leave bounded growth
 /// room while making registry growth fail loudly rather than silently hiding a
 /// capability.
@@ -32,8 +31,11 @@ pub const PROACTIVE_ADVERTISED_CONTEXT_RATIO_DENOMINATOR: usize = 8;
 
 /// Lightweight read-only Provider tools kept proactively advertised in tier 5
 /// so heavy or diagnostic tools stay in the index and load via `describe_tools`.
-const CORE_PROACTIVE_READ_TOOLS: &[&str] =
-    &["inspect_files", "search_text_files", "read_text_file"];
+const CORE_PROACTIVE_READ_TOOLS: &[&str] = &[
+    crate::tool_names::FILE_LIST,
+    crate::tool_names::FILE_SEARCH_TEXT,
+    crate::tool_names::FILE_READ_TEXT,
+];
 
 pub fn is_core_proactive_tool(name: &str) -> bool {
     CORE_PROACTIVE_READ_TOOLS.contains(&name)
@@ -45,20 +47,16 @@ pub fn is_core_proactive_tool(name: &str) -> bool {
 pub fn is_deferrable_builtin_tool(name: &str) -> bool {
     matches!(
         name,
-        crate::schedule::proposal::REQUEST_SCHEDULE
-            | crate::schedule::management_tools::LIST
-            | crate::schedule::management_tools::CANCEL
-            | crate::skills::authoring::PROPOSE_TOOL
-            | crate::skills::authoring::REMOVE_TOOL
-            | crate::subagent::tools::CREATE
-            | crate::subagent::tools::UPDATE
-            | crate::subagent::tools::LIST
-            | crate::subagent::tools::ASSIGN
-            | crate::subagent::tools::LIST_TASKS
-            | crate::subagent::tools::CANCEL_TASK
-            | crate::subagent::tools::MESSAGE_SUBAGENT
-            | crate::subagent::tools::WAIT_UPDATES
-            | crate::goal_tools::REQUEST_GOAL_TOOL_NAME
+        crate::tool_names::SCHEDULE_REQUEST
+            | crate::tool_names::SCHEDULE_LIST
+            | crate::tool_names::SCHEDULE_CANCEL
+            | crate::tool_names::SKILL_PROPOSE
+            | crate::tool_names::SKILL_PROPOSE_REMOVAL
+            | crate::tool_names::SUBAGENT_MANAGE
+            | crate::tool_names::SUBAGENT_LIST
+            | crate::tool_names::SUBAGENT_MANAGE_TASK
+            | crate::tool_names::SUBAGENT_WAIT
+            | crate::tool_names::GOAL_REQUEST
     ) || crate::ai_agent::data_tools::is_data_tool(name)
 }
 
@@ -518,7 +516,7 @@ fn render_index(
     if !session_tools_when_loaded_now.is_empty() {
         index["session_tools_when_loaded_now"] = json!(session_tools_when_loaded_now);
     }
-    if advertised_tool_names.contains(LOAD_CAPABILITY_DETAILS_TOOL_NAME)
+    if advertised_tool_names.contains(crate::tool_names::DESCRIBE_TOOLS)
         && let Some(name) = example
     {
         index[if search {
@@ -527,7 +525,7 @@ fn render_index(
             "describe_tools_example"
         }] = json!({"tool_names": [name]});
     }
-    let loading = if advertised_tool_names.contains(LOAD_CAPABILITY_DETAILS_TOOL_NAME) {
+    let loading = if advertised_tool_names.contains(crate::tool_names::DESCRIBE_TOOLS) {
         if search {
             " For missing definitions, batch exact names in tool_search once; use them next request."
         } else {
@@ -773,7 +771,7 @@ fn project_loaded_candidate(
     )?;
     let mut advertised: BTreeSet<_> = active_working_set.iter().map(String::as_str).collect();
     if entry.is_some() {
-        advertised.insert(LOAD_CAPABILITY_DETAILS_TOOL_NAME);
+        advertised.insert(crate::tool_names::DESCRIBE_TOOLS);
         advertised.extend(loaded_or_pinned_builtins.iter().map(|tool| tool.name()));
     }
     project_advertised(
@@ -862,7 +860,7 @@ struct LoadCapabilityDetailsInput {
 pub fn capability_discovery_tool_registry() -> Vec<RegisteredTool> {
     vec![RegisteredTool {
         spec: ToolSpec {
-            name: LOAD_CAPABILITY_DETAILS_TOOL_NAME.into(),
+            name: crate::tool_names::DESCRIBE_TOOLS.into(),
             description: "Get missing parameter details for exact tool_names from the capability index (Provider capabilities and on-demand session tools), or focus a callable tool whose definition was omitted. Core read-only, granted, and recently used tools are provided automatically while the byte budget lasts. Specify the tools needed now; definitions are added to the current bounded working set. When its byte budget is exhausted, use replace=true to replace the set with only the names needed next; a failed load leaves it unchanged. This reveals details on the next model step, grants no permission, creates no approval card and executes nothing.".into(),
             parameters_schema: json!({
                 "type": "object",
@@ -939,7 +937,7 @@ pub(crate) fn apply_offered_load(
     context: &CapabilityLoadContext<'_>,
     budget: Option<crate::native_tools::LoadBudget<'_>>,
 ) -> Result<String, AgentError> {
-    if call.name != LOAD_CAPABILITY_DETAILS_TOOL_NAME {
+    if call.name != crate::tool_names::DESCRIBE_TOOLS {
         return Err(invalid(CapabilityDisclosureError::UnknownOrOutOfSurface(
             call.name.clone(),
         )));
@@ -1128,7 +1126,7 @@ mod tests {
     fn rolling_definition_budget_matches_json_after_a_rejected_candidate() {
         let tools = crate::ai_agent::ai_agent_provider_registry_ref();
         let file = tools
-            .capability_for_tool(crate::tool_names::READ_TEXT_FILE)
+            .capability_for_tool(crate::tool_names::FILE_READ_TEXT)
             .unwrap()
             .registered_tool();
         let mut larger = file.clone();
@@ -1146,11 +1144,11 @@ mod tests {
     fn device_details_match_the_advertised_schema_and_byte_budget() {
         let (registry, inventory, _) = every_capability_ready();
         for name in [
-            "read_system_info",
-            "inspect_desktop_ui",
-            "execute_ui_actions",
-            "browser_take_snapshot",
-            "convert_document",
+            "system_read_info",
+            "desktop_inspect_ui",
+            "desktop_run_ui_actions",
+            "browser_snapshot_page",
+            "document_convert",
         ] {
             let mut tool = registry
                 .capability_for_tool(name)
@@ -1186,7 +1184,7 @@ mod tests {
     #[test]
     fn text_read_admission_charges_only_the_advertised_schema() {
         let mut tool = crate::ai_agent::ai_agent_provider_registry_ref()
-            .capability_for_tool(crate::tool_names::READ_TEXT_FILE)
+            .capability_for_tool(crate::tool_names::FILE_READ_TEXT)
             .unwrap()
             .registered_tool();
         crate::request_devices::add_target_selector(&mut tool, true);
@@ -1249,7 +1247,7 @@ mod tests {
 
     #[test]
     fn usage_is_independent_of_loading_ranking_and_input_changes() {
-        let name = crate::skills::authoring::PROPOSE_TOOL;
+        let name = crate::tool_names::SKILL_PROPOSE;
         let mut state = CapabilityDisclosureState::default();
         state.record_use(&[name.into()]);
         assert!(state.used_tool_names.is_empty());
@@ -1297,7 +1295,7 @@ mod tests {
     fn index_limits_count_the_actual_entry_and_utf8_bytes() {
         let (registry, inventory, callable) = all_ready();
         let mut builtin = capability_discovery_tool_registry();
-        let offered = BTreeSet::from([LOAD_CAPABILITY_DETAILS_TOOL_NAME]);
+        let offered = BTreeSet::from([crate::tool_names::DESCRIBE_TOOLS]);
         for search in [false, true] {
             let build = |builtin: &[RegisteredTool]| {
                 render_index(
@@ -1370,7 +1368,7 @@ mod tests {
             capability_name_index_prompt(&registry, &inventory, &[], &tools, &[], &BTreeSet::new())
                 .unwrap();
         assert!(complete_index.len() <= MAX_CAPABILITY_INDEX_BYTES);
-        let candidates = ["execute_ui_actions", "browser_upload_file", "inspect_files"]
+        let candidates = ["desktop_run_ui_actions", "browser_upload_file", "file_list"]
             .into_iter()
             .map(|name| {
                 tools
@@ -1411,7 +1409,7 @@ mod tests {
             &[],
             &candidates,
             &BTreeSet::new(),
-            &["execute_ui_actions".into()],
+            &["desktop_run_ui_actions".into()],
         );
         for field in [
             "permission_input_mode",
@@ -1425,7 +1423,7 @@ mod tests {
 
         let process = tools
             .iter()
-            .find(|tool| tool.name() == "read_process_list")
+            .find(|tool| tool.name() == "system_list_processes")
             .unwrap();
         assert!(
             process
@@ -1440,7 +1438,7 @@ mod tests {
             &[],
             std::slice::from_ref(process),
             &BTreeSet::new(),
-            &["read_process_list".into()],
+            &["system_list_processes".into()],
         );
         let schema = details[0]["input_schema"].to_string();
         assert!(schema.contains("\"default\":\"cpu_desc\""));
@@ -1455,7 +1453,7 @@ mod tests {
         let receipt = apply_load_call(
             &ToolCall {
                 id: "load-1".into(),
-                name: LOAD_CAPABILITY_DETAILS_TOOL_NAME.into(),
+                name: crate::tool_names::DESCRIBE_TOOLS.into(),
                 arguments_json: serde_json::to_string(&json!({"tool_names": [name, name]}))
                     .unwrap(),
             },
@@ -1480,7 +1478,7 @@ mod tests {
             apply_load_call(
                 &ToolCall {
                     id: "load-2".into(),
-                    name: LOAD_CAPABILITY_DETAILS_TOOL_NAME.into(),
+                    name: crate::tool_names::DESCRIBE_TOOLS.into(),
                     arguments_json: r#"{"tool_names":["invented_tool"]}"#.into(),
                 },
                 &mut state,
@@ -1507,7 +1505,7 @@ mod tests {
                 description: "x".repeat(MAX_ADVERTISED_PROVIDER_TOOL_TOKENS * 4 + 16),
                 parameters_schema: json!({"type": "object"}),
             },
-            required_device_capability: Some(Capability::SystemInfo),
+            required_device_capability: Some(Capability::SystemReadInfo),
             effect: ToolEffect::ReadOnly,
         };
 
@@ -1538,7 +1536,7 @@ mod tests {
         apply_load_call(
             &ToolCall {
                 id: "load".into(),
-                name: LOAD_CAPABILITY_DETAILS_TOOL_NAME.into(),
+                name: crate::tool_names::DESCRIBE_TOOLS.into(),
                 arguments_json:
                     json!({"tool_names": tools.iter().map(|t| t.name()).collect::<Vec<_>>()})
                         .to_string(),
@@ -1571,11 +1569,11 @@ mod tests {
             deferred_builtin_tools: &[],
         };
         let mut state = CapabilityDisclosureState::default();
-        for name in ["inspect_desktop_session", "inspect_desktop_ui"] {
+        for name in ["desktop_inspect_session", "desktop_inspect_ui"] {
             apply_load_call(
                 &ToolCall {
                     id: "load".into(),
-                    name: LOAD_CAPABILITY_DETAILS_TOOL_NAME.into(),
+                    name: crate::tool_names::DESCRIBE_TOOLS.into(),
                     arguments_json: json!({"tool_names": [name]}).to_string(),
                 },
                 &mut state,
@@ -1586,13 +1584,13 @@ mod tests {
         }
         assert_eq!(
             state.loaded_tool_names,
-            ["inspect_desktop_session", "inspect_desktop_ui"]
+            ["desktop_inspect_session", "desktop_inspect_ui"]
         );
         apply_load_call(
             &ToolCall {
                 id: "replace".into(),
-                name: LOAD_CAPABILITY_DETAILS_TOOL_NAME.into(),
-                arguments_json: json!({"tool_names":["inspect_desktop_ui"],"replace":true})
+                name: crate::tool_names::DESCRIBE_TOOLS.into(),
+                arguments_json: json!({"tool_names":["desktop_inspect_ui"],"replace":true})
                     .to_string(),
             },
             &mut state,
@@ -1600,7 +1598,7 @@ mod tests {
             &context,
         )
         .unwrap();
-        assert_eq!(state.loaded_tool_names, ["inspect_desktop_ui"]);
+        assert_eq!(state.loaded_tool_names, ["desktop_inspect_ui"]);
         state.reset_for_input(2);
         assert!(state.loaded_tool_names.is_empty());
         let projection = project_capability_disclosure(
@@ -1625,7 +1623,7 @@ mod tests {
                 description: "x".repeat(70 * 1024),
                 parameters_schema: json!({"type":"object"}),
             },
-            required_device_capability: Some(Capability::SystemInfo),
+            required_device_capability: Some(Capability::SystemReadInfo),
             effect: ToolEffect::ReadOnly,
         };
         let tools = [tool("a"), tool("b")];
@@ -1646,7 +1644,7 @@ mod tests {
     #[test]
     fn merged_load_capacity_failure_keeps_the_set_until_explicit_replacement() {
         let (registry, inventory, tools) = every_capability_ready();
-        let names = ["read_system_info", "read_process_list"];
+        let names = ["system_read_info", "system_list_processes"];
         let mut single_tokens = Vec::new();
         for name in names {
             let state = CapabilityDisclosureState {
@@ -1680,7 +1678,7 @@ mod tests {
         let mut state = CapabilityDisclosureState::default();
         let call = |id: &str, name: &str, replace: bool| ToolCall {
             id: id.into(),
-            name: LOAD_CAPABILITY_DETAILS_TOOL_NAME.into(),
+            name: crate::tool_names::DESCRIBE_TOOLS.into(),
             arguments_json: json!({"tool_names":[name],"replace":replace}).to_string(),
         };
         apply_load_call(&call("first", names[0], false), &mut state, 1, &context).unwrap();
@@ -1702,7 +1700,7 @@ mod tests {
                 .unwrap()
         };
         assert!(!index(&offered).contains("describe_tools_example"));
-        offered.insert(LOAD_CAPABILITY_DETAILS_TOOL_NAME);
+        offered.insert(crate::tool_names::DESCRIBE_TOOLS);
         let prompt = index(&offered);
         let body: serde_json::Value = serde_json::from_str(
             prompt
@@ -1728,7 +1726,7 @@ mod tests {
             apply_load_call(
                 &ToolCall {
                     id: "load".into(),
-                    name: LOAD_CAPABILITY_DETAILS_TOOL_NAME.into(),
+                    name: crate::tool_names::DESCRIBE_TOOLS.into(),
                     arguments_json: input.to_string(),
                 },
                 state,
@@ -1752,12 +1750,12 @@ mod tests {
         let mut state = CapabilityDisclosureState::default();
         for args in [
             r#"{"tool_names":[]}"#,
-            r#"{"tool_names":["inspect_desktop_ui"],"unexpected":true}"#,
+            r#"{"tool_names":["desktop_inspect_ui"],"unexpected":true}"#,
         ] {
             let error = apply_load_call(
                 &ToolCall {
                     id: "load".into(),
-                    name: LOAD_CAPABILITY_DETAILS_TOOL_NAME.into(),
+                    name: crate::tool_names::DESCRIBE_TOOLS.into(),
                     arguments_json: args.into(),
                 },
                 &mut state,
@@ -1787,7 +1785,7 @@ mod tests {
             apply_load_call(
                 &ToolCall {
                     id: "load".into(),
-                    name: LOAD_CAPABILITY_DETAILS_TOOL_NAME.into(),
+                    name: crate::tool_names::DESCRIBE_TOOLS.into(),
                     arguments_json: json!({ "tool_names": [name] }).to_string(),
                 },
                 &mut state,
@@ -1808,15 +1806,15 @@ mod tests {
         assert!(command.contains("offered directly"), "{command}");
         assert!(!command.contains("unknown or unavailable"), "{command}");
         for name in [
-            crate::wait_tools::WAIT_TOOL_NAME,
-            crate::skills::LOAD_TOOL,
-            crate::goal_tools::REQUEST_GOAL_TOOL_NAME,
-            "update_task_status",
-            "control_goal",
-            "load_conversation_history",
-            "read_conversation_attachment",
-            "request_directory",
-            "create_subagent",
+            crate::tool_names::BACKGROUND_WAIT_TASK,
+            crate::tool_names::SKILL_LOAD,
+            crate::tool_names::GOAL_REQUEST,
+            "plan_update",
+            "goal_control",
+            "conversation_load_history",
+            "conversation_read_attachment",
+            "directory_request",
+            "subagent_manage",
         ] {
             let message = load(name);
             assert!(
@@ -1903,8 +1901,8 @@ mod tests {
 
         let max_context = 64_000usize; // 1/8 = 8,000 tokens; 1/4 = 16,000 tokens
         let restore = crate::ai_agent::ai_agent_provider_registry_ref()
-            .capability_for_tool("restore_changes")
-            .expect("restore_changes tool")
+            .capability_for_tool("file_restore_changes")
+            .expect("file_restore_changes tool")
             .registered_tool();
         let mut restore_projected = restore.spec.clone();
         crate::ui_model_ids::project_tool(&mut restore_projected);
@@ -2106,17 +2104,15 @@ mod tests {
         assert_eq!(
             selected,
             vec![
-                "inspect_files".to_string(),
-                "read_text_file".to_string(),
-                "search_text_files".to_string(),
+                "file_list".to_string(),
+                "file_read_text".to_string(),
+                "file_search_text".to_string(),
             ]
         );
-        assert!(!selected.iter().any(|n| n == "read_system_info"));
-        assert!(
-            !selected
-                .iter()
-                .any(|n| n == "update_text_file" || n == "exec_command" || n == "send_raw_input")
-        );
+        assert!(!selected.iter().any(|n| n == "system_read_info"));
+        assert!(!selected.iter().any(|n| n == "file_update_text"
+            || n == "command_run"
+            || n == "desktop_send_raw_input"));
 
         let selected_bytes: usize = selected
             .iter()
@@ -2141,14 +2137,14 @@ mod tests {
         let mut state = CapabilityDisclosureState {
             focus_input_revision: 2,
             definition_revision: 5,
-            advertised_tool_names: vec!["browser_open_page".into(), "read_terminal_output".into()],
-            loaded_tool_names: vec!["exec_command".into()],
+            advertised_tool_names: vec!["browser_navigate".into(), "terminal_read_output".into()],
+            loaded_tool_names: vec!["command_run".into()],
             event_sequence: 10,
             recent_events: (1..=10u64).map(|i| (format!("tool_{i}"), i)).collect(),
             ..Default::default()
         };
         state.compact_working_set(6);
-        assert_eq!(state.loaded_tool_names, vec!["exec_command"]);
+        assert_eq!(state.loaded_tool_names, vec!["command_run"]);
         assert!(state.advertised_tool_names.is_empty());
         assert_eq!(state.definition_revision, 6);
         assert_eq!(state.recent_events.len(), 6);
@@ -2184,22 +2180,22 @@ mod tests {
             &callable,
             &[],
             &deferred,
-            &BTreeSet::from(["list_scheduled_tasks"]),
+            &BTreeSet::from(["schedule_list"]),
         )
         .unwrap();
         assert!(
             index.contains("\"session_tools_when_loaded_now\""),
             "{index}"
         );
-        assert!(index.contains("request_scheduled_task"), "{index}");
-        assert!(index.contains("manage_memories"), "{index}");
+        assert!(index.contains("schedule_request"), "{index}");
+        assert!(index.contains("memory_manage"), "{index}");
         // Already advertised session tools are omitted from session_tools_when_loaded_now.
         assert!(
             !index
                 .split("\"session_tools_when_loaded_now\"")
                 .nth(1)
                 .unwrap()
-                .contains("list_scheduled_tasks"),
+                .contains("schedule_list"),
             "{index}"
         );
 
@@ -2215,16 +2211,16 @@ mod tests {
         apply_load_call(
             &ToolCall {
                 id: "load-mem".into(),
-                name: LOAD_CAPABILITY_DETAILS_TOOL_NAME.into(),
-                arguments_json: json!({"tool_names": ["manage_memories"]}).to_string(),
+                name: crate::tool_names::DESCRIBE_TOOLS.into(),
+                arguments_json: json!({"tool_names": ["memory_manage"]}).to_string(),
             },
             &mut state,
             1,
             &context,
         )
         .unwrap();
-        assert_eq!(state.loaded_tool_names, vec!["manage_memories"]);
-        assert!(state.recent_events.contains_key("manage_memories"));
+        assert_eq!(state.loaded_tool_names, vec!["memory_manage"]);
+        assert!(state.recent_events.contains_key("memory_manage"));
 
         // Selecting Provider definitions must keep recent_events for extra_recent_names.
         let callable_names = callable
@@ -2242,14 +2238,14 @@ mod tests {
                 256 * 1024,
             )
             .unwrap();
-        assert!(state.recent_events.contains_key("manage_memories"));
+        assert!(state.recent_events.contains_key("memory_manage"));
 
         // Ineligible deferrable built-ins remain rejected as built-in conversation tools.
         let err = apply_load_call(
             &ToolCall {
                 id: "load-sub".into(),
-                name: LOAD_CAPABILITY_DETAILS_TOOL_NAME.into(),
-                arguments_json: json!({"tool_names": ["create_subagent"]}).to_string(),
+                name: crate::tool_names::DESCRIBE_TOOLS.into(),
+                arguments_json: json!({"tool_names": ["subagent_manage"]}).to_string(),
             },
             &mut state,
             1,

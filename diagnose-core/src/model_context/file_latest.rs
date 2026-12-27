@@ -76,7 +76,7 @@ pub(crate) fn select(
         || !view
             .messages
             .iter()
-            .any(|m| name(m) == Some("read_text_file"))
+            .any(|m| name(m) == Some("file_read_text"))
     {
         return changes;
     }
@@ -107,7 +107,7 @@ pub(crate) fn select(
         for m in batch
             .iter()
             .rev()
-            .filter(|m| name(m) == Some("read_text_file"))
+            .filter(|m| name(m) == Some("file_read_text"))
         {
             if !eligible(m) || m.tool_ok == Some(false) {
                 continue;

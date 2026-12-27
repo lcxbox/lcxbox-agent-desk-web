@@ -42,7 +42,7 @@ pub(crate) fn permission_input_mode(capability: &CapabilityDescriptor) -> &'stat
     }
     if matches!(
         capability.required_capability,
-        Capability::DesktopUiActionConfirmed | Capability::DesktopBackgroundInputConfirmed
+        Capability::DesktopRunUiActionsConfirmed | Capability::DesktopSendBackgroundInputConfirmed
     ) {
         return "application_scope";
     }
@@ -51,14 +51,14 @@ pub(crate) fn permission_input_mode(capability: &CapabilityDescriptor) -> &'stat
         capability.wire.effect,
         CapabilityEffect::WriteExternalDraft
             | CapabilityEffect::InputFallback
-            | CapabilityEffect::ExecuteCommand
-            | CapabilityEffect::LaunchApplication
+            | CapabilityEffect::RunCommand
+            | CapabilityEffect::LaunchApp
     ) || crate::provider_preflight::ArtifactCallPreflight::supports(&capability.tool_spec.name)
-        || capability.tool_spec.name == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
+        || capability.tool_spec.name == crate::tool_names::SKILL_MATERIALIZE_BUNDLE
         || crate::provider_preflight::text_file::TextMutationPreflight::is_exact_r3_file_mutation(
             &capability.tool_spec.name,
         )
-        || capability.required_capability == Capability::SpreadsheetFormulaWorkbookCreateConfirmed
+        || capability.required_capability == Capability::SpreadsheetCreateFileConfirmed
         || matches!(
             capability.wire.authorization_hint.resources.as_slice(),
             [AuthorizationResourceKind::ExternalWebHost]
@@ -67,8 +67,7 @@ pub(crate) fn permission_input_mode(capability: &CapabilityDescriptor) -> &'stat
         )
         || matches!(
             id,
-            crate::ai_agent::BROWSER_OPEN_CAPABILITY_ID
-                | crate::ai_agent::BROWSER_NAVIGATE_CAPABILITY_ID
+            crate::ai_agent::BROWSER_NAVIGATE_CAPABILITY_ID
                 | crate::ai_agent::OUTLOOK_NEW_HANDOFF_CAPABILITY_ID
                 | crate::ai_agent::DESKTOP_RAW_INPUT_CAPABILITY_ID
                 | crate::ai_agent::SPREADSHEET_LIVE_PATCH_CAPABILITY_ID
@@ -202,12 +201,21 @@ fn exact_input_matches_current_contract(tool_name: &str, value: &serde_json::Val
     }
 
     match tool_name {
-        crate::ai_agent::EXECUTE_CONFIRMED_UI_ACTION_TOOL
-        | crate::ai_agent::EXECUTE_BACKGROUND_INPUT_TOOL => false,
-        "browser_open_page" => serde_json::from_value::<BrowserOpenInput>(value.clone())
-            .is_ok_and(|input| input.target.validate().is_ok()),
-        "browser_navigate_page" => serde_json::from_value::<BrowserNavigateInput>(value.clone())
-            .is_ok_and(|input| input.page.validate().is_ok() && input.target.validate().is_ok()),
+        crate::tool_names::DESKTOP_RUN_UI_ACTIONS
+        | crate::tool_names::DESKTOP_SEND_BACKGROUND_INPUT => false,
+        crate::tool_names::BROWSER_NAVIGATE => {
+            if value
+                .as_object()
+                .is_some_and(|object| object.contains_key("page"))
+            {
+                serde_json::from_value::<BrowserNavigateInput>(value.clone()).is_ok_and(|input| {
+                    input.page.validate().is_ok() && input.target.validate().is_ok()
+                })
+            } else {
+                serde_json::from_value::<BrowserOpenInput>(value.clone())
+                    .is_ok_and(|input| input.target.validate().is_ok())
+            }
+        }
         _ => true,
     }
 }
@@ -454,14 +462,14 @@ pub fn canonical_tool_permission_input_json(
     crate::model_input::fill_canonical_arguments(tool_name, &mut value);
     // A text read binds its source only; paging and search reuse the grant.
     crate::provider_preflight::text_file::read_window::strip_selection(tool_name, &mut value);
-    if tool_name == "launch_application" {
+    if tool_name == "app_launch" {
         let request: desk_agent_protocol::application_launch::LaunchApplicationRequest =
             serde_json::from_value(value)?;
         value = serde_json::to_value(request)?;
     }
     let reference_selector = match tool_name {
-        crate::tool_names::READ_CURRENT_SCREEN => Some(("window", "window_id")),
-        crate::tool_names::INSPECT_DESKTOP_UI => Some(("root", "root_id")),
+        crate::tool_names::DESKTOP_CAPTURE_SCREEN => Some(("window", "window_id")),
+        crate::tool_names::DESKTOP_INSPECT_UI => Some(("root", "root_id")),
         _ => None,
     };
     if let Some((reference_field, id_field)) = reference_selector
@@ -471,10 +479,10 @@ pub fn canonical_tool_permission_input_json(
             .get(reference_field)
             .and_then(crate::object_lifetime::parse_object_ref)
         && match tool_name {
-            crate::tool_names::READ_CURRENT_SCREEN => {
+            crate::tool_names::DESKTOP_CAPTURE_SCREEN => {
                 reference.object_kind == desk_agent_protocol::computer_use::ObjectKind::Window
             }
-            crate::tool_names::INSPECT_DESKTOP_UI => matches!(
+            crate::tool_names::DESKTOP_INSPECT_UI => matches!(
                 reference.object_kind,
                 desk_agent_protocol::computer_use::ObjectKind::DesktopSession
                     | desk_agent_protocol::computer_use::ObjectKind::Application
@@ -497,7 +505,7 @@ pub fn canonical_tool_permission_input_json(
 pub const UI_WAIT_OPERATION: &str = "observe_ui_condition";
 
 pub fn desktop_wait(tool_name: &str, input: &str) -> bool {
-    tool_name == crate::tool_names::INSPECT_DESKTOP_UI
+    tool_name == crate::tool_names::DESKTOP_INSPECT_UI
         && serde_json::from_str::<serde_json::Value>(input).is_ok_and(|v| v["wait"].is_object())
 }
 
@@ -553,7 +561,8 @@ pub fn build_permission_request(
         }
         if matches!(
             capability.required_capability,
-            Capability::DesktopUiActionConfirmed | Capability::DesktopBackgroundInputConfirmed
+            Capability::DesktopRunUiActionsConfirmed
+                | Capability::DesktopSendBackgroundInputConfirmed
         ) && (application_scope.is_none() || item.exact_input.is_some())
         {
             return Err(invalid(format!(
@@ -578,7 +587,7 @@ pub fn build_permission_request(
             Some(mut input) => {
                 if application_scope.is_none() {
                     crate::model_input::fill_versions(&item.tool_name, &mut input);
-                    if item.tool_name == crate::tool_names::INSPECT_DESKTOP_UI
+                    if item.tool_name == crate::tool_names::DESKTOP_INSPECT_UI
                         && input.get("wait").is_some()
                     {
                         crate::read_tools::build_read_operation(&ToolCall {
@@ -610,7 +619,7 @@ pub fn build_permission_request(
             }
             None => (None, None),
         };
-        let wait = if item.tool_name == crate::tool_names::INSPECT_DESKTOP_UI
+        let wait = if item.tool_name == crate::tool_names::DESKTOP_INSPECT_UI
             && let Some(canonical) = canonical_input_json.as_deref()
             && desktop_wait(&item.tool_name, canonical)
         {
@@ -625,8 +634,8 @@ pub fn build_permission_request(
             capability.wire.effect,
             CapabilityEffect::WriteExternalDraft
                 | CapabilityEffect::InputFallback
-                | CapabilityEffect::ExecuteCommand
-                | CapabilityEffect::LaunchApplication
+                | CapabilityEffect::RunCommand
+                | CapabilityEffect::LaunchApp
         );
         let inherently_r3 = inherently_r3
             || crate::provider_preflight::text_file::TextMutationPreflight::is_exact_r3_file_mutation(
@@ -635,11 +644,11 @@ pub fn build_permission_request(
         if inherently_r3 && canonical_input_json.is_none() {
             return Err(invalid("inherently R3 tools require exact_input"));
         }
-        if capability.required_capability == Capability::SpreadsheetFormulaWorkbookCreateConfirmed
+        if capability.required_capability == Capability::SpreadsheetCreateFileConfirmed
             && canonical_input_json.is_none()
         {
             return Err(invalid(
-                "formula workbook creation requires exact_input so the formula, target, preview, and output name are immutable",
+                "spreadsheet creation requires exact_input so the output name, table or preview, and optional formula are immutable",
             ));
         }
         let external_web_host = capability.wire.authorization_hint.resources
@@ -650,11 +659,8 @@ pub fn build_permission_request(
             == [AuthorizationResourceKind::ExactCommand];
         let exact_outlook_handoff =
             capability.wire.capability_id == crate::ai_agent::OUTLOOK_NEW_HANDOFF_CAPABILITY_ID;
-        let exact_browser_navigation = matches!(
-            capability.wire.capability_id.as_str(),
-            crate::ai_agent::BROWSER_OPEN_CAPABILITY_ID
-                | crate::ai_agent::BROWSER_NAVIGATE_CAPABILITY_ID
-        );
+        let exact_browser_navigation =
+            capability.wire.capability_id == crate::ai_agent::BROWSER_NAVIGATE_CAPABILITY_ID;
         if exact_browser_navigation && canonical_input_json.is_none() {
             return Err(invalid(
                 "browser open/navigation permissions require exact_input so the approved origin and URL are immutable",
@@ -709,21 +715,22 @@ pub fn build_permission_request(
             let input: SemanticActionInput = serde_json::from_str(canonical)
                 .map_err(|error| invalid(format!("decode semantic action input: {error}")))?;
             let expected_kind = match capability.required_capability {
-                Capability::DesktopOutputInputConfirmed => {
+                Capability::DesktopSendOutputInputConfirmed => {
                     desk_agent_protocol::computer_use::ObjectKind::DesktopOutput
                 }
-                Capability::DesktopInputFallbackConfirmed => {
+                Capability::DesktopSendRawInputConfirmed => {
                     desk_agent_protocol::computer_use::ObjectKind::Application
                 }
-                Capability::SpreadsheetLivePatchConfirmed
-                | Capability::SpreadsheetCopyPatchConfirmed => {
+                Capability::SpreadsheetUpdateLiveConfirmed
+                | Capability::SpreadsheetUpdateCopyConfirmed => {
                     desk_agent_protocol::computer_use::ObjectKind::Range
                 }
-                Capability::DocumentLivePatchConfirmed | Capability::DocumentCopyPatchConfirmed => {
+                Capability::DocumentReplaceLiveBodyConfirmed
+                | Capability::DocumentReplaceCopyBodyConfirmed => {
                     desk_agent_protocol::computer_use::ObjectKind::Document
                 }
-                Capability::PresentationLivePatchConfirmed
-                | Capability::PresentationCopyPatchConfirmed => {
+                Capability::PresentationUpdateLiveConfirmed
+                | Capability::PresentationUpdateCopyConfirmed => {
                     desk_agent_protocol::computer_use::ObjectKind::Slide
                 }
                 _ => unreachable!(),
@@ -736,7 +743,7 @@ pub fn build_permission_request(
                     "semantic action requires one complete target reference of the expected kind",
                 ));
             }
-            if capability.required_capability == Capability::DesktopOutputInputConfirmed {
+            if capability.required_capability == Capability::DesktopSendOutputInputConfirmed {
                 let call = crate::chat::ToolCall {
                     id: item.item_id.clone(),
                     name: item.tool_name.clone(),
@@ -744,7 +751,7 @@ pub fn build_permission_request(
                 };
                 crate::provider_preflight::wayland_output_input_from_call(&call)?;
             }
-            if capability.required_capability == Capability::DesktopInputFallbackConfirmed {
+            if capability.required_capability == Capability::DesktopSendRawInputConfirmed {
                 #[derive(Deserialize)]
                 struct RawInputOnly {
                     action: desk_agent_protocol::computer_use::RawInputAction,
@@ -814,7 +821,7 @@ pub fn build_permission_request(
         let resource_scope = if let Some(scope) = &application_scope {
             crate::application_ui::resource(&scope.application)
         } else if let Some(targets) = exact_semantic_refs.as_ref() {
-            if capability.required_capability == Capability::DesktopOutputInputConfirmed {
+            if capability.required_capability == Capability::DesktopSendOutputInputConfirmed {
                 crate::provider_preflight::wayland_output::output_resource_scope(&targets[0])
             } else {
                 fresh_object_resource_scope(targets)
@@ -866,7 +873,8 @@ pub fn build_permission_request(
             resource_scope,
             operation_scope: if wait.is_some() {
                 vec![UI_WAIT_OPERATION.into()]
-            } else if capability.required_capability == Capability::DesktopOutputInputConfirmed {
+            } else if capability.required_capability == Capability::DesktopSendOutputInputConfirmed
+            {
                 vec!["wayland_output_input:exact_step".into()]
             } else if let Some(scope) = &application_scope {
                 scope
@@ -905,13 +913,13 @@ pub fn build_permission_request(
             launch_confirmation: None,
             skill_materialize_confirmation: None,
             suggested_max_uses: if wait.is_some()
-                || item.tool_name == crate::work_directory::TOOL
+                || item.tool_name == crate::tool_names::DIRECTORY_CREATE
                 || external_web_host
                 || inherently_r3
                 || exact_command
                 || exact_outlook_handoff
                 || exact_semantic_action
-                || item.tool_name == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
+                || item.tool_name == crate::tool_names::SKILL_MATERIALIZE_BUNDLE
             {
                 1
             } else {
@@ -1001,15 +1009,15 @@ pub fn include_desktop_action_reads(
     if !request.items.iter().any(|item| {
         matches!(
             item.tool_name.as_str(),
-            "execute_ui_actions" | "send_background_input" | "send_raw_input"
+            "desktop_run_ui_actions" | "desktop_send_background_input" | "desktop_send_raw_input"
         )
     }) {
         return Ok(());
     }
     let mut additions = Vec::new();
     for name in [
-        crate::tool_names::INSPECT_DESKTOP_SESSION,
-        crate::tool_names::INSPECT_DESKTOP_UI,
+        crate::tool_names::DESKTOP_INSPECT_SESSION,
+        crate::tool_names::DESKTOP_INSPECT_UI,
     ] {
         if request
             .items
@@ -1074,7 +1082,7 @@ fn equivalent_item(
                 && left_item.tool_name == right_item.tool_name
                 // The host binds each terminal read to one owner message. Its
                 // server-resolved scope is identical on the wire until approval.
-                && (left_item.tool_name != "read_terminal_output"
+                && (left_item.tool_name != "terminal_read_output"
                     || left_item.item_id == right_item.item_id)
                 && left_item.expected_effect == right_item.expected_effect
                 && left_item.resource_scope == right_item.resource_scope
@@ -1354,7 +1362,7 @@ pub fn synthesized_request_matches(request: &PermissionRequest, call: &ToolCall)
             serde_json::to_value(&scope.application).ok().as_ref() == Some(&input["application"])
                 && scope.actions == actions
         })
-    } else if first.tool_name == crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL {
+    } else if first.tool_name == crate::tool_names::FILE_RESTORE_CHANGES {
         first
             .canonical_input_json
             .as_deref()
@@ -1385,8 +1393,8 @@ pub fn synthesized_request_matches(request: &PermissionRequest, call: &ToolCall)
             item.item_id == format!("included-{}", item.tool_name)
                 && matches!(
                     item.tool_name.as_str(),
-                    crate::tool_names::INSPECT_DESKTOP_SESSION
-                        | crate::tool_names::INSPECT_DESKTOP_UI
+                    crate::tool_names::DESKTOP_INSPECT_SESSION
+                        | crate::tool_names::DESKTOP_INSPECT_UI
                 )
                 && item.canonical_input_json.is_none()
         })
@@ -1437,23 +1445,23 @@ mod tests {
     fn permission_modes_and_default_limits_match_planner_requirements() {
         let registry = crate::ai_agent::ai_agent_provider_registry();
         for (name, mode) in [
-            ("execute_ui_actions", "application_scope"),
-            ("send_background_input", "application_scope"),
+            ("desktop_run_ui_actions", "application_scope"),
+            ("desktop_send_background_input", "application_scope"),
             ("browser_upload_file", "exact_input"),
-            ("browser_open_page", "exact_input"),
-            ("create_formula_workbook", "exact_input"),
-            ("create_text_file", "exact_input"),
-            (crate::work_directory::TOOL, "exact_input"),
-            ("patch_spreadsheet_copy", "exact_input"),
-            ("update_text_file", "exact_input"),
-            ("inspect_files", "contextual_exact_input"),
-            ("read_current_screen", "optional_exact_input"),
+            ("browser_navigate", "exact_input"),
+            ("spreadsheet_create_file", "exact_input"),
+            ("file_create_text", "exact_input"),
+            (crate::tool_names::DIRECTORY_CREATE, "exact_input"),
+            ("spreadsheet_update_copy", "exact_input"),
+            ("file_update_text", "exact_input"),
+            ("file_list", "contextual_exact_input"),
+            ("desktop_capture_screen", "optional_exact_input"),
         ] {
             let capability = registry.capability_for_tool(name).unwrap();
             assert_eq!(permission_input_mode(capability), mode, "{name}");
         }
         let request = build_permission_request(
-            &call(r#"{"items":[{"item_id":"read","tool_name":"inspect_desktop_session","reason":"Inspect the desktop"}]}"#),
+            &call(r#"{"items":[{"item_id":"read","tool_name":"desktop_inspect_session","reason":"Inspect the desktop"}]}"#),
             &registry,
             "permission-default-limits".into(),
             1,
@@ -1462,7 +1470,7 @@ mod tests {
         .unwrap();
         assert_eq!(request.items[0].suggested_max_uses, MAX_REQUEST_USES);
         let screen_request = build_permission_request(
-            &call(r#"{"items":[{"item_id":"screen","tool_name":"read_current_screen","reason":"Inspect the current screen"}]}"#),
+            &call(r#"{"items":[{"item_id":"screen","tool_name":"desktop_capture_screen","reason":"Inspect the current screen"}]}"#),
             &registry,
             "permission-screen-limits".into(),
             1,
@@ -1471,7 +1479,7 @@ mod tests {
         .unwrap();
         assert_eq!(screen_request.items[0].suggested_max_uses, 8);
         let write_request = build_permission_request(
-            &call(r#"{"items":[{"item_id":"open","tool_name":"browser_open_page","reason":"Open page","exact_input":{"target":{"origin":{"kind":"https","host_ascii":"app.slack.com","port":443},"url":"https://app.slack.com/"}}}]}"#),
+            &call(r#"{"items":[{"item_id":"open","tool_name":"browser_navigate","reason":"Open page","exact_input":{"target":{"origin":{"kind":"https","host_ascii":"app.slack.com","port":443},"url":"https://app.slack.com/"}}}]}"#),
             &registry,
             "permission-write-limits".into(),
             1,
@@ -1501,7 +1509,7 @@ mod tests {
             .filter(|capability| {
                 crate::provider_preflight::ArtifactCallPreflight::supports(
                     &capability.tool_spec.name,
-                ) || capability.tool_spec.name == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
+                ) || capability.tool_spec.name == crate::tool_names::SKILL_MATERIALIZE_BUNDLE
             })
         {
             checked += 1;
@@ -1554,14 +1562,14 @@ mod tests {
     fn the_latest_denial_is_current_and_explicit() {
         let registry = crate::ai_agent::ai_agent_provider_registry();
         let mut request = build_permission_request(
-            &call(r#"{"items":[{"item_id":"capture","tool_name":"read_current_screen","exact_input":{"display":"private-display"},"suggested_max_uses":1,"reason":"private-reason"}]}"#),
+            &call(r#"{"items":[{"item_id":"capture","tool_name":"desktop_capture_screen","exact_input":{"display":"private-display"},"suggested_max_uses":1,"reason":"private-reason"}]}"#),
             &registry, "permission-denied".into(), 3, "2026-09-17T00:00:00Z".into(),
         ).unwrap();
         request.state = PermissionRequestState::Denied;
         assert!(!latest_tool_request_denied(
             std::slice::from_ref(&request),
             &[],
-            "read_current_screen",
+            "desktop_capture_screen",
             4
         ));
         let mut newer = request.clone();
@@ -1569,20 +1577,20 @@ mod tests {
         assert!(!latest_tool_request_denied(
             &[request.clone(), newer.clone()],
             &[],
-            "read_current_screen",
+            "desktop_capture_screen",
             3
         ));
         newer.state = PermissionRequestState::PartiallyApproved;
         assert!(!latest_tool_request_denied(
             &[newer],
             &[],
-            "read_current_screen",
+            "desktop_capture_screen",
             3
         ));
         assert!(latest_tool_request_denied(
             &[request],
             &[],
-            "read_current_screen",
+            "desktop_capture_screen",
             3
         ));
     }
@@ -1607,7 +1615,7 @@ mod tests {
     fn reusable_terminal_approval_is_bound_to_the_host_selected_message() {
         let registry = crate::ai_agent::ai_agent_provider_registry();
         let request = |id: &str| {
-            let mut call = direct("read_terminal_output", json!({}));
+            let mut call = direct("terminal_read_output", json!({}));
             call.id = id.into();
             build_permission_request(
                 &synthesize_request_call(&call, &registry, &[], 8).unwrap(),
@@ -1634,7 +1642,7 @@ mod tests {
         let registry = crate::ai_agent::ai_agent_provider_registry();
         // Exact tools bind the call's own arguments; the device selector moves out.
         let open = direct(
-            "browser_open_page",
+            "browser_navigate",
             json!({"target":{"url":"https://example.com/"},"target_ref":"mac"}),
         );
         let args = proposed(&open, 8);
@@ -1646,7 +1654,7 @@ mod tests {
         );
         assert_eq!(args["items"][0]["reason"], SYNTHESIZED_REASON);
         // A read-only tool asks for a reusable scope with the default uses.
-        let read = direct("read_process_list", json!({}));
+        let read = direct("system_list_processes", json!({}));
         let args = proposed(&read, 8);
         assert!(args["items"][0].get("exact_input").is_none());
         let request = build_permission_request(
@@ -1663,7 +1671,7 @@ mod tests {
         let application = json!({"token":"app","snapshot_id":"apps","object_kind":"application"});
         let target = json!({"token":"control","snapshot_id":"ui","object_kind":"ui_element"});
         let ui = direct(
-            "execute_ui_actions",
+            "desktop_run_ui_actions",
             json!({"application":application,"target":target,"action":{"kind":"invoke"},
                 "remaining_steps":[{"application":application,"target":target,"action":{"kind":"invoke"}},
                     {"application":application,"target":target,"action":{"kind":"focus"}}]}),
@@ -1691,7 +1699,7 @@ mod tests {
         assert!(synthesized_request_matches(&request, &ui));
         // A different action set is a different proposal.
         let changed = direct(
-            "execute_ui_actions",
+            "desktop_run_ui_actions",
             json!({"application":application,"target":target,"action":{"kind":"focus"}}),
         );
         assert!(!synthesized_request_matches(&request, &changed));
@@ -1701,7 +1709,7 @@ mod tests {
     fn a_proposal_reason_is_the_visible_text_bounded_on_a_character() {
         use crate::chat::ChatMessage;
         let registry = crate::ai_agent::ai_agent_provider_registry();
-        let call = direct("read_process_list", json!({}));
+        let call = direct("system_list_processes", json!({}));
         let mut message = ChatMessage::text(
             "m",
             crate::chat::ChatRole::Assistant,
@@ -1727,7 +1735,7 @@ mod tests {
         let registry = crate::ai_agent::ai_agent_provider_registry();
         let build = |id: &str| {
             let mut request = build_permission_request(
-                &call(r#"{"items":[{"item_id":"capture","tool_name":"read_current_screen","exact_input":{"display":"private-display"},"suggested_max_uses":1,"reason":"private-reason"}]}"#),
+                &call(r#"{"items":[{"item_id":"capture","tool_name":"desktop_capture_screen","exact_input":{"display":"private-display"},"suggested_max_uses":1,"reason":"private-reason"}]}"#),
                 &registry, id.into(), 3, "2026-09-17T00:00:00Z".into(),
             ).unwrap();
             request.state = PermissionRequestState::Denied;
@@ -1758,7 +1766,7 @@ mod tests {
                 owner_denied_tool(
                     std::slice::from_ref(&request),
                     std::slice::from_ref(&decided),
-                    "read_current_screen",
+                    "desktop_capture_screen",
                     3,
                 ),
                 blocked,
@@ -1767,7 +1775,7 @@ mod tests {
             assert!(!owner_denied_tool(
                 std::slice::from_ref(&request),
                 std::slice::from_ref(&decided),
-                "read_current_screen",
+                "desktop_capture_screen",
                 4,
             ));
         }
@@ -1781,7 +1789,7 @@ mod tests {
         assert!(owner_denied_tool(
             &[owner, ai],
             &decisions,
-            "read_current_screen",
+            "desktop_capture_screen",
             3,
         ));
     }
@@ -1790,7 +1798,7 @@ mod tests {
     fn a_partial_ai_decision_denies_only_the_denied_item() {
         let registry = crate::ai_agent::ai_agent_provider_registry();
         let mut request = build_permission_request(
-            &call(r#"{"items":[{"item_id":"first","tool_name":"read_current_screen","exact_input":{"display":"private-display"},"suggested_max_uses":1,"reason":"private-reason"}]}"#),
+            &call(r#"{"items":[{"item_id":"first","tool_name":"desktop_capture_screen","exact_input":{"display":"private-display"},"suggested_max_uses":1,"reason":"private-reason"}]}"#),
             &registry, "permission-partial".into(), 3, "2026-09-17T00:00:00Z".into(),
         ).unwrap();
         let mut second = request.items[0].clone();
@@ -1824,7 +1832,7 @@ mod tests {
         assert!(!latest_tool_request_denied(
             std::slice::from_ref(&request),
             std::slice::from_ref(&decision),
-            "read_current_screen",
+            "desktop_capture_screen",
             3,
         ));
 
@@ -1837,13 +1845,13 @@ mod tests {
         assert!(latest_tool_request_denied(
             std::slice::from_ref(&request),
             std::slice::from_ref(&mixed),
-            "read_current_screen",
+            "desktop_capture_screen",
             3
         ));
         assert!(!owner_denied_tool(
             &[request],
             &[mixed],
-            "read_current_screen",
+            "desktop_capture_screen",
             3
         ));
     }
@@ -1854,7 +1862,7 @@ mod tests {
         let build = |input: serde_json::Value| {
             let call = ToolCall {
                 id: "observation".into(),
-                name: "inspect_desktop_ui".into(),
+                name: "desktop_inspect_ui".into(),
                 arguments_json: input.to_string(),
             };
             let request = synthesize_request_call(&call, &registry, &[], 8).unwrap();
@@ -1891,7 +1899,7 @@ mod tests {
     #[test]
     fn ui_inspection_exact_permission_matches_server_resolved_root_only() {
         let canonical =
-            |value| canonical_tool_permission_input_json("inspect_desktop_ui", value).unwrap();
+            |value| canonical_tool_permission_input_json("desktop_inspect_ui", value).unwrap();
         let approved = canonical(json!({"root_id":"root-1","queries":["计算器","Calculator"]}));
         for kind in ["desktop_session", "application", "window", "ui_element"] {
             let reference = json!({"token":"root-1","snapshot_id":"identity-1","object_kind":kind});
@@ -1931,7 +1939,7 @@ mod tests {
     #[test]
     fn screenshot_exact_permission_matches_server_resolved_window_only() {
         let canonical =
-            |value| canonical_tool_permission_input_json("read_current_screen", value).unwrap();
+            |value| canonical_tool_permission_input_json("desktop_capture_screen", value).unwrap();
         let approved = canonical(json!({"window_id":"window-1"}));
         let reference =
             json!({"token":"window-1","snapshot_id":"identity-1","object_kind":"window"});
@@ -1971,7 +1979,7 @@ mod tests {
         let registry = crate::ai_agent::ai_agent_provider_registry();
         let request = build_permission_request(
             &call(
-                r#"{"items":[{"item_id":" inspect ","provider_id":"desktop.session","tool_name":"inspect_desktop_session","expected_effect":"read_device","suggested_max_uses":999,"reason":" inspect the selected target "}]}"#,
+                r#"{"items":[{"item_id":" inspect ","provider_id":"desktop.session","tool_name":"desktop_inspect_session","expected_effect":"read_device","suggested_max_uses":999,"reason":" inspect the selected target "}]}"#,
             ),
             &registry,
             "permission-1".into(),
@@ -1994,7 +2002,7 @@ mod tests {
         let registry = crate::ai_agent::ai_agent_provider_registry();
         let first = build_permission_request(
             &call(
-                r#"{"items":[{"item_id":"open-a","provider_id":"browser.page.open","tool_name":"browser_open_page","expected_effect":"mutate_application","exact_input":{"target":{"origin":{"kind":"https","host_ascii":"app.slack.com","port":443},"url":"https://app.slack.com/"}},"suggested_max_uses":1,"reason":"first wording"}]}"#,
+                r#"{"items":[{"item_id":"open-a","provider_id":"browser.navigate","tool_name":"browser_navigate","expected_effect":"mutate_application","exact_input":{"target":{"origin":{"kind":"https","host_ascii":"app.slack.com","port":443},"url":"https://app.slack.com/"}},"suggested_max_uses":1,"reason":"first wording"}]}"#,
             ),
             &registry,
             "permission-a".into(),
@@ -2004,7 +2012,7 @@ mod tests {
         .unwrap();
         let same = build_permission_request(
             &call(
-                r#"{"items":[{"item_id":"open-b","provider_id":"browser.page.open","tool_name":"browser_open_page","expected_effect":"mutate_application","exact_input":{"target":{"url":"https://app.slack.com/","origin":{"port":443,"host_ascii":"app.slack.com","kind":"https"}}},"suggested_max_uses":1,"reason":"different wording"}]}"#,
+                r#"{"items":[{"item_id":"open-b","provider_id":"browser.navigate","tool_name":"browser_navigate","expected_effect":"mutate_application","exact_input":{"target":{"url":"https://app.slack.com/","origin":{"port":443,"host_ascii":"app.slack.com","kind":"https"}}},"suggested_max_uses":1,"reason":"different wording"}]}"#,
             ),
             &registry,
             "permission-b".into(),
@@ -2037,7 +2045,7 @@ mod tests {
     fn browser_navigation_permission_requires_exact_input() {
         let registry = crate::ai_agent::ai_agent_provider_registry();
         let missing = call(
-            r#"{"items":[{"item_id":"open","provider_id":"browser.page.open","tool_name":"browser_open_page","expected_effect":"mutate_application","suggested_max_uses":1,"reason":"open Slack"}]}"#,
+            r#"{"items":[{"item_id":"open","provider_id":"browser.navigate","tool_name":"browser_navigate","expected_effect":"mutate_application","suggested_max_uses":1,"reason":"open Slack"}]}"#,
         );
         let error = build_permission_request(
             &missing,
@@ -2064,27 +2072,27 @@ mod tests {
             .unwrap()
         };
         let read = build(
-            r#"{"items":[{"item_id":"read","tool_name":"inspect_desktop_ui","reason":"Read"}]}"#,
+            r#"{"items":[{"item_id":"read","tool_name":"desktop_inspect_ui","reason":"Read"}]}"#,
         );
         assert_eq!(read.items[0].suggested_max_uses, MAX_REQUEST_USES);
         let narrowed = build(
-            r#"{"items":[{"item_id":"narrow","tool_name":"inspect_desktop_ui","suggested_max_uses":2,"reason":"Read"}]}"#,
+            r#"{"items":[{"item_id":"narrow","tool_name":"desktop_inspect_ui","suggested_max_uses":2,"reason":"Read"}]}"#,
         );
         assert_eq!(narrowed.items[0].suggested_max_uses, 2);
         let capture = build(
-            r#"{"items":[{"item_id":"shot","tool_name":"read_current_screen","reason":"Shot"}]}"#,
+            r#"{"items":[{"item_id":"shot","tool_name":"desktop_capture_screen","reason":"Shot"}]}"#,
         );
         assert_eq!(
             capture.items[0].suggested_max_uses,
             DEFAULT_SCREEN_CAPTURE_USES
         );
         let write = build(
-            r#"{"items":[{"item_id":"act","tool_name":"execute_ui_actions","application_scope":{"application":{"token":"app","snapshot_id":"snapshot","object_kind":"application"},"actions":["invoke"]},"reason":"Act"}]}"#,
+            r#"{"items":[{"item_id":"act","tool_name":"desktop_run_ui_actions","application_scope":{"application":{"token":"app","snapshot_id":"snapshot","object_kind":"application"},"actions":["invoke"]},"reason":"Act"}]}"#,
         );
         let action = write
             .items
             .iter()
-            .find(|item| item.tool_name == "execute_ui_actions")
+            .find(|item| item.tool_name == "desktop_run_ui_actions")
             .unwrap();
         assert_eq!(action.suggested_max_uses, 1);
     }
@@ -2092,7 +2100,7 @@ mod tests {
     #[test]
     fn permission_request_derives_provider_and_effect_from_tool_name() {
         let request = build_permission_request(
-            &call(r#"{"items":[{"item_id":"read","tool_name":"inspect_desktop_session","suggested_max_uses":2,"reason":"Inspect windows"}]}"#),
+            &call(r#"{"items":[{"item_id":"read","tool_name":"desktop_inspect_session","suggested_max_uses":2,"reason":"Inspect windows"}]}"#),
             &crate::ai_agent::ai_agent_provider_registry(), "permission-derived".into(),
             1, "2026-09-08T00:00:00Z".into()).unwrap();
         assert_eq!(request.items[0].provider_id, "desktop.session");
@@ -2106,9 +2114,9 @@ mod tests {
     fn model_cannot_invent_provider_effect_or_grant_fields() {
         let registry = crate::ai_agent::ai_agent_provider_registry();
         for arguments in [
-            r#"{"items":[{"item_id":"x","provider_id":"invented","tool_name":"inspect_desktop_session","expected_effect":"read_device","suggested_max_uses":1,"reason":"x"}]}"#,
-            r#"{"items":[{"item_id":"x","provider_id":"desktop.session","tool_name":"inspect_desktop_session","expected_effect":"send_external","suggested_max_uses":1,"reason":"x"}]}"#,
-            r#"{"items":[{"item_id":"x","provider_id":"desktop.session","tool_name":"inspect_desktop_session","expected_effect":"read_device","suggested_max_uses":1,"reason":"x","grant_id":"forged"}]}"#,
+            r#"{"items":[{"item_id":"x","provider_id":"invented","tool_name":"desktop_inspect_session","expected_effect":"read_device","suggested_max_uses":1,"reason":"x"}]}"#,
+            r#"{"items":[{"item_id":"x","provider_id":"desktop.session","tool_name":"desktop_inspect_session","expected_effect":"send_external","suggested_max_uses":1,"reason":"x"}]}"#,
+            r#"{"items":[{"item_id":"x","provider_id":"desktop.session","tool_name":"desktop_inspect_session","expected_effect":"read_device","suggested_max_uses":1,"reason":"x","grant_id":"forged"}]}"#,
         ] {
             assert!(
                 build_permission_request(
@@ -2126,7 +2134,7 @@ mod tests {
     #[test]
     fn web_host_permission_requires_valid_url_and_derives_only_its_host() {
         let registry = crate::ai_agent::ai_agent_provider_registry();
-        let missing = r#"{"items":[{"item_id":"web","provider_id":"web.research","tool_name":"fetch_public_web_page","expected_effect":"read_external","suggested_max_uses":1,"reason":"Read the cited page"}]}"#;
+        let missing = r#"{"items":[{"item_id":"web","provider_id":"web.fetch","tool_name":"web_fetch_page","expected_effect":"read_external","suggested_max_uses":1,"reason":"Read the cited page"}]}"#;
         assert!(
             build_permission_request(
                 &call(missing),
@@ -2138,7 +2146,7 @@ mod tests {
             .is_err()
         );
 
-        let exact = r#"{"items":[{"item_id":"web","provider_id":"web.research","tool_name":"fetch_public_web_page","expected_effect":"read_external","exact_input":{"url":"https://example.com/report"},"suggested_max_uses":1,"reason":"Read the cited page"}]}"#;
+        let exact = r#"{"items":[{"item_id":"web","provider_id":"web.fetch","tool_name":"web_fetch_page","expected_effect":"read_external","exact_input":{"url":"https://example.com/report"},"suggested_max_uses":1,"reason":"Read the cited page"}]}"#;
         let request = build_permission_request(
             &call(exact),
             &registry,
@@ -2165,8 +2173,8 @@ mod tests {
     #[test]
     fn exact_input_digest_ignores_nested_object_member_order() {
         let registry = crate::ai_agent::ai_agent_provider_registry();
-        let first = r#"{"items":[{"item_id":"browser","provider_id":"browser.page.open","tool_name":"browser_open_page","expected_effect":"mutate_application","exact_input":{"target":{"url":"http://127.0.0.1:5174/user/login","origin":{"kind":"http_loopback","host_ascii":"127.0.0.1","port":5174}}},"suggested_max_uses":1,"reason":"Open the selected local development page"}]}"#;
-        let reordered = r#"{"items":[{"item_id":"browser","provider_id":"browser.page.open","tool_name":"browser_open_page","expected_effect":"mutate_application","exact_input":{"target":{"origin":{"port":5174,"host_ascii":"127.0.0.1","kind":"http_loopback"},"url":"http://127.0.0.1:5174/user/login"}},"suggested_max_uses":1,"reason":"Open the selected local development page"}]}"#;
+        let first = r#"{"items":[{"item_id":"browser","provider_id":"browser.navigate","tool_name":"browser_navigate","expected_effect":"mutate_application","exact_input":{"target":{"url":"http://127.0.0.1:5174/user/login","origin":{"kind":"http_loopback","host_ascii":"127.0.0.1","port":5174}}},"suggested_max_uses":1,"reason":"Open the selected local development page"}]}"#;
+        let reordered = r#"{"items":[{"item_id":"browser","provider_id":"browser.navigate","tool_name":"browser_navigate","expected_effect":"mutate_application","exact_input":{"target":{"origin":{"port":5174,"host_ascii":"127.0.0.1","kind":"http_loopback"},"url":"http://127.0.0.1:5174/user/login"}},"suggested_max_uses":1,"reason":"Open the selected local development page"}]}"#;
 
         let first = build_permission_request(
             &call(first),
@@ -2204,7 +2212,7 @@ mod tests {
     #[test]
     fn browser_navigation_permission_rejects_non_tool_wire_shape_before_approval() {
         let registry = crate::ai_agent::ai_agent_provider_registry();
-        let malformed = r#"{"items":[{"item_id":"browser","provider_id":"browser.page.open","tool_name":"browser_open_page","expected_effect":"mutate_application","exact_input":{"origin":{"kind":"https","host_ascii":"lcxl-remote.slack.com","port":443},"url":"https://lcxl-remote.slack.com/"},"suggested_max_uses":1,"reason":"Open the selected Slack workspace"}]}"#;
+        let malformed = r#"{"items":[{"item_id":"browser","provider_id":"browser.navigate","tool_name":"browser_navigate","expected_effect":"mutate_application","exact_input":{"origin":{"kind":"https","host_ascii":"lcxl-remote.slack.com","port":443},"url":"https://lcxl-remote.slack.com/"},"suggested_max_uses":1,"reason":"Open the selected Slack workspace"}]}"#;
 
         let error = build_permission_request(
             &call(malformed),
@@ -2231,7 +2239,7 @@ mod tests {
                 revision: 3,
             },
         ));
-        let missing = r#"{"items":[{"item_id":"search","provider_id":"web.search","tool_name":"search_public_web","expected_effect":"export_data","suggested_max_uses":1,"reason":"Search public sources"}]}"#;
+        let missing = r#"{"items":[{"item_id":"search","provider_id":"web.search","tool_name":"web_search","expected_effect":"export_data","suggested_max_uses":1,"reason":"Search public sources"}]}"#;
         assert!(
             build_permission_request(
                 &call(missing),
@@ -2243,7 +2251,7 @@ mod tests {
             .is_err()
         );
 
-        let exact = r#"{"items":[{"item_id":"search","provider_id":"web.search","tool_name":"search_public_web","expected_effect":"export_data","exact_input":{"query":"Rust language","max_results":5},"suggested_max_uses":1,"reason":"Search public sources"}]}"#;
+        let exact = r#"{"items":[{"item_id":"search","provider_id":"web.search","tool_name":"web_search","expected_effect":"export_data","exact_input":{"query":"Rust language","max_results":5},"suggested_max_uses":1,"reason":"Search public sources"}]}"#;
         let request = build_permission_request(
             &call(exact),
             &registry,
@@ -2253,7 +2261,7 @@ mod tests {
         )
         .unwrap();
         let item = &request.items[0];
-        assert_eq!(item.operation_scope, vec!["search_public_web"]);
+        assert_eq!(item.operation_scope, vec!["web_search"]);
         assert!(item.resource_scope[0].starts_with("external_query_input:sha256:"));
         assert!(
             item.resource_scope
@@ -2296,7 +2304,7 @@ mod tests {
         let mut policy = crate::command_confirmation::test_policy();
         policy.admission_policy = desk_agent_protocol::authz::ExecAdmissionPolicy::TemplateOnly;
         let registry = crate::ai_agent::ai_agent_provider_registry().with_command_policy(policy);
-        let missing = r#"{"items":[{"item_id":"command","provider_id":"system.command","tool_name":"exec_command","expected_effect":"execute_command","suggested_max_uses":9,"reason":"Restart the requested service"}]}"#;
+        let missing = r#"{"items":[{"item_id":"command","provider_id":"command.exec","tool_name":"command_run","expected_effect":"run_command","suggested_max_uses":9,"reason":"Restart the requested service"}]}"#;
         assert!(
             build_permission_request(
                 &call(missing),
@@ -2308,7 +2316,7 @@ mod tests {
             .is_err()
         );
 
-        let exact = r#"{"items":[{"item_id":"command","provider_id":"system.command","tool_name":"exec_command","expected_effect":"execute_command","exact_input":{"schema_version":2,"shell":"powershell","command":"Get-Service -Name Spooler","timeout_ms":10000},"suggested_max_uses":9,"reason":"Read the requested service"}]}"#;
+        let exact = r#"{"items":[{"item_id":"command","provider_id":"command.exec","tool_name":"command_run","expected_effect":"run_command","exact_input":{"schema_version":2,"shell":"powershell","command":"Get-Service -Name Spooler","timeout_ms":10000},"suggested_max_uses":9,"reason":"Read the requested service"}]}"#;
         let request = build_permission_request(
             &call(exact),
             &registry,
@@ -2318,7 +2326,7 @@ mod tests {
         )
         .unwrap();
         let item = &request.items[0];
-        assert_eq!(item.operation_scope, vec!["exec_command"]);
+        assert_eq!(item.operation_scope, vec!["command_run"]);
         assert!(item.resource_scope[0].starts_with("command_input:sha256:"));
         assert_eq!(item.suggested_max_uses, 1);
         assert!(
@@ -2330,7 +2338,7 @@ mod tests {
 
         let command_call = |args: serde_json::Value| ToolCall {
             id: "approved-command-call".into(),
-            name: "exec_command".into(),
+            name: "command_run".into(),
             arguments_json: args.to_string(),
         };
         let mut equivalent: serde_json::Value =
@@ -2349,7 +2357,7 @@ mod tests {
             crate::request_devices::command_input(&command_call(equivalent), false).unwrap();
         assert_ne!(changed, runtime_input);
 
-        let off_template = r#"{"items":[{"item_id":"command","provider_id":"system.command","tool_name":"exec_command","expected_effect":"execute_command","exact_input":{"schema_version":2,"shell":"powershell","command":"Remove-Item C:\\temp\\anything","timeout_ms":10000},"suggested_max_uses":1,"reason":"Delete files"}]}"#;
+        let off_template = r#"{"items":[{"item_id":"command","provider_id":"command.exec","tool_name":"command_run","expected_effect":"run_command","exact_input":{"schema_version":2,"shell":"powershell","command":"Remove-Item C:\\temp\\anything","timeout_ms":10000},"suggested_max_uses":1,"reason":"Delete files"}]}"#;
         let error = build_permission_request(
             &call(off_template),
             &registry,
@@ -2365,7 +2373,7 @@ mod tests {
     fn interactive_commands_must_be_requested_alone() {
         let registry = crate::ai_agent::ai_agent_provider_registry()
             .with_command_policy(crate::command_confirmation::test_policy());
-        let item = |id: &str, command: &str, io_mode: &str| serde_json::json!({"item_id":id,"provider_id":"system.command","tool_name":"exec_command","expected_effect":"execute_command","exact_input":{"schema_version":2,"shell":"bash","command":command,"timeout_ms":10000,"io_mode":io_mode},"suggested_max_uses":1,"reason":"Run it"});
+        let item = |id: &str, command: &str, io_mode: &str| serde_json::json!({"item_id":id,"provider_id":"command.exec","tool_name":"command_run","expected_effect":"run_command","exact_input":{"schema_version":2,"shell":"bash","command":command,"timeout_ms":10000,"io_mode":io_mode},"suggested_max_uses":1,"reason":"Run it"});
         let build = |items: Vec<serde_json::Value>| {
             build_permission_request(
                 &call(&serde_json::json!({ "items": items }).to_string()),
@@ -2415,7 +2423,7 @@ mod tests {
             .with_command_policy(crate::command_confirmation::test_policy());
         let request_for = |io_mode: &str| {
             build_permission_request(
-                &call(&serde_json::json!({"items":[{"item_id":"command","provider_id":"system.command","tool_name":"exec_command","expected_effect":"execute_command","exact_input":{"schema_version":2,"shell":"bash","command":"top","timeout_ms":10000,"io_mode":io_mode},"suggested_max_uses":1,"reason":"Run it"}]}).to_string()),
+                &call(&serde_json::json!({"items":[{"item_id":"command","provider_id":"command.exec","tool_name":"command_run","expected_effect":"run_command","exact_input":{"schema_version":2,"shell":"bash","command":"top","timeout_ms":10000,"io_mode":io_mode},"suggested_max_uses":1,"reason":"Run it"}]}).to_string()),
                 &registry,
                 "permission-pty".into(),
                 1,
@@ -2518,7 +2526,7 @@ mod tests {
                 "element_revision": 1
             })
         };
-        let arguments = serde_json::json!({"items":[{"item_id":"activate","provider_id":"browser.element.activate","tool_name":"browser_activate_element","expected_effect":"input_fallback","exact_input":{"page":page,"element":field("button-1", "Open", "button")},"suggested_max_uses":2,"reason":"Activate the selected semantic element once"}]}).to_string();
+        let arguments = serde_json::json!({"items":[{"item_id":"activate","provider_id":"browser.element","tool_name":"browser_activate_element","expected_effect":"input_fallback","exact_input":{"page":page,"element":field("button-1", "Open", "button")},"suggested_max_uses":2,"reason":"Activate the selected semantic element once"}]}).to_string();
         let request = build_permission_request(
             &call(&arguments),
             &registry,
@@ -2535,7 +2543,7 @@ mod tests {
     #[test]
     fn semantic_ui_permission_requires_application_scope_and_includes_reads() {
         let registry = crate::ai_agent::ai_agent_provider_registry();
-        let missing = r#"{"items":[{"item_id":"ui","provider_id":"desktop.ui.action","tool_name":"execute_ui_actions","expected_effect":"mutate_application","suggested_max_uses":4,"reason":"Update the selected control"}]}"#;
+        let missing = r#"{"items":[{"item_id":"ui","provider_id":"desktop.ui_action","tool_name":"desktop_run_ui_actions","expected_effect":"mutate_application","suggested_max_uses":4,"reason":"Update the selected control"}]}"#;
         let error = build_permission_request(
             &call(missing),
             &registry,
@@ -2549,7 +2557,7 @@ mod tests {
         assert!(!error.message.contains("snapshot_id"));
         assert!(!error.message.contains("expires_at"));
 
-        let exact = r#"{"items":[{"item_id":"ui","tool_name":"execute_ui_actions","application_scope":{"application":{"token":"app","snapshot_id":"snapshot-1","object_kind":"application"},"actions":["set_value"]},"suggested_max_uses":4,"reason":"Update controls"}]}"#;
+        let exact = r#"{"items":[{"item_id":"ui","tool_name":"desktop_run_ui_actions","application_scope":{"application":{"token":"app","snapshot_id":"snapshot-1","object_kind":"application"},"actions":["set_value"]},"suggested_max_uses":4,"reason":"Update controls"}]}"#;
         let request = build_permission_request(
             &call(exact),
             &registry,
@@ -2618,7 +2626,7 @@ mod tests {
     #[test]
     fn raw_input_permission_is_r3_one_shot_and_binds_application_screen_and_step() {
         let registry = crate::ai_agent::ai_agent_provider_registry();
-        let exact = r#"{"items":[{"item_id":"raw","provider_id":"desktop.input.fallback","tool_name":"send_raw_input","expected_effect":"input_fallback","exact_input":{"target":{"token":"application-token","snapshot_id":"snapshot-1","object_kind":"application"},"action":{"screen":{"display":"\\\\.\\DISPLAY1","width":1920,"height":1080,"dpi_x":96,"dpi_y":96},"step":{"kind":"click","params":{"x":100,"y":200,"button":"primary"}}}},"suggested_max_uses":9,"reason":"Last-resort click after semantic controls were unavailable"}]}"#;
+        let exact = r#"{"items":[{"item_id":"raw","provider_id":"desktop.raw_input","tool_name":"desktop_send_raw_input","expected_effect":"input_fallback","exact_input":{"target":{"token":"application-token","snapshot_id":"snapshot-1","object_kind":"application"},"action":{"screen":{"display":"\\\\.\\DISPLAY1","width":1920,"height":1080,"dpi_x":96,"dpi_y":96},"step":{"kind":"click","params":{"x":100,"y":200,"button":"primary"}}}},"suggested_max_uses":9,"reason":"Last-resort click after semantic controls were unavailable"}]}"#;
         let request = build_permission_request(
             &call(exact),
             &registry,
@@ -2649,7 +2657,7 @@ mod tests {
     #[test]
     fn batch_file_permission_binds_target_and_selected_output_directory() {
         let registry = crate::ai_agent::ai_agent_provider_registry();
-        let missing = r#"{"items":[{"item_id":"numbers-batch","provider_id":"spreadsheet.copy","tool_name":"patch_spreadsheet_copy","expected_effect":"write_artifact","suggested_max_uses":3,"reason":"Create the requested XLSX copy"}]}"#;
+        let missing = r#"{"items":[{"item_id":"numbers-batch","provider_id":"spreadsheet.copy","tool_name":"spreadsheet_update_copy","expected_effect":"write_artifact","suggested_max_uses":3,"reason":"Create the requested XLSX copy"}]}"#;
         assert!(
             build_permission_request(
                 &call(missing),
@@ -2663,7 +2671,7 @@ mod tests {
             .contains("requires exact_input")
         );
 
-        let exact = r#"{"items":[{"item_id":"numbers-batch","provider_id":"spreadsheet.copy","tool_name":"patch_spreadsheet_copy","expected_effect":"write_artifact","exact_input":{"target":{"token":"cell-token","snapshot_id":"batch-snapshot","object_kind":"range"},"output":{"destination_parent":{"token":"directory-token","snapshot_id":"directory-snapshot","object_kind":"directory"},"native_file_name":"reviewed-copy.xlsx"},"action":{"kind":"set_cell_value","params":{"value":"42"}}},"suggested_max_uses":3,"reason":"Create the requested XLSX copy"}]}"#;
+        let exact = r#"{"items":[{"item_id":"numbers-batch","provider_id":"spreadsheet.copy","tool_name":"spreadsheet_update_copy","expected_effect":"write_artifact","exact_input":{"target":{"token":"cell-token","snapshot_id":"batch-snapshot","object_kind":"range"},"output":{"destination_parent":{"token":"directory-token","snapshot_id":"directory-snapshot","object_kind":"directory"},"native_file_name":"reviewed-copy.xlsx"},"action":{"kind":"set_cell_value","params":{"value":"42"}}},"suggested_max_uses":3,"reason":"Create the requested XLSX copy"}]}"#;
         let request = build_permission_request(
             &call(exact),
             &registry,
@@ -2694,7 +2702,7 @@ mod tests {
         };
         let mut args = serde_json::json!({"items":[{
             "item_id":"excel", "provider_id":"spreadsheet.copy",
-            "tool_name":"patch_spreadsheet_copy", "expected_effect":"write_artifact",
+            "tool_name":"spreadsheet_update_copy", "expected_effect":"write_artifact",
             "exact_input": {"target":reference("cell", "range"),
                 "output":{"destination_parent":reference("output", "directory"), "native_file_name":"copy.xlsx"},
                 "action":{"kind":"set_cell_number","params":{"value":"84"}}},
@@ -2730,7 +2738,7 @@ mod tests {
     #[test]
     fn formula_workbook_permission_requires_and_binds_exact_input() {
         let registry = crate::ai_agent::ai_agent_provider_registry();
-        let missing = r#"{"items":[{"item_id":"formula","provider_id":"spreadsheet.formula_artifact","tool_name":"create_formula_workbook","expected_effect":"write_artifact","suggested_max_uses":1,"reason":"Create the requested formula workbook copy"}]}"#;
+        let missing = r#"{"items":[{"item_id":"formula","provider_id":"spreadsheet.artifact","tool_name":"spreadsheet_create_file","expected_effect":"write_artifact","suggested_max_uses":1,"reason":"Create the requested formula workbook copy"}]}"#;
         let error = build_permission_request(
             &call(missing),
             &registry,
@@ -2741,7 +2749,7 @@ mod tests {
         .unwrap_err();
         assert!(error.message.contains("requires exact_input"));
 
-        let exact = r#"{"items":[{"item_id":"formula","provider_id":"spreadsheet.formula_artifact","tool_name":"create_formula_workbook","expected_effect":"write_artifact","exact_input":{"preview_id":"preview-1","file_name":"regional-formula.xlsx","target_cell":"Merged!C2","formula":"=B2*1.1","locale":"en-US-a1"},"suggested_max_uses":1,"reason":"Create the requested formula workbook copy"}]}"#;
+        let exact = r#"{"items":[{"item_id":"formula","provider_id":"spreadsheet.artifact","tool_name":"spreadsheet_create_file","expected_effect":"write_artifact","exact_input":{"preview_id":"preview-1","file_name":"regional-formula.xlsx","target_cell":"Merged!C2","formula":"=B2*1.1","locale":"en-US-a1"},"suggested_max_uses":1,"reason":"Create the requested formula workbook copy"}]}"#;
         let request = build_permission_request(
             &call(exact),
             &registry,
@@ -2795,11 +2803,11 @@ mod tests {
             capability_catalog_entries(&registry, &inventory, &[desktop.registered_tool()], &[]);
         let desktop_entry = entries
             .iter()
-            .find(|entry| entry["tool_name"] == "inspect_desktop_session")
+            .find(|entry| entry["tool_name"] == "desktop_inspect_session")
             .unwrap();
         let office_entry = entries
             .iter()
-            .find(|entry| entry["tool_name"] == "inspect_live_document")
+            .find(|entry| entry["tool_name"] == "document_inspect_live")
             .unwrap();
         assert_eq!(desktop_entry["callable_now"], true);
         assert_eq!(office_entry["blocked_reason"], "adapter_unavailable");
@@ -2818,11 +2826,11 @@ mod tests {
         );
         let desktop_entry = entries
             .iter()
-            .find(|entry| entry["tool_name"] == "inspect_desktop_session")
+            .find(|entry| entry["tool_name"] == "desktop_inspect_session")
             .unwrap();
         let office_entry = entries
             .iter()
-            .find(|entry| entry["tool_name"] == "inspect_live_document")
+            .find(|entry| entry["tool_name"] == "document_inspect_live")
             .unwrap();
         assert_eq!(desktop_entry["callable_now"], false);
         assert_eq!(desktop_entry["permission_requestable_now"], true);
@@ -2831,7 +2839,7 @@ mod tests {
 
         let request = build_permission_request(
             &call(
-                r#"{"items":[{"item_id":"office","provider_id":"document.live","tool_name":"inspect_live_document","expected_effect":"read_device","suggested_max_uses":1,"reason":"Inspect the active workbook"}]}"#,
+                r#"{"items":[{"item_id":"office","provider_id":"document.live","tool_name":"document_inspect_live","expected_effect":"read_device","suggested_max_uses":1,"reason":"Inspect the active workbook"}]}"#,
             ),
             &registry,
             "permission-office".into(),
@@ -2859,7 +2867,7 @@ mod tests {
         }];
         let request = build_permission_request(
             &call(
-                r#"{"items":[{"item_id":"file","provider_id":"spreadsheet.file","tool_name":"inspect_spreadsheets","expected_effect":"read_file","suggested_max_uses":1,"reason":"Inspect the selected workbook"}]}"#,
+                r#"{"items":[{"item_id":"file","provider_id":"spreadsheet.file","tool_name":"spreadsheet_inspect_files","expected_effect":"read_file","suggested_max_uses":1,"reason":"Inspect the selected workbook"}]}"#,
             ),
             &registry,
             "permission-file".into(),
@@ -2915,7 +2923,7 @@ mod tests {
         assert!(metrics.detail_p50_utf8_bytes <= metrics.detail_p95_utf8_bytes);
         assert!(metrics.detail_p95_utf8_bytes <= metrics.detail_max_utf8_bytes);
         let debug = format!("{metrics:?}");
-        assert!(!debug.contains("inspect_desktop_session"));
+        assert!(!debug.contains("desktop_inspect_session"));
         assert!(!debug.contains("input_schema"));
     }
 
@@ -3068,9 +3076,9 @@ mod tests {
         let legacy_flat = r#"{"target":{"host_ascii":"app.slack.com","kind":"https","port":443,"url":"https://app.slack.com/"}}"#;
         let legacy_digest = format!("{:x}", Sha256::digest(legacy_flat.as_bytes()));
         let mut legacy_grant = grant;
-        legacy_grant.provider_id = "browser.page.open".into();
-        legacy_grant.capability_id = "browser.page.open".into();
-        legacy_grant.tool_name = "browser_open_page".into();
+        legacy_grant.provider_id = "browser.navigate".into();
+        legacy_grant.capability_id = "browser.navigate".into();
+        legacy_grant.tool_name = "browser_navigate".into();
         legacy_grant.canonical_input_digest_sha256 = Some(legacy_digest.clone());
         let mut legacy_request = request;
         legacy_request.items[0].provider_id = legacy_grant.provider_id.clone();
@@ -3088,7 +3096,7 @@ mod tests {
         let registry = crate::ai_agent::ai_agent_provider_registry();
         let request = build_permission_request(
             &call(
-                r#"{"items":[{"item_id":"outlook","provider_id":"communication.outlook_new.handoff","tool_name":"prepare_outlook_draft","expected_effect":"write_external_draft","exact_input":{"draft":{"schema_version":4,"recipients":[{"role":"to","address":"review@example.invalid","display_name":null}],"subject":"Review","body_plain_text":"Please review","attachment_labels":[]}},"suggested_max_uses":5,"reason":"Prepare a manual Outlook draft"}]}"#,
+                r#"{"items":[{"item_id":"outlook","provider_id":"draft.email","tool_name":"draft_prepare_email","expected_effect":"write_external_draft","exact_input":{"draft":{"schema_version":4,"recipients":[{"role":"to","address":"review@example.invalid","display_name":null}],"subject":"Review","body_plain_text":"Please review","attachment_labels":[]}},"suggested_max_uses":5,"reason":"Prepare a manual Outlook draft"}]}"#,
             ),
             &registry,
             "permission-outlook".into(),
@@ -3110,7 +3118,7 @@ mod tests {
 
         let invalid = build_permission_request(
             &call(
-                r#"{"items":[{"item_id":"outlook","provider_id":"communication.outlook_new.handoff","tool_name":"prepare_outlook_draft","expected_effect":"write_external_draft","exact_input":{"schema_version":4,"draft":{"schema_version":4,"recipients":[{"role":"to","address":"review@example.invalid","display_name":null}],"subject":"Review","body_plain_text":"Please review","attachment_labels":[]}},"suggested_max_uses":1,"reason":"Prepare a manual Outlook draft"}]}"#,
+                r#"{"items":[{"item_id":"outlook","provider_id":"draft.email","tool_name":"draft_prepare_email","expected_effect":"write_external_draft","exact_input":{"schema_version":4,"draft":{"schema_version":4,"recipients":[{"role":"to","address":"review@example.invalid","display_name":null}],"subject":"Review","body_plain_text":"Please review","attachment_labels":[]}},"suggested_max_uses":1,"reason":"Prepare a manual Outlook draft"}]}"#,
             ),
             &registry,
             "permission-outlook-invalid".into(),

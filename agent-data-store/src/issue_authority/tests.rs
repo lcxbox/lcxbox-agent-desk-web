@@ -462,7 +462,7 @@ async fn publication_preparation_uses_the_immutable_issue_snapshot_and_no_worker
     original.external_issue_sources.push(reference(&accepted));
     let call = ToolCall {
         id: "publish-1".into(),
-        name: desk_diagnose_core::issue_reply::PREPARE_TOOL_NAME.into(),
+        name: desk_agent_protocol::tool_names::ISSUE_PREPARE_REPLY.into(),
         arguments_json: serde_json::json!({"tool_ref":accepted.issue.tool_ref()}).to_string(),
     };
     let destination = desk_agent_protocol::data_lineage::DestinationIdentity::Model {

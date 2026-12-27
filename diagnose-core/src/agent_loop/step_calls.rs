@@ -333,7 +333,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                 },
                 None,
             );
-            let loader = crate::capability_disclosure::LOAD_CAPABILITY_DETAILS_TOOL_NAME;
+            let loader = crate::tool_names::DESCRIBE_TOOLS;
             let offered = exposed.iter().any(|tool| tool.name() == loader);
             let entry = if pinned_context.wire_protocol
                 == Some(crate::model_profile::WireProtocol::OpenAiResponses)
@@ -630,7 +630,7 @@ pub(super) async fn run<M: FnMut() -> String>(
         )? {
             continue;
         }
-        if call.name == crate::work_directory::TOOL {
+        if call.name == crate::tool_names::DIRECTORY_CREATE {
             let now = current_unix_ms(deps.clock)?;
             let prepared = if calls.len() != 1 {
                 Err(crate::work_directory::invalid())
@@ -843,7 +843,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                             let content = serde_json::to_string(&receipt).map_err(|_| {
                                 crate::subagent::invalid("Invalid publication receipt")
                             })?;
-                            if call.name == crate::issue_reply::PREPARE_TOOL_NAME {
+                            if call.name == crate::tool_names::ISSUE_PREPARE_REPLY {
                                 append_internal_tool_result(
                                     session,
                                     parent,
@@ -937,8 +937,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                     Ok(None)
                 })
             }
-            ToolEffect::SubAgentPlanning
-            | ToolEffect::SubAgentControl
+            ToolEffect::SubAgentControl
             | ToolEffect::SubAgentQuery
             | ToolEffect::SubAgentWait
             | ToolEffect::SubAgentReport => {
@@ -1157,7 +1156,7 @@ pub(super) async fn run<M: FnMut() -> String>(
             }),
             ToolEffect::TaskControl => crate::future::phase(|| async {
                 let remaining = &calls[call_index + 1..];
-                let outcome = if call.name == crate::wait_tools::STOP_TASK_TOOL_NAME {
+                let outcome = if call.name == crate::tool_names::COMMAND_STOP {
                     crate::future::boxed(|| {
                         task_control::run_stop(
                             deps,
@@ -1707,7 +1706,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                     let skill = tool.effect == ToolEffect::SkillAuthoring;
                     let result = if skill {
                         deps.session_seam
-                            .propose_skill(session, call, tool_observation.clone())
+                            .skill_propose(session, call, tool_observation.clone())
                             .await
                     } else {
                         deps.session_seam
@@ -2113,7 +2112,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                 if !result.replayed {
                     session.conversation.push(*result.message);
                 }
-                if call.name == crate::conversation_attachment::READ_ATTACHMENT_TOOL {
+                if call.name == crate::tool_names::CONVERSATION_READ_ATTACHMENT {
                     retain_latest_session_image(session)?;
                 }
                 record_tool_completion(session, &call.id, ok);
@@ -2193,7 +2192,6 @@ pub(super) fn continuable(effect: ToolEffect) -> bool {
         | ToolEffect::DirectoryPlanning
         | ToolEffect::GoalOpenPlanning
         | ToolEffect::GoalControl
-        | ToolEffect::SubAgentPlanning
         | ToolEffect::SubAgentControl
         | ToolEffect::SubAgentQuery
         | ToolEffect::SubAgentWait

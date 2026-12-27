@@ -12,7 +12,6 @@ use crate::registry::{RegisteredTool, ToolEffect};
 use crate::seam::ToolSeam;
 use crate::session::{PersistedAgentSession, TriggerOrigin};
 
-pub const SYSTEM_INFO_TOOL: &str = "read_system_info";
 mod action;
 pub(crate) use action::require_desktop_action_target;
 
@@ -112,7 +111,7 @@ fn admitted_descriptors<'a>(
             selected_read_descriptor(descriptor) || permits_selected_action(session, descriptor)
         })
         .filter(move |descriptor| {
-            image_input || descriptor.required_capability != Capability::ScreenCaptureCurrent
+            image_input || descriptor.required_capability != Capability::DesktopCaptureScreen
         })
 }
 
@@ -151,12 +150,12 @@ pub(crate) fn prerequisite_hints(
                 let capability = descriptor.required_capability;
                 let ready = device.ready_for(descriptor);
                 let formats = match capability {
-                    Capability::DocumentCopyInspect => Some("docx,pages"),
-                    Capability::DocumentCopyPatchConfirmed => Some("docx"),
-                    Capability::PresentationCopyInspect => Some("pptx,key"),
-                    Capability::PresentationCopyPatchConfirmed => Some("pptx"),
-                    Capability::SpreadsheetCopyInspect => Some("xlsx,numbers"),
-                    Capability::SpreadsheetCopyPatchConfirmed => Some("xlsx"),
+                    Capability::DocumentInspectFile => Some("docx,pages"),
+                    Capability::DocumentReplaceCopyBodyConfirmed => Some("docx"),
+                    Capability::PresentationInspectFile => Some("pptx,key"),
+                    Capability::PresentationUpdateCopyConfirmed => Some("pptx"),
+                    Capability::SpreadsheetInspectCell => Some("xlsx,numbers"),
+                    Capability::SpreadsheetUpdateCopyConfirmed => Some("xlsx"),
                     _ => None,
                 };
                 if ready
@@ -204,12 +203,10 @@ pub(crate) fn prerequisite_hints(
                 continue;
             }
             if reasons.contains_key("needs_directory")
-                && advertised.contains(crate::directory_tools::REQUEST_DIRECTORY)
-                && device
-                    .ready_capabilities
-                    .contains(&Capability::FileMetadataRead)
+                && advertised.contains(crate::tool_names::DIRECTORY_REQUEST)
+                && device.ready_capabilities.contains(&Capability::FileList)
             {
-                hint["directory_tool"] = crate::directory_tools::REQUEST_DIRECTORY.into();
+                hint["directory_tool"] = crate::tool_names::DIRECTORY_REQUEST.into();
             }
             hint["prerequisites"] = serde_json::json!(reasons);
         }
@@ -255,7 +252,7 @@ pub(crate) fn read_tools(
                         .contains(&descriptor.wire.tool_name)
                 });
             let mut tool = descriptor.registered_tool();
-            if tool.spec.name == crate::tool_names::INSPECT_DESKTOP_UI
+            if tool.spec.name == crate::tool_names::DESKTOP_INSPECT_UI
                 && !ready.iter().any(|device| device.can_wait_for_ui())
                 && let Some(properties) = tool.spec.parameters_schema["properties"].as_object_mut()
             {
@@ -275,7 +272,10 @@ pub(crate) fn has_single_target(session: &PersistedAgentSession) -> bool {
 pub(crate) fn requires_device_resource(name: &str) -> bool {
     use crate::provider_preflight::text_file::{TextMutationPreflight, selection};
     crate::application_ui::supports(name)
-        || matches!(name, "send_raw_input" | crate::ai_agent::linux::OUTPUT_TOOL)
+        || matches!(
+            name,
+            "desktop_send_raw_input" | crate::tool_names::DESKTOP_SEND_OUTPUT_INPUT
+        )
         || crate::browser_model_ids::browser_tool(name)
         || crate::document_model_ids::requires_target(name)
         || crate::file_model_input::is_directory_tree_read(name)
@@ -300,7 +300,7 @@ pub(crate) fn infer_single_target(
             .is_some_and(|descriptor| {
                 descriptor.target_binding == crate::provider_registry::TargetBinding::RequestDevice
             })
-            || name == crate::directory_tools::REQUEST_DIRECTORY
+            || name == crate::tool_names::DIRECTORY_REQUEST
     };
     let permission = call.name == REQUEST_CAPABILITY_GRANTS_TOOL_NAME;
     if !permission && !device_tool(&call.name) {
@@ -331,9 +331,12 @@ pub(crate) fn infer_single_target(
         candidates.retain(|target| devices.contains(&target.device_id));
     }
     // A copied selector must never disambiguate missing or conflicting observations.
-    if requires_device_resource(&call.name) && (resources.is_empty() || candidates.len() != 1) {
+    let requires_resource = requires_device_resource(&call.name)
+        || (call.name == crate::tool_names::BROWSER_NAVIGATE
+            && crate::browser_model_ids::has_page_key(input));
+    if requires_resource && (resources.is_empty() || candidates.len() != 1) {
         return Err(crate::subagent::invalid(
-            if call.name == crate::tool_names::READ_TEXT_FILE {
+            if call.name == crate::tool_names::FILE_READ_TEXT {
                 "Select a current file handle (file: fN) or an approved directory (directory: dN) with relative_path."
             } else {
                 "Use current references from one admitted device. Refresh the observation or file selection before retrying."
@@ -504,13 +507,13 @@ pub(crate) fn project_read_spec(spec: &mut crate::chat::ToolSpec) {
         return;
     }
     let note = match spec.name.as_str() {
-        crate::tool_names::READ_CURRENT_SCREEN => {
+        crate::tool_names::DESKTOP_CAPTURE_SCREEN => {
             " On the selected device, copy window_id or display only from observations with the same target_ref, and use the same target and input when requesting permission and making the approved call."
         }
-        crate::tool_names::INSPECT_DESKTOP_SESSION => {
+        crate::tool_names::DESKTOP_INSPECT_SESSION => {
             " Use a returned display ID only with the same target_ref."
         }
-        crate::tool_names::INSPECT_DESKTOP_UI => {
+        crate::tool_names::DESKTOP_INSPECT_UI => {
             " Use root_id and element_id only from observations with the same target_ref."
         }
         _ => return,
@@ -526,9 +529,10 @@ pub(crate) fn add_target_selector(tool: &mut RegisteredTool, required: bool) {
         || crate::input_read_context::live_read::target_kind(tool.name()).is_some()
         || matches!(
             tool.name(),
-            crate::directory_tools::REQUEST_DIRECTORY
-                | crate::tool_names::INSPECT_DESKTOP_UI
-                | crate::tool_names::READ_CURRENT_SCREEN
+            crate::tool_names::DIRECTORY_REQUEST
+                | crate::tool_names::BROWSER_NAVIGATE
+                | crate::tool_names::DESKTOP_INSPECT_UI
+                | crate::tool_names::DESKTOP_CAPTURE_SCREEN
         );
     let schema = &mut tool.spec.parameters_schema;
     if schema.get("properties").is_none() {
@@ -583,7 +587,7 @@ pub(crate) fn can_request_command(
             device.online
                 && device
                     .ready_capabilities
-                    .contains(&Capability::ShellExecConfirmed)
+                    .contains(&Capability::CommandRunConfirmed)
         })
 }
 
@@ -656,7 +660,7 @@ pub(crate) fn command_tool(
         device.online
             && device
                 .ready_capabilities
-                .contains(&Capability::ShellExecConfirmed)
+                .contains(&Capability::CommandRunConfirmed)
             && device
                 .approved_read_tools
                 .iter()
@@ -769,8 +773,7 @@ pub(crate) async fn plan_device_permission_with(
                     .and_then(|time| u64::try_from(desk_utils::datetime::unix_millis(time)).ok())
                     .ok_or_else(invalid)?;
                 let needs_command_policy = items.iter().any(|item| {
-                    item["tool_name"].as_str()
-                        == Some(crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL)
+                    item["tool_name"].as_str() == Some(crate::tool_names::FILE_RESTORE_CHANGES)
                 });
                 let owned_registry = if needs_command_policy {
                     match command_policy {
@@ -871,7 +874,7 @@ fn observed_display(session: &PersistedAgentSession, device_id: &str, display: &
             let call_id = result.tool_call_id.as_deref()?;
             let source = &result.data_envelope.as_ref()?.provenance;
             if message.tool_ok != Some(true)
-                || source.source_tool_name != crate::tool_names::INSPECT_DESKTOP_SESSION
+                || source.source_tool_name != crate::tool_names::DESKTOP_INSPECT_SESSION
                 || source.source_object_id.as_deref() != Some(&format!("{device_id}:{call_id}"))
             {
                 return None;
@@ -933,8 +936,8 @@ pub(crate) fn selected_action_device(
         .agent_request_device(&reference)
         .ok_or_else(|| crate::subagent::invalid("The device is outside the original request"))?;
     if crate::application_ui::supports(&native.name)
-        || native.name == "send_raw_input"
-        || native.name == crate::ai_agent::linux::OUTPUT_TOOL
+        || native.name == "desktop_send_raw_input"
+        || native.name == crate::tool_names::DESKTOP_SEND_OUTPUT_INPUT
     {
         let input = serde_json::from_str(&native.arguments_json)
             .map_err(|_| crate::application_ui::invalid())?;
@@ -962,8 +965,8 @@ fn require_observed_desktop_target(
     input: &serde_json::Value,
 ) -> Result<(), AgentError> {
     let (field, alias) = match tool_name {
-        crate::tool_names::READ_CURRENT_SCREEN => ("window", "window_id"),
-        crate::tool_names::INSPECT_DESKTOP_UI => ("root", "root_id"),
+        crate::tool_names::DESKTOP_CAPTURE_SCREEN => ("window", "window_id"),
+        crate::tool_names::DESKTOP_INSPECT_UI => ("root", "root_id"),
         _ => return Ok(()),
     };
     let invalid =
@@ -987,7 +990,7 @@ fn require_observed_desktop_target(
     if reference
         .as_ref()
         .is_some_and(|reference| !match tool_name {
-            crate::tool_names::READ_CURRENT_SCREEN => {
+            crate::tool_names::DESKTOP_CAPTURE_SCREEN => {
                 reference.object_kind == ObjectKind::Window && input.get("display").is_none()
             }
             _ => matches!(
@@ -1038,7 +1041,7 @@ fn require_observed_desktop_target(
             || message.tool_ok != Some(true)
             || !matches!(
                 source.source_tool_name.as_str(),
-                crate::tool_names::INSPECT_DESKTOP_SESSION | crate::tool_names::INSPECT_DESKTOP_UI
+                crate::tool_names::DESKTOP_INSPECT_SESSION | crate::tool_names::DESKTOP_INSPECT_UI
             )
             || source.source_object_id.as_deref() != Some(&format!("{device_id}:{call_id}"))
         {
@@ -1098,7 +1101,7 @@ impl RequestDevice {
             readiness
                 .context_references
                 .iter()
-                .any(|reference| reference.capability == Capability::DesktopUiInspect)
+                .any(|reference| reference.capability == Capability::DesktopInspectUi)
         })
     }
 
@@ -1389,10 +1392,10 @@ pub(crate) fn catalogue(
         })
         .collect::<Vec<_>>();
     prompt.push_str(&serde_json::json!({ "request_devices": catalogue }).to_string());
-    prompt.push_str("\nWhen advertised, use read_system_info to check current CPU, memory, and disk capacity. capability_report none_current means the server has no fresh capability report for this online device. Tell the user that tools depending on this report are temporarily unavailable. Use the online field for device connectivity and the advertised tools for operations available in this conversation.");
+    prompt.push_str("\nWhen advertised, use system_read_info to check current CPU, memory, and disk capacity. capability_report none_current means the server has no fresh capability report for this online device. Tell the user that tools depending on this report are temporarily unavailable. Use the online field for device connectivity and the advertised tools for operations available in this conversation.");
     if can_request_command {
-        prompt.push_str(" command_sandbox reports whether exec_command can run in that device's write sandbox (supported, or unsupported with a reason); command_identity is the account its commands run as.");
-        prompt.push_str(" If process-level CPU or disk details require an OS command, call exec_command with shell, command and timeout_ms. Include target_ref for multiple devices. Choose a bounded, non-modifying command for the device's platform. Run cheap diagnostics first and narrow expensive recursive scans to one relevant directory at a time. If a scan times out, use its partial output and narrow the scan before running another command. Do not ask for a separate chat confirmation.");
+        prompt.push_str(" command_sandbox reports whether command_run can run in that device's write sandbox (supported, or unsupported with a reason); command_identity is the account its commands run as.");
+        prompt.push_str(" If process-level CPU or disk details require an OS command, call command_run with shell, command and timeout_ms. Include target_ref for multiple devices. Choose a bounded, non-modifying command for the device's platform. Run cheap diagnostics first and narrow expensive recursive scans to one relevant directory at a time. If a scan times out, use its partial output and narrow the scan before running another command. Do not ask for a separate chat confirmation.");
         let mut has_sandbox = false;
         let mut has_macos = false;
         let mut has_linux = false;

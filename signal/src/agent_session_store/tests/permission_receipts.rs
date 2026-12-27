@@ -40,7 +40,7 @@ async fn seed(db: DatabaseConnection) -> (SignalAgentSessionStore, Vec<Permissio
                 skill_materialize_confirmation: None,
                 item_id: id.into(),
                 provider_id: "desktop.session".into(),
-                tool_name: "inspect_desktop_session".into(),
+                tool_name: "desktop_inspect_session".into(),
                 expected_effect: CapabilityEffect::ReadDevice,
                 resource_scope: vec!["target:device-1".into()],
                 operation_scope: vec!["observe".into()],
@@ -258,8 +258,8 @@ async fn decide_target(
     let registry = desk_diagnose_core::ai_agent::ai_agent_provider_registry();
     let inventory = [CapabilityAvailability {
         provider_id: "desktop.session".into(),
-        capability_id: "desktop.session.inspect".into(),
-        tool_name: "inspect_desktop_session".into(),
+        capability_id: "desktop.inspect.session".into(),
+        tool_name: "desktop_inspect_session".into(),
         compiled: true,
         enabled: true,
         connected: ready,
@@ -726,7 +726,7 @@ async fn batch_permission_decision_events_for_snapshot_match_single_reads_and_en
             skill_materialize_confirmation: None,
             item_id: "only".into(),
             provider_id: "desktop.session".into(),
-            tool_name: "inspect_desktop_session".into(),
+            tool_name: "desktop_inspect_session".into(),
             expected_effect: CapabilityEffect::ReadDevice,
             resource_scope: vec!["target:device-1".into()],
             operation_scope: vec!["observe".into()],
@@ -764,8 +764,8 @@ async fn batch_permission_decision_events_for_snapshot_match_single_reads_and_en
     let registry = desk_diagnose_core::ai_agent::ai_agent_provider_registry();
     let inventory = [CapabilityAvailability {
         provider_id: "desktop.session".into(),
-        capability_id: "desktop.session.inspect".into(),
-        tool_name: "inspect_desktop_session".into(),
+        capability_id: "desktop.inspect.session".into(),
+        tool_name: "desktop_inspect_session".into(),
         compiled: true,
         enabled: true,
         connected: true,

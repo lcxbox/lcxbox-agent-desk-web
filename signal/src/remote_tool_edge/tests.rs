@@ -129,12 +129,12 @@ async fn office_batch_preflight_requires_a_recorded_source() {
     );
     for (name, arguments) in [
         (
-            "inspect_spreadsheet_cell",
+            "spreadsheet_inspect_cell",
             r#"{"sheet_name":"Sheet1","address":"B2","max_bytes":4096}"#,
         ),
-        ("inspect_document_file", r#"{"max_bytes":4096}"#),
+        ("document_inspect_file", r#"{"max_bytes":4096}"#),
         (
-            "inspect_presentation_file",
+            "presentation_inspect_file",
             r#"{"slide_number":1,"max_bytes":4096}"#,
         ),
     ] {
@@ -158,9 +158,9 @@ async fn office_batch_preflight_requires_a_recorded_source() {
         tools.preflight_selected_context(&call, capability).unwrap();
     }
     for name in [
-        "inspect_live_spreadsheet",
-        "inspect_live_document",
-        "inspect_live_presentation",
+        "spreadsheet_inspect_live",
+        "document_inspect_live",
+        "presentation_inspect_live",
     ] {
         let call = ToolCall {
             id: "live".into(),
@@ -207,15 +207,12 @@ async fn web_fetch_preflight_allows_task_urls_without_message_provenance() {
     ] {
         let call = ToolCall {
             id: "fetch".into(),
-            name: WEB_FETCH_TOOL_NAME.into(),
+            name: WEB_FETCH_PAGE.into(),
             arguments_json: serde_json::json!({"url":url}).to_string(),
         };
         assert_eq!(
             tools
-                .preflight_selected_context(
-                    &call,
-                    desk_agent_protocol::Capability::WebResearchFetch
-                )
+                .preflight_selected_context(&call, desk_agent_protocol::Capability::WebFetchPage)
                 .is_ok(),
             valid
         );
@@ -234,7 +231,7 @@ fn background_batch_preflight_targets_pass_signal_semantic_gate() {
     ] {
         let call = ToolCall {
             id: "background".into(),
-            name: EXECUTE_BACKGROUND_INPUT_TOOL.into(),
+            name: desk_agent_protocol::tool_names::DESKTOP_SEND_BACKGROUND_INPUT.into(),
             arguments_json: serde_json::json!({
                 "application":object_ref("app",ObjectKind::Application),
                 "target":object_ref("window",ObjectKind::Window),
@@ -307,7 +304,7 @@ fn failed_preview_uses_identical_provider_and_history_bytes_without_bypassing_la
         false,
         true,
     );
-    let frozen = desk_diagnose_core::model_input::error_output("preview_computer_action", &problem);
+    let frozen = desk_diagnose_core::model_input::error_output("desktop_preview_action", &problem);
     assert!(frozen.content.contains("Structural example"));
     let (_, digest_sha256) = tool_output_fingerprint(&frozen).unwrap();
     let verified = VerifiedReadLabel {
@@ -316,7 +313,7 @@ fn failed_preview_uses_identical_provider_and_history_bytes_without_bypassing_la
         failed: true,
     };
     let mut history =
-        desk_diagnose_core::model_input::error_output("preview_computer_action", &problem);
+        desk_diagnose_core::model_input::error_output("desktop_preview_action", &problem);
     verify_read_label(&history, &verified, 199).unwrap();
     history.content.push(' ');
     assert!(verify_read_label(&history, &verified, 199).is_err());
@@ -327,7 +324,7 @@ fn failed_preview_uses_identical_provider_and_history_bytes_without_bypassing_la
         false,
         false,
     );
-    let safe = desk_diagnose_core::model_input::error_output("preview_computer_action", &private);
+    let safe = desk_diagnose_core::model_input::error_output("desktop_preview_action", &private);
     assert_eq!(safe.content, "tool error: the tool could not complete");
 }
 
@@ -367,7 +364,7 @@ fn presentation_batch_targets_observed_slide_not_source_file() {
 fn capability_input_canonicalization_sorts_nested_objects() {
     let first = ToolCall {
         id: "call-1".into(),
-        name: "inspect_desktop_session".into(),
+        name: "desktop_inspect_session".into(),
         arguments_json: r#"{"z":{"b":2,"a":1},"a":true}"#.into(),
     };
     let second = ToolCall {
@@ -388,12 +385,12 @@ fn capability_input_canonicalization_sorts_nested_objects() {
 fn web_search_exact_input_canonicalization_expands_default_result_count() {
     let omitted = ToolCall {
         id: "search-omitted".into(),
-        name: WEB_SEARCH_TOOL_NAME.into(),
+        name: WEB_SEARCH.into(),
         arguments_json: r#"{"query":"Rust language"}"#.into(),
     };
     let explicit = ToolCall {
         id: "search-explicit".into(),
-        name: WEB_SEARCH_TOOL_NAME.into(),
+        name: WEB_SEARCH.into(),
         arguments_json: r#"{"max_results":5,"query":"Rust language"}"#.into(),
     };
     let (omitted_json, omitted_digest) =
@@ -435,32 +432,32 @@ fn provider_risk_classifies_bounded_diagnostics_and_sensitive_reads() {
         .capability(desk_diagnose_core::ai_agent::BROWSER_SNAPSHOT_CAPABILITY_ID)
         .unwrap();
     let browser_open = registry
-        .capability(desk_diagnose_core::ai_agent::BROWSER_OPEN_CAPABILITY_ID)
+        .capability(desk_diagnose_core::ai_agent::BROWSER_NAVIGATE_CAPABILITY_ID)
         .unwrap();
     let browser_fill = registry
         .capability(desk_diagnose_core::ai_agent::BROWSER_FILL_CAPABILITY_ID)
         .unwrap();
     assert_eq!(
-        SignalAiAgentTools::capability_risk(session, &call("inspect_desktop_session", "{}"))
+        SignalAiAgentTools::capability_risk(session, &call("desktop_inspect_session", "{}"))
             .unwrap(),
         CapabilityRiskTier::R1
     );
     assert_eq!(
-        SignalAiAgentTools::capability_risk(office, &call("inspect_live_document", "{}")).unwrap(),
+        SignalAiAgentTools::capability_risk(office, &call("document_inspect_live", "{}")).unwrap(),
         CapabilityRiskTier::R1
     );
     assert_eq!(
-        SignalAiAgentTools::capability_risk(file, &call("inspect_files", "{}")).unwrap(),
+        SignalAiAgentTools::capability_risk(file, &call("file_list", "{}")).unwrap(),
         CapabilityRiskTier::R1
     );
     assert_eq!(
-        SignalAiAgentTools::capability_risk(system, &call("read_system_info", "{}")).unwrap(),
+        SignalAiAgentTools::capability_risk(system, &call("system_read_info", "{}")).unwrap(),
         CapabilityRiskTier::R0
     );
     assert_eq!(
         SignalAiAgentTools::capability_risk(
             process,
-            &call("read_process_list", r#"{"query":"Calendar"}"#)
+            &call("system_list_processes", r#"{"query":"Calendar"}"#)
         )
         .unwrap(),
         CapabilityRiskTier::R0
@@ -469,7 +466,7 @@ fn provider_risk_classifies_bounded_diagnostics_and_sensitive_reads() {
         SignalAiAgentTools::capability_risk(
             process,
             &call(
-                "read_process_list",
+                "system_list_processes",
                 r#"{"query":"Calendar","include_command_line":true}"#
             )
         )
@@ -477,17 +474,16 @@ fn provider_risk_classifies_bounded_diagnostics_and_sensitive_reads() {
         CapabilityRiskTier::R1
     );
     assert_eq!(
-        SignalAiAgentTools::capability_risk(terminal, &call("read_terminal_output", "{}")).unwrap(),
+        SignalAiAgentTools::capability_risk(terminal, &call("terminal_read_output", "{}")).unwrap(),
         CapabilityRiskTier::R1
     );
     assert_eq!(
-        SignalAiAgentTools::capability_risk(browser_snapshot, &call("browser_take_snapshot", "{}"))
+        SignalAiAgentTools::capability_risk(browser_snapshot, &call("browser_snapshot_page", "{}"))
             .unwrap(),
         CapabilityRiskTier::R1
     );
     assert_eq!(
-        SignalAiAgentTools::capability_risk(browser_open, &call("browser_open_page", "{}"))
-            .unwrap(),
+        SignalAiAgentTools::capability_risk(browser_open, &call("browser_navigate", "{}")).unwrap(),
         CapabilityRiskTier::R2
     );
     assert_eq!(
@@ -554,7 +550,7 @@ fn generic_browser_fill_is_server_pinned_to_input_fallback() {
 fn browser_grant_and_runtime_share_compiled_operation_scope() {
     let registry = desk_diagnose_core::ai_agent::ai_agent_provider_registry();
     let capability = registry
-        .capability_for_tool("browser_open_page")
+        .capability_for_tool("browser_navigate")
         .expect("browser open capability is compiled");
     let scope = canonical_compiled_scope(
         &capability.wire.authorization_hint.resources,
@@ -563,7 +559,7 @@ fn browser_grant_and_runtime_share_compiled_operation_scope() {
     .expect("browser capability has a compiled grant scope");
 
     assert_eq!(scope.operations, vec!["use_selected_object"]);
-    assert_ne!(scope.operations, vec!["browser_open_page"]);
+    assert_ne!(scope.operations, vec!["browser_navigate"]);
 }
 
 #[test]
@@ -764,10 +760,10 @@ async fn target_version_gates_block_all_edge_entries_and_allow_central_and_targe
     let observed_at = desk_utils::datetime::rfc3339(now);
     let registry = desk_diagnose_core::ai_agent::ai_agent_provider_registry();
     let ready_capabilities: Vec<_> = [
-        "read_system_info",
-        "browser_open_page",
-        "create_word_report",
-        "prepare_outlook_draft",
+        "system_read_info",
+        "browser_navigate",
+        "document_create_report",
+        "draft_prepare_email",
     ]
     .into_iter()
     .filter_map(|tool| registry.capability_for_tool(tool))
@@ -847,7 +843,7 @@ async fn target_version_gates_block_all_edge_entries_and_allow_central_and_targe
             desk_diagnose_core::input_read_context::ReadContextSelection {
                 external_issues: Vec::new(),
                 external_issue_sources: Vec::new(),
-                tool_names: vec!["read_system_info".into()],
+                tool_names: vec!["system_read_info".into()],
                 expires_at: None,
                 terminal_outputs: Vec::new(),
                 object_attachments: vec![],
@@ -877,7 +873,7 @@ async fn target_version_gates_block_all_edge_entries_and_allow_central_and_targe
     let read_err = tools
         .authorize_and_invoke_inner(&ToolCall {
             id: "c-read".into(),
-            name: "read_system_info".into(),
+            name: "system_read_info".into(),
             arguments_json: "{}".into(),
         })
         .await
@@ -889,7 +885,7 @@ async fn target_version_gates_block_all_edge_entries_and_allow_central_and_targe
         .authorize_and_execute_command_inner(
             &ToolCall {
                 id: "c-cmd".into(),
-                name: desk_diagnose_core::exec_tools::EXEC_TOOL_NAME.into(),
+                name: desk_agent_protocol::tool_names::COMMAND_RUN.into(),
                 arguments_json: r#"{"shell":"bash","command":"echo hi"}"#.into(),
             },
             &ctx,
@@ -904,7 +900,7 @@ async fn target_version_gates_block_all_edge_entries_and_allow_central_and_targe
         .authorize_and_execute_semantic_action_inner(
             &desk_diagnose_core::resolved_call::ResolvedCall::fixture(&ToolCall {
                 id: "c-sem".into(),
-                name: desk_diagnose_core::application_launch::TOOL_NAME.into(),
+                name: desk_agent_protocol::tool_names::APP_LAUNCH.into(),
                 arguments_json: r#"{"target":{"kind":"macos_bundle","value":"/System/Applications/Calculator.app"}}"#.into(),
             }),
             &ctx,
@@ -918,7 +914,7 @@ async fn target_version_gates_block_all_edge_entries_and_allow_central_and_targe
         .authorize_and_execute_browser_inner(
             &desk_diagnose_core::resolved_call::ResolvedCall::fixture(&ToolCall {
                 id: "c-br".into(),
-                name: "browser_open_page".into(),
+                name: "browser_navigate".into(),
                 arguments_json: r#"{"url":"https://example.com"}"#.into(),
             }),
         )
@@ -931,7 +927,7 @@ async fn target_version_gates_block_all_edge_entries_and_allow_central_and_targe
         .authorize_and_execute_artifact_inner(
             &desk_diagnose_core::resolved_call::ResolvedCall::fixture(&ToolCall {
                 id: "c-art".into(),
-                name: "create_word_report".into(),
+                name: "document_create_report".into(),
                 arguments_json: r#"{"title":"Report","filename":"report.docx"}"#.into(),
             }),
         )
@@ -944,7 +940,7 @@ async fn target_version_gates_block_all_edge_entries_and_allow_central_and_targe
         .authorize_and_execute_outlook_handoff_inner(
             &desk_diagnose_core::resolved_call::ResolvedCall::fixture(&ToolCall {
                 id: "c-out".into(),
-                name: "prepare_outlook_draft".into(),
+                name: "draft_prepare_email".into(),
                 arguments_json: "{}".into(),
             }),
         )
@@ -1001,7 +997,7 @@ async fn target_version_gates_block_all_edge_entries_and_allow_central_and_targe
     assert_eq!(doc_err.kind, AgentErrorKind::UnsupportedCapability);
 
     // 10. invoke_inner rejects api_version=0.
-    let sys_cap = registry.capability_for_tool("read_system_info").unwrap();
+    let sys_cap = registry.capability_for_tool("system_read_info").unwrap();
     let sys_prov = registry
         .provider_for_capability(&sys_cap.wire.capability_id)
         .unwrap();
@@ -1017,7 +1013,7 @@ async fn target_version_gates_block_all_edge_entries_and_allow_central_and_targe
         target_session_id: None,
         provider_id: sys_prov.wire.provider_id.clone(),
         capability_id: sys_cap.wire.capability_id.clone(),
-        tool_name: "read_system_info".into(),
+        tool_name: "system_read_info".into(),
         tool_schema_version: sys_cap.wire.input_schema_version,
         effect: sys_cap.wire.effect,
         risk_tier: CapabilityRiskTier::R0,
@@ -1044,7 +1040,7 @@ async fn target_version_gates_block_all_edge_entries_and_allow_central_and_targe
         .invoke_inner(
             &ToolCall {
                 id: "c-inv".into(),
-                name: "read_system_info".into(),
+                name: "system_read_info".into(),
                 arguments_json: "{}".into(),
             },
             &grant.limits,
@@ -1069,7 +1065,7 @@ async fn target_version_gates_block_all_edge_entries_and_allow_central_and_targe
     let central_err = tools
         .authorize_and_invoke_inner(&ToolCall {
             id: "c-web".into(),
-            name: desk_diagnose_core::web_research::WEB_FETCH_TOOL_NAME.into(),
+            name: desk_agent_protocol::tool_names::WEB_FETCH_PAGE.into(),
             arguments_json: r#"{"url":"http://127.0.0.1/"}"#.into(),
         })
         .await
@@ -1102,7 +1098,7 @@ async fn target_version_gates_block_all_edge_entries_and_allow_central_and_targe
     let targetless_err = targetless_tools
         .authorize_and_invoke_inner(&ToolCall {
             id: "c-targetless".into(),
-            name: "read_system_info".into(),
+            name: "system_read_info".into(),
             arguments_json: "{}".into(),
         })
         .await

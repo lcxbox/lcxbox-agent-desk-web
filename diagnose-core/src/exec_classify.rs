@@ -775,7 +775,7 @@ mod tests {
         // confirmed-exec capability.
         assert_eq!(
             desk_agent_protocol::OperationInput::required_capability(&out.classification),
-            Some(desk_agent_protocol::Capability::ShellExecConfirmed)
+            Some(desk_agent_protocol::Capability::CommandRunConfirmed)
         );
     }
 

@@ -92,18 +92,18 @@ impl CorrectionGroup {
 /// Categories follow registered tool contracts, never prefixes or model text.
 pub fn tool_category(key: &str) -> CorrectionCategory {
     if [
-        crate::schedule::proposal::REQUEST_SCHEDULE,
-        crate::schedule::management_tools::LIST,
-        crate::schedule::management_tools::CANCEL,
+        crate::tool_names::SCHEDULE_REQUEST,
+        crate::tool_names::SCHEDULE_LIST,
+        crate::tool_names::SCHEDULE_CANCEL,
     ]
     .contains(&key)
     {
         CorrectionCategory::Schedule
     } else if [
-        crate::directory_tools::REQUEST_DIRECTORY,
-        crate::goal_tools::REQUEST_GOAL_TOOL_NAME,
-        crate::skills::authoring::PROPOSE_TOOL,
-        crate::skills::authoring::REMOVE_TOOL,
+        crate::tool_names::DIRECTORY_REQUEST,
+        crate::tool_names::GOAL_REQUEST,
+        crate::tool_names::SKILL_PROPOSE,
+        crate::tool_names::SKILL_PROPOSE_REMOVAL,
     ]
     .contains(&key)
     {
@@ -163,15 +163,15 @@ mod tests {
         assert!(!group.is_bounded());
         assert!(!valid_identity("a\nb"));
         assert_eq!(
-            tool_category(crate::schedule::proposal::REQUEST_SCHEDULE),
+            tool_category(crate::tool_names::SCHEDULE_REQUEST),
             CorrectionCategory::Schedule
         );
         assert_eq!(
-            tool_category(crate::directory_tools::REQUEST_DIRECTORY),
+            tool_category(crate::tool_names::DIRECTORY_REQUEST),
             CorrectionCategory::Approval
         );
         assert_eq!(
-            tool_category(crate::skills::authoring::REMOVE_TOOL),
+            tool_category(crate::tool_names::SKILL_PROPOSE_REMOVAL),
             CorrectionCategory::Approval
         );
         assert_eq!(

@@ -61,7 +61,7 @@ export default {
   'flags.key.agent_data_policy.limits.retrieval.time_hits': 'Matches by time',
   'flags.key.agent_data_policy.limits.retrieval.read_messages': 'Messages read per lookup',
   'flags.key.agent_data_policy.limits.retrieval.search_window_days': 'Search window (days)',
-  'flags.key.agent_data_policy.limits.retrieval.search_conversations': 'Conversations searched',
+  'flags.key.agent_data_policy.limits.retrieval.max_search_conversations': 'Conversations searched',
   'flags.key.agent_data_policy.limits.retrieval.query_candidates': 'Search candidates',
   'flags.key.agent_data_policy.limits.retrieval.relevance_roots': 'Top-level matches by relevance',
   'flags.key.agent_data_policy.limits.retrieval.fragments_per_root': 'Fragments per root record',

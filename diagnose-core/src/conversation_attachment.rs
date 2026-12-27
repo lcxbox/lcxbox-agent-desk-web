@@ -12,7 +12,6 @@ pub mod source;
 mod tests;
 pub mod upload;
 
-pub const READ_ATTACHMENT_TOOL: &str = "read_conversation_attachment";
 /// Larger text results are externalized and read by page; a typical small
 /// source file or log excerpt stays inline.
 pub const INLINE_TEXT_BYTES: usize = 32 * 1024;

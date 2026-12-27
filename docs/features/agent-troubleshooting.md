@@ -20,7 +20,7 @@ A disconnected submission or unconfirmed result remains unknown: inspect actual 
 
 Failed commands retain captured, redacted output: separate stdout/stderr or combined PTY output. Receipts report whether execution started, a nullable exit code, signal information and stage-specific diagnostics. Missing exit evidence is never fabricated as exit zero. Nonzero exit, timeout, cancellation, output-read failure and process-tree cleanup failure remain distinct. Large output continues to use conversation attachments; attachment storage failure does not rerun the command.
 
-`read_service_status` combines name keywords with platform-native filters: Windows `start_types` (such as `auto`, `manual`, `disabled`); Linux `unit_file_states` (such as `enabled`, `static`, `masked`) and `scope=system/user/all`; macOS `launch_policies` (such as `run_at_load`, `keep_alive`, `scheduled`). Values within an array are OR alternatives; names and type filters combine with AND. Omitting types selects all types. With no search conditions, explicitly set `allow_unfiltered=true`.
+`system_list_services` combines name keywords with platform-native filters: Windows `start_types` (such as `auto`, `manual`, `disabled`); Linux `unit_file_states` (such as `enabled`, `static`, `masked`) and `scope=system/user/all`; macOS `launch_policies` (such as `run_at_load`, `keep_alive`, `scheduled`). Values within an array are OR alternatives; names and type filters combine with AND. Omitting types selects all types. With no search conditions, explicitly set `allow_unfiltered=true`.
 
 Linux disabled does not prohibit starting a unit; macOS policies marked disk describe configuration, not verified effective runtime policy.
 

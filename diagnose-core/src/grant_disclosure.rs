@@ -224,7 +224,7 @@ pub(crate) mod tests {
         ProviderRegistry,
         GrantDisclosureSnapshot,
     ) {
-        fixture_for(crate::tool_names::INSPECT_DESKTOP_SESSION)
+        fixture_for(crate::tool_names::DESKTOP_INSPECT_SESSION)
     }
 
     pub(crate) fn fixture_for(
@@ -358,7 +358,7 @@ pub(crate) mod tests {
 
     #[test]
     fn effective_disclosure_respects_reusable_read_grants_and_revocation() {
-        let (session, registry, mut before) = fixture_for(crate::tool_names::READ_TEXT_FILE);
+        let (session, registry, mut before) = fixture_for(crate::tool_names::FILE_READ_TEXT);
         let grant = &mut before.grants[0];
         grant.resource_scope = vec!["root:selected".into()];
         grant.operation_scope = vec!["read_file".into()];

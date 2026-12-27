@@ -29,9 +29,9 @@ pub fn is_pptx(adapter: &ComputerUseAdapterRef) -> bool {
 pub fn matches_capability(capability: crate::Capability, adapter: &ComputerUseAdapterRef) -> bool {
     use crate::Capability::*;
     match capability {
-        SpreadsheetCopyInspect | SpreadsheetCopyPatchConfirmed => is_xlsx(adapter),
-        DocumentCopyInspect | DocumentCopyPatchConfirmed => is_docx(adapter),
-        PresentationCopyInspect | PresentationCopyPatchConfirmed => is_pptx(adapter),
+        SpreadsheetInspectCell | SpreadsheetUpdateCopyConfirmed => is_xlsx(adapter),
+        DocumentInspectFile | DocumentReplaceCopyBodyConfirmed => is_docx(adapter),
+        PresentationInspectFile | PresentationUpdateCopyConfirmed => is_pptx(adapter),
         _ => true,
     }
 }

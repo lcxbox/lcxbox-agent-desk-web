@@ -108,7 +108,7 @@ async fn check_completion_usage(with_usage: bool, invalid_count: usize) {
                 .build(),
             user.data_envelope.as_ref(),
             &event,
-            "exec_command",
+            "command_run",
             false,
         )
         .unwrap();
@@ -129,7 +129,7 @@ async fn check_completion_usage(with_usage: bool, invalid_count: usize) {
     let source =
         SourceContextKey::derive(WireProtocol::OpenAiChatCompletions, "test", "test", "test");
     let mut execution = serde_json::json!({
-        "tools":[{"name":"exec_command"}],
+        "tools":[{"name":"command_run"}],
         "messages":[{"role":"user","content":user.text}]
     });
     let baseline = crate::prompt_cache::observe(&mut execution, None, b"key", &source).unwrap();
@@ -326,7 +326,7 @@ async fn work_continuation_keeps_history_and_tools_and_drains_seen_results() {
             .build(),
         user.data_envelope.as_ref(),
         "completed-1",
-        "exec_command",
+        "command_run",
         false,
     )
     .unwrap();
@@ -353,7 +353,7 @@ async fn work_continuation_keeps_history_and_tools_and_drains_seen_results() {
         calls: Rc::new(RefCell::new(vec![])),
         reply: "unused".into(),
     };
-    let registry = [mutating_tool("write_it", Capability::SystemInfo)];
+    let registry = [mutating_tool("write_it", Capability::SystemReadInfo)];
     let clock = || "2026-09-05T00:00:00Z".to_string();
     let mut continuation = claim();
     continuation.trigger_origin = crate::session::TriggerOrigin::WorkContinuation;
@@ -461,8 +461,8 @@ async fn review_denials_use_the_authoritative_claim_and_preserve_demand_on_resum
         calls: calls.clone(),
     };
     let registry = [
-        mutating_tool("ui", Capability::SystemInfo),
-        mutating_tool("other", Capability::SystemInfo),
+        mutating_tool("ui", Capability::SystemReadInfo),
+        mutating_tool("other", Capability::SystemReadInfo),
     ];
     let clock = || "2026-09-05T00:00:00Z".to_string();
     let start = claim();

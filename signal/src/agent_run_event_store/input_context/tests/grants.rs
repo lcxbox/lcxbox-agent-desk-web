@@ -24,7 +24,7 @@ async fn all_object_read_grants_ignore_later_objects_display_names_and_ambient_r
         ProductSurface::OssPersonalOwner,
         ProductSurface::ManagerPersonalOwner,
     ] {
-        let name = "read_terminal_output";
+        let name = "terminal_read_output";
         let selected = &terminal;
         let capability = registry.capability_for_tool(name).unwrap();
         let provider = registry

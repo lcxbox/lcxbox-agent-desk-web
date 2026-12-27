@@ -7,7 +7,7 @@ import {
 import { permissionDecisionItems } from './agent-permission-decision';
 
 const item = (overrides: Partial<GrantRequestItemDto> = {}): GrantRequestItemDto => ({
-    itemId: 'read', providerId: 'desktop.session', toolName: 'inspect_desktop_session',
+    itemId: 'read', providerId: 'desktop.session', toolName: 'desktop_inspect_session',
     reason: 'Inspect selected device', expectedEffect: 'read_device', resourceScope: ['target:a'],
     operationScope: ['observe'], exportDestinations: [], suggestedMaxUses: 2,
     ...overrides,
@@ -17,7 +17,7 @@ const request = (requestId: string, state: PermissionRequestDto['state'], order?
     ...(order === undefined ? {} : { group: { groupId: 'g', order, size: 3 } }),
 });
 const interactive = (requestId: string, order: number) => request(requestId, 'pending', order, [item({
-    itemId: 'pty', toolName: 'exec_command', expectedEffect: 'execute_command',
+    itemId: 'pty', toolName: 'command_run', expectedEffect: 'run_command',
     commandConfirmation: { interactive: {} } as GrantRequestItemDto['commandConfirmation'],
 })]);
 const group = (members: PermissionRequestDto[]): PermissionGroup => ({ groupId: 'g', size: members.length, members });
@@ -69,7 +69,7 @@ describe('permission card groups', () => {
     });
 
     it('sends each decision after the previous one finished, with the card default body', async () => {
-        const blocked = item({ itemId: 'output', toolName: 'execute_wayland_output_input', expectedEffect: 'input_fallback' });
+        const blocked = item({ itemId: 'output', toolName: 'desktop_send_output_input', expectedEffect: 'input_fallback' });
         const members = [request('one', 'pending', 0), request('two', 'pending', 1, [item(), blocked])];
         const log: string[] = [];
         const decide = vi.fn(async (value: PermissionRequestDto) => {

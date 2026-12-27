@@ -846,8 +846,8 @@ pub(super) async fn build_request(
         Ok(request)
             if planning
                 && request.items.iter().any(|item| {
-                    item.tool_name == "launch_application"
-                        || item.tool_name == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
+                    item.tool_name == "app_launch"
+                        || item.tool_name == crate::tool_names::SKILL_MATERIALIZE_BUNDLE
                 }) =>
         {
             Err(crate::subagent::invalid(

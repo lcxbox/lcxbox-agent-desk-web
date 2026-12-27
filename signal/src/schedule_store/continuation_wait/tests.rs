@@ -48,7 +48,7 @@ async fn fixture() -> (ScheduleStore, run::Model, PersistedAgentSession) {
     session.permission_requests.push(serde_json::from_value(serde_json::json!({
         "schema_version":desk_diagnose_core::dynamic_run::PERMISSION_REQUEST_SCHEMA_VERSION, "request_id":"wait", "input_revision":session.input_revision,
         "state":"pending", "created_at":"2026-09-06T00:00:00Z", "items":[{
-            "item_id":"read", "provider_id":"desktop.session", "tool_name":"inspect_desktop_session",
+            "item_id":"read", "provider_id":"desktop.session", "tool_name":"desktop_inspect_session",
             "expected_effect":"read_device", "resource_scope":["target:current_device"],
             "operation_scope":["observe"], "suggested_max_uses":1, "reason":"Inspect current device"
         }]

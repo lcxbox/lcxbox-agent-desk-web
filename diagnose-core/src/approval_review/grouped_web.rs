@@ -8,7 +8,6 @@ use crate::{
     },
     permission_tools::{REQUEST_CAPABILITY_GRANTS_TOOL_NAME, build_permission_request},
     session::{AwaitingPermission, PreRequested},
-    web_research::WEB_FETCH_TOOL_NAME,
 };
 
 pub fn pause(session: &mut PersistedAgentSession, now: &str) -> Vec<PermissionRequestedEvent> {
@@ -28,7 +27,7 @@ pub fn pause(session: &mut PersistedAgentSession, now: &str) -> Vec<PermissionRe
                 arguments_json: serde_json::json!({
                     "items": [{
                         "item_id": id,
-                        "tool_name": WEB_FETCH_TOOL_NAME,
+                        "tool_name": crate::tool_names::WEB_FETCH_PAGE,
                         "exact_input": input,
                         "reason": "Compare public documentation"
                     }]
@@ -49,7 +48,7 @@ pub fn pause(session: &mut PersistedAgentSession, now: &str) -> Vec<PermissionRe
         calls.push(
             ToolCall {
                 id,
-                name: WEB_FETCH_TOOL_NAME.into(),
+                name: crate::tool_names::WEB_FETCH_PAGE.into(),
                 arguments_json: input.to_string(),
             }
             .to_ref(),

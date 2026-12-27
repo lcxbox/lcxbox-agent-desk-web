@@ -35,19 +35,19 @@ async fn only_a_known_secret_in_a_command_script_is_dispatched() {
             [
                 tool_use_args(
                     "unknown",
-                    "exec_command",
+                    "command_run",
                     &exec_args(serde_json::json!({
                         "command": "login --password \"<secret:qrstuvwxyz234567>\""
                     })),
                 ),
                 tool_use_args(
                     "cwd",
-                    "exec_command",
+                    "command_run",
                     &exec_args(serde_json::json!({"cwd": format!("/tmp/<secret:{REF}>")})),
                 ),
                 tool_use_args(
                     "unquoted",
-                    "exec_command",
+                    "command_run",
                     &exec_args(serde_json::json!({"command": format!("login <secret:{REF}>")})),
                 ),
                 tool_use_args(
@@ -55,7 +55,7 @@ async fn only_a_known_secret_in_a_command_script_is_dispatched() {
                     "sysinfo",
                     &serde_json::json!({"note": format!("<secret:{REF}>")}).to_string(),
                 ),
-                tool_use_args("ok", "exec_command", &exec_args(serde_json::json!({}))),
+                tool_use_args("ok", "command_run", &exec_args(serde_json::json!({}))),
                 answer("done"),
             ]
             .into(),
@@ -76,8 +76,8 @@ async fn only_a_known_secret_in_a_command_script_is_dispatched() {
         event_id: None,
     }]);
     let reg = vec![
-        mutating_tool("exec_command", Capability::ShellExecConfirmed),
-        read_tool("sysinfo", Capability::SystemInfo),
+        mutating_tool("command_run", Capability::CommandRunConfirmed),
+        read_tool("sysinfo", Capability::SystemReadInfo),
     ];
     let clock = || "t".to_string();
     let secrets = std::sync::Arc::new(KnownSecrets::new([(REF.to_owned(), VALUE.to_owned())]));

@@ -9,7 +9,7 @@ fn original_task_session() -> MemSession {
         "",
         vec![ToolCallRef {
             id: "c1".into(),
-            name: "exec_command".into(),
+            name: "command_run".into(),
             arguments_json: r#"{"shell":"bash","command":"pwd","timeout_ms":10000}"#.into(),
         }],
     ));
@@ -31,7 +31,7 @@ fn waiter() -> ScriptModel {
             [
                 tool_use_args(
                     "c2",
-                    "wait_for_task",
+                    "background_wait_task",
                     r#"{"background_task_id":"exec_task9"}"#,
                 ),
                 answer("done"),
@@ -66,12 +66,12 @@ async fn failed_background_receipt_stops_open_group_then_delivers_original_failu
     let sess = original_task_session();
     let mut first = tool_use_args(
         "c2",
-        "wait_for_task",
+        "background_wait_task",
         r#"{"background_task_id":"exec_task9"}"#,
     );
     first.tool_calls.push(ToolCall {
         id: "c3".into(),
-        name: "exec_command".into(),
+        name: "command_run".into(),
         arguments_json: r#"{"shell":"bash","command":"pwd","timeout_ms":10000}"#.into(),
     });
     let model = ScriptModel {
@@ -80,7 +80,7 @@ async fn failed_background_receipt_stops_open_group_then_delivers_original_failu
                 first,
                 tool_use_args(
                     "c4",
-                    "wait_for_task",
+                    "background_wait_task",
                     r#"{"background_task_id":"exec_task9"}"#,
                 ),
                 answer("failed"),
@@ -172,12 +172,12 @@ async fn unknown_then_late_failure_reconciles_original_anchor_without_new_execut
             [
                 tool_use_args(
                     "c2",
-                    "wait_for_task",
+                    "background_wait_task",
                     r#"{"background_task_id":"exec_task9"}"#,
                 ),
                 tool_use_args(
                     "c3",
-                    "wait_for_task",
+                    "background_wait_task",
                     r#"{"background_task_id":"exec_task9"}"#,
                 ),
                 answer("failed"),
@@ -295,12 +295,12 @@ async fn background_receipt_wait_in_a_batch_does_not_split_or_ack_an_open_tool_g
     let sess = original_task_session();
     let mut first = tool_use_args(
         "c2",
-        "wait_for_task",
+        "background_wait_task",
         r#"{"background_task_id":"exec_task9"}"#,
     );
     first.tool_calls.push(ToolCall {
         id: "c3".into(),
-        name: "wait_for_task".into(),
+        name: "background_wait_task".into(),
         arguments_json: r#"{"background_task_id":"exec_task9"}"#.into(),
     });
     let model = ScriptModel {
@@ -418,7 +418,7 @@ async fn background_receipt_keeps_original_call_and_label_separate_from_wait_sta
         .unwrap();
     assert_ne!(status.message_id, result.message_id);
     let label = status.data_envelope.as_ref().unwrap();
-    assert_eq!(label.provenance.source_tool_name, "wait_for_task");
+    assert_eq!(label.provenance.source_tool_name, "background_wait_task");
     assert_eq!(
         label.provenance.source_provider_id,
         crate::dynamic_run::RUN_CONTROL_PROVIDER_ID
@@ -516,12 +516,12 @@ async fn background_unknown_wait_retains_original_anchor_for_late_completion() {
             [
                 tool_use_args(
                     "c2",
-                    "wait_for_task",
+                    "background_wait_task",
                     r#"{"background_task_id":"exec_task9"}"#,
                 ),
                 tool_use_args(
                     "c3",
-                    "wait_for_task",
+                    "background_wait_task",
                     r#"{"background_task_id":"exec_task9"}"#,
                 ),
                 answer("done"),
@@ -680,7 +680,7 @@ fn background_status_inherits_proposal_boundary_without_requesting_a_native_rece
     let deps = exec_deps(&sess, &model, &scripted, &reg, &clock);
     let mut call = ToolCall {
         id: "wait".into(),
-        name: "create_text_file".into(),
+        name: "file_create_text".into(),
         arguments_json: "{}".into(),
     };
     let mut session = PersistedAgentSession::new("conv", "actor", "device", 1, exec_scope(), "t");
@@ -878,7 +878,7 @@ async fn a_wait_reusing_the_command_s_call_id_gets_its_own_result() {
             [
                 tool_use_args(
                     "c1",
-                    "wait_for_task",
+                    "background_wait_task",
                     r#"{"background_task_id":"exec_task9"}"#,
                 ),
                 answer("done"),
@@ -917,7 +917,7 @@ async fn a_wait_reusing_the_command_s_call_id_gets_its_own_result() {
     assert!(replayed.messages.iter().any(|m| {
         m.tool_calls
             .iter()
-            .any(|call| call.id == "c1-r1" && call.name == "wait_for_task")
+            .any(|call| call.id == "c1-r1" && call.name == "background_wait_task")
     }));
 }
 
@@ -932,12 +932,12 @@ async fn reused_wait_ids_leave_the_command_s_receipt_the_anchor_of_an_unknown_ou
             [
                 tool_use_args(
                     "c1",
-                    "wait_for_task",
+                    "background_wait_task",
                     r#"{"background_task_id":"exec_task9"}"#,
                 ),
                 tool_use_args(
                     "c1",
-                    "wait_for_task",
+                    "background_wait_task",
                     r#"{"background_task_id":"exec_task9"}"#,
                 ),
                 answer("unknown"),

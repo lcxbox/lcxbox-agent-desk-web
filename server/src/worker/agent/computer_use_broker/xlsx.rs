@@ -14,7 +14,7 @@ pub(super) fn readiness(
     session_reason: Option<ComputerUseReadinessReason>,
 ) -> ComputerUseCapabilityReadiness {
     let mut report = super::pptx::readiness(ceiling, session_ready, session_reason);
-    report.capability = Capability::SpreadsheetCopyInspect;
+    report.capability = Capability::SpreadsheetInspectCell;
     report.adapter = ComputerUseAdapterRef {
         kind: ComputerUseAdapterKind::OfficeExcel,
         version: office_batch::XLSX_ADAPTER_VERSION.into(),
@@ -28,7 +28,7 @@ pub(super) fn mutation_readiness(
     session_reason: Option<ComputerUseReadinessReason>,
 ) -> ComputerUseCapabilityReadiness {
     let mut report = readiness(ceiling, session_ready, session_reason);
-    report.capability = Capability::SpreadsheetCopyPatchConfirmed;
+    report.capability = Capability::SpreadsheetUpdateCopyConfirmed;
     report
 }
 

@@ -306,7 +306,7 @@ pub(super) async fn edge_exec_unsupported_mode_is_denied() {
     let (mut ctx, mut rx) = exec_enabled_ctx(true).await;
     ctx.exec_supported = false;
     ctx.inbound_authz = Some(authz_block(
-        vec![Capability::ShellExecConfirmed],
+        vec![Capability::CommandRunConfirmed],
         vec![],
         desk_agent_protocol::RiskLevel::High,
     ));
@@ -341,7 +341,7 @@ pub(super) async fn edge_exec_reclassify_drift_is_denied_and_not_dispatched() {
     ctx.exec_supported = true;
     ctx.settings.write().await.ai_policy.exec_enabled = true;
     ctx.inbound_authz = Some(authz_block(
-        vec![Capability::ShellExecConfirmed],
+        vec![Capability::CommandRunConfirmed],
         vec![],
         desk_agent_protocol::RiskLevel::High,
     ));
@@ -376,7 +376,7 @@ pub(super) async fn edge_exec_valid_plan_dispatches_to_worker_and_marks_in_fligh
     ctx.exec_supported = true;
     ctx.settings.write().await.ai_policy.exec_enabled = true;
     ctx.inbound_authz = Some(authz_block(
-        vec![Capability::ShellExecConfirmed],
+        vec![Capability::CommandRunConfirmed],
         vec![],
         desk_agent_protocol::RiskLevel::High,
     ));
@@ -413,7 +413,7 @@ pub(super) async fn edge_exec_uses_the_only_ready_agent_session() {
     // central EdgeExec may use its registered resident session workers.
     ctx.exec_supported = false;
     ctx.inbound_authz = Some(authz_block(
-        vec![Capability::ShellExecConfirmed],
+        vec![Capability::CommandRunConfirmed],
         vec![],
         desk_agent_protocol::RiskLevel::High,
     ));
@@ -568,7 +568,7 @@ pub(super) async fn edge_exec_uses_the_only_ready_agent_session() {
 pub(super) async fn edge_exec_multiple_agent_sessions_reject_before_ledger_claim() {
     let (mut ctx, mut rx) = exec_enabled_ctx(true).await;
     ctx.inbound_authz = Some(authz_block(
-        vec![Capability::ShellExecConfirmed],
+        vec![Capability::CommandRunConfirmed],
         vec![],
         desk_agent_protocol::RiskLevel::High,
     ));
@@ -628,7 +628,7 @@ pub(super) async fn agentic_exec_inherits_the_users_frozen_connection_target() {
     let (mut ctx, mut requester) = exec_enabled_ctx(true).await;
     ctx.file_recovery_authority = Some("test-center".into());
     ctx.inbound_authz = Some(authz_block(
-        vec![Capability::ShellExecConfirmed],
+        vec![Capability::CommandRunConfirmed],
         vec![],
         desk_agent_protocol::RiskLevel::High,
     ));
@@ -725,7 +725,7 @@ pub(super) async fn agentic_exec_inherits_the_users_frozen_connection_target() {
 pub(super) async fn agentic_exec_with_a_stale_connection_never_falls_back_to_another_session() {
     let (mut ctx, _rx) = exec_enabled_ctx(true).await;
     ctx.inbound_authz = Some(authz_block(
-        vec![Capability::ShellExecConfirmed],
+        vec![Capability::CommandRunConfirmed],
         vec![],
         desk_agent_protocol::RiskLevel::High,
     ));
@@ -779,7 +779,7 @@ pub(super) async fn agentic_exec_with_a_stale_connection_never_falls_back_to_ano
 pub(super) async fn edge_exec_valid_plan_without_worker_reports_dispatch_failed() {
     let (mut ctx, mut rx) = exec_enabled_ctx(true).await;
     ctx.inbound_authz = Some(authz_block(
-        vec![Capability::ShellExecConfirmed],
+        vec![Capability::CommandRunConfirmed],
         vec![],
         desk_agent_protocol::RiskLevel::High,
     ));
@@ -811,7 +811,7 @@ pub(super) async fn agent_switch_rejects_agentic_exec() {
     let (mut ctx, mut rx) = exec_enabled_ctx(true).await;
     ctx.settings.write().await.ai_agent.enabled = false;
     ctx.inbound_authz = Some(authz_block(
-        vec![Capability::ShellExecConfirmed],
+        vec![Capability::CommandRunConfirmed],
         vec![],
         desk_agent_protocol::RiskLevel::High,
     ));
@@ -1008,7 +1008,7 @@ pub(super) async fn agentic_owner_freeform_is_rejected_while_the_device_switch_i
     ctx.exec_supported = true;
     ctx.settings.write().await.ai_policy.exec_enabled = false;
     let mut authz = authz_block(
-        vec![Capability::ShellExecConfirmed],
+        vec![Capability::CommandRunConfirmed],
         vec!["shell.plan"],
         desk_agent_protocol::RiskLevel::Critical,
     );
@@ -1052,7 +1052,7 @@ pub(super) async fn unattended_command_requires_the_device_switch_and_owner_admi
         ctx.exec_supported = true;
         ctx.settings.write().await.ai_policy.exec_enabled = device_switch;
         let mut authz = authz_block(
-            vec![Capability::ShellExecConfirmed],
+            vec![Capability::CommandRunConfirmed],
             vec!["shell.plan"],
             desk_agent_protocol::RiskLevel::Critical,
         );
@@ -1211,7 +1211,7 @@ pub(super) async fn an_exempt_plan_is_rechecked_on_the_local_classification() {
             );
         }
         let mut authz = authz_block(
-            vec![Capability::ShellExecConfirmed],
+            vec![Capability::CommandRunConfirmed],
             vec!["shell.plan"],
             desk_agent_protocol::RiskLevel::Critical,
         );
@@ -1281,7 +1281,7 @@ pub(super) async fn agentic_plan_is_rejected_when_local_runtime_ceiling_tightens
         settings.ai_policy.max_command_runtime_seconds = 10;
     }
     let mut authz = authz_block(
-        vec![Capability::ShellExecConfirmed],
+        vec![Capability::CommandRunConfirmed],
         vec!["shell.plan"],
         desk_agent_protocol::RiskLevel::Critical,
     );
@@ -1388,7 +1388,7 @@ pub(super) fn agentic_risk_above_max_rejected() {
 pub(super) async fn edge_exec_untagged_plan_is_rejected() {
     let (mut ctx, mut rx) = exec_enabled_ctx(true).await;
     ctx.inbound_authz = Some(authz_block(
-        vec![Capability::ShellExecConfirmed],
+        vec![Capability::CommandRunConfirmed],
         vec![],
         desk_agent_protocol::RiskLevel::High,
     ));
@@ -1418,7 +1418,7 @@ pub(super) async fn edge_exec_removed_fleet_source_is_rejected() {
     let (mut ctx, mut rx, mut ipc_rx) = make_ctx_with_attached_supervisor().await;
     ctx.exec_supported = true;
     ctx.inbound_authz = Some(authz_block(
-        vec![Capability::ShellExecConfirmed],
+        vec![Capability::CommandRunConfirmed],
         vec![],
         desk_agent_protocol::RiskLevel::High,
     ));
@@ -1458,7 +1458,7 @@ pub(super) async fn edge_exec_removed_fleet_source_is_rejected() {
 pub(super) async fn edge_exec_generation_mismatch_is_rejected() {
     let (mut ctx, mut rx) = exec_enabled_ctx(true).await;
     ctx.inbound_authz = Some(authz_block(
-        vec![Capability::ShellExecConfirmed],
+        vec![Capability::CommandRunConfirmed],
         vec![],
         desk_agent_protocol::RiskLevel::High,
     ));
@@ -1656,7 +1656,7 @@ pub(super) async fn a_failed_spawn_is_refused_rather_than_left_unknown() {
 pub(super) async fn edge_exec_missing_task_id_is_rejected() {
     let (mut ctx, mut rx) = exec_enabled_ctx(true).await;
     ctx.inbound_authz = Some(authz_block(
-        vec![Capability::ShellExecConfirmed],
+        vec![Capability::CommandRunConfirmed],
         vec![],
         desk_agent_protocol::RiskLevel::High,
     ));
@@ -1691,7 +1691,7 @@ pub(super) async fn edge_exec_retry_of_the_same_task_passes_the_pep() {
     ctx.exec_supported = true;
     ctx.settings.write().await.ai_policy.exec_enabled = true;
     ctx.inbound_authz = Some(authz_block(
-        vec![Capability::ShellExecConfirmed],
+        vec![Capability::CommandRunConfirmed],
         vec![],
         desk_agent_protocol::RiskLevel::High,
     ));
@@ -1734,7 +1734,7 @@ pub(super) async fn a_redelivered_frame_never_reaches_the_worker() {
     ctx.exec_supported = true;
     ctx.settings.write().await.ai_policy.exec_enabled = true;
     ctx.inbound_authz = Some(authz_block(
-        vec![Capability::ShellExecConfirmed],
+        vec![Capability::CommandRunConfirmed],
         vec![],
         desk_agent_protocol::RiskLevel::High,
     ));
@@ -1775,7 +1775,7 @@ pub(super) async fn a_redelivered_frame_never_reaches_the_worker() {
 pub(super) async fn edge_exec_empty_approval_id_is_rejected() {
     let (mut ctx, mut rx) = exec_enabled_ctx(true).await;
     ctx.inbound_authz = Some(authz_block(
-        vec![Capability::ShellExecConfirmed],
+        vec![Capability::CommandRunConfirmed],
         vec![],
         desk_agent_protocol::RiskLevel::High,
     ));
@@ -1810,7 +1810,7 @@ pub(super) async fn agentic_template_plan_is_rejected_while_the_device_switch_is
     ctx.exec_supported = true;
     assert!(!ctx.settings.read().await.ai_policy.exec_enabled);
     ctx.inbound_authz = Some(authz_block(
-        vec![Capability::ShellExecConfirmed],
+        vec![Capability::CommandRunConfirmed],
         vec![],
         desk_agent_protocol::RiskLevel::High,
     ));
@@ -1833,7 +1833,7 @@ pub(super) async fn agentic_valid_plan_dispatches_plan_only_to_worker() {
     ctx.exec_supported = true;
     ctx.settings.write().await.ai_policy.exec_enabled = true;
     ctx.inbound_authz = Some(authz_block(
-        vec![Capability::ShellExecConfirmed],
+        vec![Capability::CommandRunConfirmed],
         vec![],
         desk_agent_protocol::RiskLevel::High,
     ));

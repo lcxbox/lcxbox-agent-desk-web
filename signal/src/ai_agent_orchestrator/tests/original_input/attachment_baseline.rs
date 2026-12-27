@@ -278,9 +278,22 @@ async fn measure() {
                         .sum::<usize>()
                         < seed.len()
                 );
-                let (index, call) = s.conversation.iter().enumerate().rev().find_map(|(i, m)| {
-                    m.tool_calls.iter().rev().find(|c| c.name == desk_diagnose_core::conversation_attachment::READ_ATTACHMENT_TOOL).map(|c| (i, c))
-                }).expect("the goal must have requested an attachment page");
+                let (index, call) = s
+                    .conversation
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(i, m)| {
+                        m.tool_calls
+                            .iter()
+                            .rev()
+                            .find(|c| {
+                                c.name
+                                    == desk_agent_protocol::tool_names::CONVERSATION_READ_ATTACHMENT
+                            })
+                            .map(|c| (i, c))
+                    })
+                    .expect("the goal must have requested an attachment page");
                 let receipt = s.conversation[index + 1..]
                     .iter()
                     .take_while(|m| m.role != desk_diagnose_core::chat::ChatRole::Assistant)

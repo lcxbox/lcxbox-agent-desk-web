@@ -8,7 +8,7 @@ use crate::{
 };
 
 fn authorized(with_background: bool) -> (ModelEgressPolicy, AuthorizedModelRequest, DataEnvelope) {
-    let tool = crate::web_research::WEB_FETCH_TOOL_NAME;
+    let tool = crate::tool_names::WEB_FETCH_PAGE;
     let output = ToolRunOutput {
         ui_retirements: vec![],
         directory_registration: false,

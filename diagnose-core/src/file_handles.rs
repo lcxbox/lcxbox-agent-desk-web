@@ -3,9 +3,7 @@
 use crate::{
     chat::{ChatMessage, ChatRole, ToolCall},
     file_scope::{DirectoryConsent, SessionFileScope},
-    provider_preflight::text_file::{
-        DELETE_TEXT_TOOL, RESTORE_CHANGES_TOOL, UPDATE_TEXT_TOOL, VerifiedTextFile,
-    },
+    provider_preflight::text_file::VerifiedTextFile,
     session::PersistedAgentSession,
     ui_references::UiReferenceState,
 };
@@ -259,7 +257,7 @@ fn binding<'a>(
 ) -> Result<&'a FileBinding, AgentError> {
     if !alias.starts_with(prefix) {
         return Err(invalid(if prefix == 'f' {
-            "Use a file handle from inspect_files in the file field."
+            "Use a file handle from file_list in the file field."
         } else {
             "Use a directory handle in the directory field."
         }));
@@ -298,7 +296,7 @@ pub(crate) fn directory_request_id<'a>(
     let b = binding(session, alias, device, 'd')?;
     let grant = b.grant.as_deref().ok_or_else(|| {
         invalid(&format!(
-            "First use request_directory with directory set to {alias}."
+            "First use directory_request with directory set to {alias}."
         ))
     })?;
     record(session, device, grant, now)?;
@@ -332,7 +330,7 @@ pub fn child_directory(
     let name = b
         .name
         .clone()
-        .ok_or_else(|| invalid("Select a child directory from inspect_files."))?;
+        .ok_or_else(|| invalid("Select a child directory from file_list."))?;
     Ok(FileDirectoryResolveParams::Child {
         parent: parent.proposal.directory.clone(),
         parent_path: parent.proposal.canonical_path.clone(),
@@ -343,13 +341,13 @@ pub fn child_directory(
 pub(crate) fn file_tool(tool: &str) -> bool {
     matches!(
         tool,
-        crate::tool_names::INSPECT_FILES
-            | crate::tool_names::SEARCH_TEXT_FILES
-            | crate::tool_names::READ_TEXT_FILE
-            | crate::tool_names::MATERIALIZE_SKILL_BUNDLE
-            | UPDATE_TEXT_TOOL
-            | DELETE_TEXT_TOOL
-            | RESTORE_CHANGES_TOOL
+        crate::tool_names::FILE_LIST
+            | crate::tool_names::FILE_SEARCH_TEXT
+            | crate::tool_names::FILE_READ_TEXT
+            | crate::tool_names::SKILL_MATERIALIZE_BUNDLE
+            | crate::tool_names::FILE_UPDATE_TEXT
+            | crate::tool_names::FILE_DELETE_TEXT
+            | crate::tool_names::FILE_RESTORE_CHANGES
     ) || creation_tool(tool)
 }
 
@@ -373,7 +371,7 @@ pub(crate) fn remember_call(
     resolved: &ToolCall,
 ) {
     let office = crate::provider_preflight::text_file::selection::supports(&original.name);
-    if !file_tool(&original.name) && !office && original.name != crate::exec_tools::EXEC_TOOL_NAME {
+    if !file_tool(&original.name) && !office && original.name != crate::tool_names::COMMAND_RUN {
         return;
     }
     let (Ok(args), Ok(native)) = (
@@ -434,7 +432,7 @@ pub(crate) fn remember_call(
         Some(id) => id,
         None if matches!(
             original.name.as_str(),
-            crate::exec_tools::EXEC_TOOL_NAME | RESTORE_CHANGES_TOOL
+            crate::tool_names::COMMAND_RUN | crate::tool_names::FILE_RESTORE_CHANGES
         ) =>
         {
             ""
@@ -442,7 +440,7 @@ pub(crate) fn remember_call(
         None => return,
     };
     let mut restore_files = Vec::new();
-    if original.name == RESTORE_CHANGES_TOOL
+    if original.name == crate::tool_names::FILE_RESTORE_CHANGES
         && let Some(review) = crate::provider_preflight::text_file::review_restore_input(Some(
             &resolved.arguments_json,
         ))
@@ -750,7 +748,7 @@ impl UiReferenceState {
         scope: &SessionFileScope,
     ) -> Result<Vec<String>, AgentError> {
         let (tool, call_id) = (issuer.name.as_str(), issuer.id.as_str());
-        if tool == crate::tool_names::INSPECT_FILES {
+        if tool == crate::tool_names::FILE_LIST {
             let Some(list) = value
                 .pointer("/ReadContext/FileMetadataInspect")
                 .and_then(|v| serde_json::from_value::<FileMetadataInspectOutput>(v.clone()).ok())
@@ -796,7 +794,7 @@ impl UiReferenceState {
             }
             return Ok(ids);
         }
-        if tool == crate::tool_names::SEARCH_TEXT_FILES {
+        if tool == crate::tool_names::FILE_SEARCH_TEXT {
             let Some(search) = value
                 .pointer("/ReadContext/FileContentSearch")
                 .and_then(|v| {
@@ -821,7 +819,7 @@ impl UiReferenceState {
                 .into_iter()
                 .collect());
         }
-        if tool == crate::tool_names::READ_TEXT_FILE {
+        if tool == crate::tool_names::FILE_READ_TEXT {
             let Some(read) = value
                 .pointer("/ReadContext/FileContentRead")
                 .and_then(|v| serde_json::from_value::<FileContentReadOutput>(v.clone()).ok())
@@ -887,7 +885,10 @@ impl UiReferenceState {
         else {
             return Ok(Vec::new());
         };
-        if matches!(tool, UPDATE_TEXT_TOOL | DELETE_TEXT_TOOL) {
+        if matches!(
+            tool,
+            crate::tool_names::FILE_UPDATE_TEXT | crate::tool_names::FILE_DELETE_TEXT
+        ) {
             let id = call.file.clone().or_else(|| {
                 let Some(ComputerActionOutput::TextFileMutation(m)) = &completion.output else {
                     return None;
@@ -928,7 +929,7 @@ impl UiReferenceState {
             }
             return Ok(vec![id]);
         }
-        if tool == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
+        if tool == crate::tool_names::SKILL_MATERIALIZE_BUNDLE
             && completion.result == ComputerActionResultClass::Verified
             && let Some(ComputerActionOutput::SkillBundleMaterialized(output)) = &completion.output
             && output.validate().is_ok()

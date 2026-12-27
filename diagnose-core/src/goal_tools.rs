@@ -7,8 +7,6 @@ use crate::chat::{ToolCall, ToolSpec};
 use crate::goal::GoalControl;
 use crate::registry::{RegisteredTool, ToolEffect};
 
-pub const CONTROL_GOAL_TOOL_NAME: &str = "control_goal";
-pub const REQUEST_GOAL_TOOL_NAME: &str = "request_goal";
 /// JSON Schema counts Unicode characters; four UTF-8 bytes each still fit the
 /// existing 2 KiB persistent control fields.
 pub const MAX_CONTROL_MESSAGE_CHARS: usize = 512;
@@ -57,7 +55,7 @@ impl GoalControlProposal {
 pub fn open_registry() -> Vec<RegisteredTool> {
     vec![RegisteredTool {
         spec: ToolSpec {
-            name: REQUEST_GOAL_TOOL_NAME.into(),
+            name: crate::tool_names::GOAL_REQUEST.into(),
             description: "Propose the exact text of a long-running goal. With no active goal, this requests a new goal. If the owner says a completed goal is unfinished, pass its goal ID as previous_completed_goal_id; the server verifies its completed result and links the new goal to it. When an existing goal is stopped waiting for clarification, and the owner has replied after that stop, this instead requests a revision of that same goal. The request never starts work, increases budgets, or approves a device action. Provide the complete proposed goal text and call this tool alone. Resume only when the goal is active.".into(),
             parameters_schema: json!({
                 "type": "object",
@@ -82,7 +80,7 @@ pub struct GoalOpenProposal {
 }
 
 pub fn parse_open(call: &ToolCall) -> Result<GoalOpenProposal, AgentError> {
-    if call.name != REQUEST_GOAL_TOOL_NAME {
+    if call.name != crate::tool_names::GOAL_REQUEST {
         return Err(invalid("unexpected tool name"));
     }
     let input: GoalOpenProposal = serde_json::from_str(&call.arguments_json)
@@ -103,7 +101,7 @@ pub fn parse_open(call: &ToolCall) -> Result<GoalOpenProposal, AgentError> {
 pub fn registry() -> Vec<RegisteredTool> {
     vec![RegisteredTool {
         spec: ToolSpec {
-            name: CONTROL_GOAL_TOOL_NAME.into(),
+            name: crate::tool_names::GOAL_CONTROL.into(),
             description: "End the current long-running goal segment using exactly decision and message. Choose continue when independent work remains, even while background tasks run; wait when no independent work remains until a current goal background task finishes (the server binds task identities; supply no task IDs); complete and explain the verified result; blocked and explain the concrete blocker. The server binds completion sources and handles pending approvals and work automatically. Use the separate ask_user tool for owner questions. Prefer asking once at the start. This changes planning state and grants no device authority. Call it alone after earlier tool results are saved. Example: {\"decision\":\"complete\",\"message\":\"Read 6+8=14 from the calculator.\"}".into(),
             parameters_schema: json!({
                 "type": "object",
@@ -121,7 +119,7 @@ pub fn registry() -> Vec<RegisteredTool> {
 }
 
 pub fn parse(call: &ToolCall) -> Result<GoalControlProposal, AgentError> {
-    if call.name != CONTROL_GOAL_TOOL_NAME {
+    if call.name != crate::tool_names::GOAL_CONTROL {
         return Err(invalid("unexpected tool name"));
     }
     let control: GoalControlProposal = serde_json::from_str(&call.arguments_json)
@@ -142,7 +140,7 @@ pub fn recorded_decision(call: &ToolCall) -> Result<GoalDecision, AgentError> {
     if let Ok(proposal) = parse(call) {
         return Ok(proposal.decision);
     }
-    if call.name != CONTROL_GOAL_TOOL_NAME {
+    if call.name != crate::tool_names::GOAL_CONTROL {
         return Err(invalid("unexpected tool name"));
     }
     let control: GoalControl = serde_json::from_str(&call.arguments_json)
@@ -186,7 +184,7 @@ mod tests {
     fn call(value: serde_json::Value) -> ToolCall {
         ToolCall {
             id: "call".into(),
-            name: CONTROL_GOAL_TOOL_NAME.into(),
+            name: crate::tool_names::GOAL_CONTROL.into(),
             arguments_json: value.to_string(),
         }
     }
@@ -257,7 +255,7 @@ mod tests {
     fn goal_open_proposal_accepts_a_bounded_previous_completed_id() {
         let call = |arguments_json: &str| ToolCall {
             id: "call".into(),
-            name: REQUEST_GOAL_TOOL_NAME.into(),
+            name: crate::tool_names::GOAL_REQUEST.into(),
             arguments_json: arguments_json.into(),
         };
         let proposal = parse_open(&call(

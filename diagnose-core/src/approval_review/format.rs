@@ -255,7 +255,7 @@ mod tests {
             "launch_confirmation",
             "skill_materialize_confirmation",
             "text_change",
-            "restore_changes",
+            "file_restore_changes",
         ] {
             c.action_json = serde_json::json!({(field):{"source":"device"}}).to_string();
             assert!(

@@ -19,7 +19,7 @@ pub fn raw_input_from_call(call: &ToolCall) -> Result<(ObjectRef, RawInputAction
         target: ObjectRef,
         action: RawInputAction,
     }
-    if call.name != crate::ai_agent::EXECUTE_CONFIRMED_RAW_INPUT_TOOL
+    if call.name != crate::tool_names::DESKTOP_SEND_RAW_INPUT
         || call.arguments_json.len() > 64 * 1024
     {
         return Err(unavailable());
@@ -69,7 +69,7 @@ impl RawInputCallPreflight {
             surface,
             ProductSurface::OssPersonalOwner | ProductSurface::ManagerPersonalOwner
         ) || !capability.wire.surfaces.contains(&surface)
-            || capability.required_capability != Capability::DesktopInputFallbackConfirmed
+            || capability.required_capability != Capability::DesktopSendRawInputConfirmed
             || capability.wire.authorization_hint.resources
                 != [AuthorizationResourceKind::FreshObjectReference]
             || call.arguments_json.len() > capability.wire.limits.max_input_bytes as usize
@@ -225,7 +225,7 @@ fn verify_raw_input_screen_observation(
         let Some(call) = calls.next() else {
             continue;
         };
-        if call.name != crate::tool_names::READ_CURRENT_SCREEN || calls.next().is_some() {
+        if call.name != crate::tool_names::DESKTOP_CAPTURE_SCREEN || calls.next().is_some() {
             continue;
         }
         let Some(envelope) = &message.data_envelope else {
@@ -233,7 +233,7 @@ fn verify_raw_input_screen_observation(
         };
         if envelope.validate().is_err()
             || crate::model_egress::envelope_expires_by(envelope, now_unix_ms)
-            || envelope.provenance.source_tool_name != crate::tool_names::READ_CURRENT_SCREEN
+            || envelope.provenance.source_tool_name != crate::tool_names::DESKTOP_CAPTURE_SCREEN
             || envelope.provenance.source_provider_id != crate::ai_agent::CURRENT_SCREEN_PROVIDER_ID
             || !crate::model_egress::message_content_bytes(message)
                 .is_ok_and(|bytes| bytes.len() as u64 == envelope.content.size_bytes())

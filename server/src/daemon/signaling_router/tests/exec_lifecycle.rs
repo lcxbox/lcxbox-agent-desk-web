@@ -399,8 +399,8 @@ pub(super) async fn exec_audit_events_carry_source_request_id_on_manager_link() 
     let (mut ctx, mut rx) = exec_enabled_ctx(true).await;
     ctx.inbound_authz = Some(authz_block(
         vec![
-            Capability::ShellExecReadonly,
-            Capability::ShellExecConfirmed,
+            Capability::CommandRunReadonly,
+            Capability::CommandRunConfirmed,
         ],
         vec![],
         desk_agent_protocol::RiskLevel::High,
@@ -487,8 +487,8 @@ pub(super) async fn reject_carries_source_request_id_on_manager_link() {
     let (mut ctx, mut rx) = exec_enabled_ctx(true).await;
     ctx.inbound_authz = Some(authz_block(
         vec![
-            Capability::ShellExecReadonly,
-            Capability::ShellExecConfirmed,
+            Capability::CommandRunReadonly,
+            Capability::CommandRunConfirmed,
         ],
         vec![],
         desk_agent_protocol::RiskLevel::High,

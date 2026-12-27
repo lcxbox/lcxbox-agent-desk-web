@@ -40,7 +40,7 @@ impl MemorySeam for SignalAgentSessionStore {
         .map_err(store::AgentStoreError::into_agent_error)
     }
 
-    async fn read_memories(
+    async fn memory_read(
         &self,
         context: AgentDataCall<'_>,
         request: &MemoryReadRequest,
@@ -50,7 +50,7 @@ impl MemorySeam for SignalAgentSessionStore {
             .map_err(store::AgentStoreError::into_agent_error)
     }
 
-    async fn search_memories(
+    async fn memory_search(
         &self,
         context: AgentDataCall<'_>,
         request: &MemorySearchRequest,
@@ -60,7 +60,7 @@ impl MemorySeam for SignalAgentSessionStore {
             .map_err(store::AgentStoreError::into_agent_error)
     }
 
-    async fn read_memory_history(
+    async fn memory_read_history(
         &self,
         context: AgentDataCall<'_>,
         request: &MemoryHistoryRequest,
@@ -72,7 +72,7 @@ impl MemorySeam for SignalAgentSessionStore {
         .map_err(store::AgentStoreError::into_agent_error)
     }
 
-    async fn read_memory_source(
+    async fn memory_read_source(
         &self,
         context: AgentDataCall<'_>,
         source_id: &str,
@@ -87,7 +87,7 @@ impl MemorySeam for SignalAgentSessionStore {
 
 #[async_trait(?Send)]
 impl MemoryMutationSeam for SignalAgentSessionStore {
-    async fn manage_memory(
+    async fn memory_manage(
         &self,
         context: AgentDataCall<'_>,
         request: &MemoryWriteRequest,

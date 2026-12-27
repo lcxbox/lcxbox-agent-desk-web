@@ -104,8 +104,12 @@ pub async fn dispatch_on<C: ConnectionTrait>(
     };
     if dispatch.call_id.is_some() {
         root.conversation.push(
-            wait::pending_receipt(&wait, desk_diagnose_core::skills::LOAD_TOOL, dispatch.label)
-                .map_err(|_| corrupt())?,
+            wait::pending_receipt(
+                &wait,
+                desk_agent_protocol::tool_names::SKILL_LOAD,
+                dispatch.label,
+            )
+            .map_err(|_| corrupt())?,
         );
     }
     root.subagent_wait = Some(wait);

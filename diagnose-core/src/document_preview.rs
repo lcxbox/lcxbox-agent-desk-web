@@ -21,7 +21,7 @@ pub fn has_device_receipt(
         if message.tool_ok != Some(true)
             || envelope.provenance.source_provider_id
                 != crate::ai_agent::DOCUMENT_PREVIEW_PROVIDER_ID
-            || envelope.provenance.source_tool_name != crate::tool_names::PREVIEW_DOCUMENT
+            || envelope.provenance.source_tool_name != crate::tool_names::DOCUMENT_PREVIEW
             || envelope.provenance.source_object_id.as_deref()
                 != Some(&format!("{device_id}:{call_id}"))
             || envelope.validate().is_err()
@@ -51,7 +51,7 @@ mod tests {
     fn preview_pages_require_an_intact_receipt_from_the_same_device() {
         let call = crate::chat::ToolCall {
             id: "preview-call".into(),
-            name: "preview_document".into(),
+            name: "document_preview".into(),
             arguments_json: "{}".into(),
         };
         let result = OperationOutput::ReadContext(ReadContextOutput::DocumentPreview(

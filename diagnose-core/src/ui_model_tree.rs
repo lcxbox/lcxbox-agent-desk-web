@@ -3,7 +3,6 @@
 use crate::{
     chat::{ChatMessage, ChatRole},
     model_context::tool_history,
-    tool_names::INSPECT_DESKTOP_UI,
     ui_references::UiReferenceState,
 };
 use desk_agent_protocol::computer_use::{
@@ -484,7 +483,7 @@ enum View {
 fn project(message: &ChatMessage, refs: Option<&UiReferenceState>, view: View) -> Option<Value> {
     if message.role != ChatRole::Tool
         || !message.is_tool_evidence()
-        || tool_history::name(message) != Some(INSPECT_DESKTOP_UI)
+        || tool_history::name(message) != Some(crate::tool_names::DESKTOP_INSPECT_UI)
         || message.attachment_read.is_some()
     {
         return None;

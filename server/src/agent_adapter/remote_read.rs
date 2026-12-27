@@ -68,7 +68,7 @@ fn sanitize_remote_output(
 ) -> Result<RemoteToolOutput, AgentError> {
     let mut document_preview = None;
     let mut document_preview_page = None;
-    let image = if cap == Capability::ScreenCaptureCurrent {
+    let image = if cap == Capability::DesktopCaptureScreen {
         let AgentOutcome::Ok(desk_agent_protocol::OperationOutput::ReadContext(
             desk_agent_protocol::ReadContextOutput::ScreenCaptureCurrent(shot),
         )) = &mut outcome
@@ -228,12 +228,12 @@ pub(crate) fn check_collection_policy(
 ) -> Result<(), AgentError> {
     let is_log_read = matches!(
         cap,
-        Capability::ContainerLogs | Capability::ContainerInspect
+        Capability::SystemReadContainerLogs | Capability::SystemInspectContainer
     );
     if is_log_read && !policy.allow_logs {
         return Err(denied("this read is disabled by the device's local policy"));
     }
-    if cap == Capability::ScreenCaptureCurrent && !policy.allow_screen {
+    if cap == Capability::DesktopCaptureScreen && !policy.allow_screen {
         return Err(denied(
             "screen capture is disabled by the device's local policy",
         ));
@@ -487,7 +487,7 @@ mod tests {
         );
         let envelope = read_envelope(
             ContextKind::SystemInfo(SystemInfoParams::default()),
-            Capability::SystemInfo,
+            Capability::SystemReadInfo,
         );
         let output = invoker.invoke_redacted(envelope).await.expect("read ok");
         let json = serde_json::to_string(&output.outcome).unwrap();
@@ -507,7 +507,7 @@ mod tests {
         // Operation reads system info, but the scope grants only process.list.
         let envelope = read_envelope(
             ContextKind::SystemInfo(SystemInfoParams::default()),
-            Capability::ProcessList,
+            Capability::SystemListProcesses,
         );
         let err = invoker
             .invoke_redacted(envelope)
@@ -528,7 +528,7 @@ mod tests {
         );
         let envelope = read_envelope(
             ContextKind::ContainerLogs(ContainerLogsParams::default()),
-            Capability::ContainerLogs,
+            Capability::SystemReadContainerLogs,
         );
         let err = invoker
             .invoke_redacted(envelope)
@@ -546,7 +546,7 @@ mod tests {
         );
         let envelope = read_envelope(
             ContextKind::ScreenCaptureCurrent(Default::default()),
-            Capability::ScreenCaptureCurrent,
+            Capability::DesktopCaptureScreen,
         );
         let err = invoker
             .invoke_redacted(envelope)
@@ -566,15 +566,15 @@ mod tests {
         };
         let system = read_envelope(
             ContextKind::SystemInfo(SystemInfoParams::default()),
-            Capability::SystemInfo,
+            Capability::SystemReadInfo,
         );
         assert_eq!(
             gate_remote_read(&system, &open).unwrap(),
-            Capability::SystemInfo
+            Capability::SystemReadInfo
         );
         let outside = read_envelope(
             ContextKind::SystemInfo(SystemInfoParams::default()),
-            Capability::ContainerLogs,
+            Capability::SystemReadContainerLogs,
         );
         assert_eq!(
             gate_remote_read(&outside, &open).unwrap_err().kind,
@@ -582,7 +582,7 @@ mod tests {
         );
         let logs = read_envelope(
             ContextKind::ContainerLogs(ContainerLogsParams::default()),
-            Capability::ContainerLogs,
+            Capability::SystemReadContainerLogs,
         );
         let no_logs = CollectionPolicySettings {
             allow_logs: false,
@@ -592,11 +592,11 @@ mod tests {
             ContextKind::ContainerInspect(desk_agent_protocol::ContainerInspectParams {
                 container_id: "test".into(),
             }),
-            Capability::ContainerInspect,
+            Capability::SystemInspectContainer,
         );
         let list = read_envelope(
             ContextKind::ContainerList(Default::default()),
-            Capability::ContainerList,
+            Capability::SystemListContainers,
         );
         assert!(gate_remote_read(&list, &no_logs).is_ok());
         assert!(gate_remote_read(&inspect, &open).is_ok());
@@ -611,7 +611,7 @@ mod tests {
         );
         let screen = read_envelope(
             ContextKind::ScreenCaptureCurrent(Default::default()),
-            Capability::ScreenCaptureCurrent,
+            Capability::DesktopCaptureScreen,
         );
         let no_screen = CollectionPolicySettings {
             allow_screen: false,
@@ -645,7 +645,7 @@ mod tests {
         let safe = redact_read(
             &RegexRedactor::new(),
             output.clone(),
-            Capability::ContainerLogs,
+            Capability::SystemReadContainerLogs,
         )
         .unwrap();
         assert!(
@@ -653,7 +653,7 @@ mod tests {
                 .unwrap()
                 .contains("abc123secret")
         );
-        let error = redact_read(&Failing, output, Capability::ContainerLogs).unwrap_err();
+        let error = redact_read(&Failing, output, Capability::SystemReadContainerLogs).unwrap_err();
         assert_eq!(error.kind, AgentErrorKind::RedactionFailed);
         assert!(!error.message.contains("abc123secret"));
     }
@@ -665,7 +665,7 @@ mod tests {
         let agent = LocalDeviceAgent::with_settings(settings(false, false));
         let envelope = read_envelope(
             ContextKind::SystemInfo(SystemInfoParams::default()),
-            Capability::SystemInfo,
+            Capability::SystemReadInfo,
         );
         let RemoteReadResult::Output(bytes) = read_for_daemon(&agent, envelope).await else {
             panic!("a system-info read succeeds on every host");
@@ -722,7 +722,7 @@ mod tests {
             ),
         ));
 
-        let output = sanitize_remote_output(Capability::ScreenCaptureCurrent, outcome).unwrap();
+        let output = sanitize_remote_output(Capability::DesktopCaptureScreen, outcome).unwrap();
         let AgentOutcome::Ok(desk_agent_protocol::OperationOutput::ReadContext(
             desk_agent_protocol::ReadContextOutput::ScreenCaptureCurrent(shot),
         )) = &output.outcome

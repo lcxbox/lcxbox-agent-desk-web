@@ -109,7 +109,7 @@ mod tests {
     fn call(id: &str) -> ToolCall {
         ToolCall {
             id: id.into(),
-            name: "exec_command".into(),
+            name: "command_run".into(),
             arguments_json: "{}".into(),
         }
     }
@@ -143,9 +143,9 @@ mod tests {
 
     #[test]
     fn ids_new_to_the_session_stay_as_sent() {
-        let mut t = turn(&["c2", "functions.exec_command:0"]);
+        let mut t = turn(&["c2", "functions.command_run:0"]);
         make_unique(&mut t, &issued(&["c1"]));
-        assert_eq!(ids(&t), ["c2", "functions.exec_command:0"]);
+        assert_eq!(ids(&t), ["c2", "functions.command_run:0"]);
     }
 
     #[test]
@@ -169,7 +169,7 @@ mod tests {
 
     #[test]
     fn rewritten_ids_fit_both_wire_protocols() {
-        let long = format!("functions.exec_command:{}", "9".repeat(60));
+        let long = format!("functions.command_run:{}", "9".repeat(60));
         let mut t = turn(&[&long, ":.", "toolu_01ABCdef"]);
         make_unique(&mut t, &issued(&[&long, ":.", "toolu_01ABCdef"]));
         for id in ids(&t) {
@@ -200,9 +200,9 @@ mod tests {
                 SourceContextKey::derive(WireProtocol::AnthropicMessages, "c", "m", "m"),
                 serde_json::json!([
                     {"type": "thinking", "thinking": "plan", "signature": "sig"},
-                    {"type": "tool_use", "id": "toolu_1", "name": "exec_command", "input": {}},
+                    {"type": "tool_use", "id": "toolu_1", "name": "command_run", "input": {}},
                     {"type": "text", "text": "and"},
-                    {"type": "tool_use", "id": "toolu_1", "name": "exec_command", "input": {}},
+                    {"type": "tool_use", "id": "toolu_1", "name": "command_run", "input": {}},
                 ]),
             ),
         });

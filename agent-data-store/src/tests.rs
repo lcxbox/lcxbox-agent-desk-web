@@ -66,11 +66,7 @@ fn unavailable_sources_are_tool_errors_but_authorization_and_storage_failures_ar
         source.kind,
         desk_agent_protocol::AgentErrorKind::InvalidInput
     );
-    assert!(
-        source
-            .message
-            .contains("from read_memories, search_memories")
-    );
+    assert!(source.message.contains("from memory_read or memory_search"));
 
     let unobserved = AgentStoreError::UnobservedMemoryTarget.into_agent_error();
     assert!(unobserved.safe_for_model);
@@ -80,7 +76,7 @@ fn unavailable_sources_are_tool_errors_but_authorization_and_storage_failures_ar
     );
     assert_eq!(
         unobserved.message,
-        "Cannot update or forget a memory before reading its current content in this conversation. Call read_memories or search_memories first, then retry."
+        "Cannot update or forget a memory before reading its current content in this conversation. Call memory_read(target=\"current\") or memory_search first, then retry."
     );
 
     let budget = AgentStoreError::ReplyBudget("custom reply budget error").into_agent_error();

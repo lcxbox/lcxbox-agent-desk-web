@@ -462,16 +462,16 @@ async fn frozen_comment_uses_native_queue_and_cannot_claim_as_owner() {
     let created = run_tool(
         &mut held,
         "create-issue-subagent",
-        tools::CREATE,
-        serde_json::json!({"name":"Issue analyst","instructions":"Analyze issues"}),
+        desk_agent_protocol::tool_names::SUBAGENT_MANAGE,
+        serde_json::json!({"operation":"create","name":"Issue analyst","instructions":"Analyze issues"}),
     )
     .await;
     let subagent_id = created["subagent_id"].as_str().unwrap().to_owned();
     let assigned = run_tool(
         &mut held,
         "assign-issue-task",
-        tools::ASSIGN,
-        serde_json::json!({"subagent_id":subagent_id,"title":"Issue analysis",
+        desk_agent_protocol::tool_names::SUBAGENT_MANAGE_TASK,
+        serde_json::json!({"operation":"assign","subagent_id":subagent_id,"title":"Issue analysis",
             "details":"Analyze the current issue","acceptance_criteria":["Report the analysis"]}),
     )
     .await;
@@ -491,7 +491,7 @@ async fn frozen_comment_uses_native_queue_and_cannot_claim_as_owner() {
             id: "web-permission-tool".into(),
             name: REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),
             arguments_json: serde_json::json!({"items":[{
-                "item_id":"web","provider_id":"web.research","tool_name":"fetch_public_web_page",
+                "item_id":"web","provider_id":"web.fetch","tool_name":"web_fetch_page",
                 "expected_effect":"read_external","exact_input":{"url":"https://example.com/report"},
                 "suggested_max_uses":1,"reason":"Read background material"
             }]}).to_string(),

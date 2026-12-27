@@ -43,7 +43,7 @@ impl FocusQuery {
         result.tool_call_id.as_deref() == Some(&self.call)
             && request.tool_calls.iter().any(|call| {
                 call.id == self.call
-                    && call.name == crate::tool_names::INSPECT_DESKTOP_UI
+                    && call.name == crate::tool_names::DESKTOP_INSPECT_UI
                     && text_digest(&call.arguments_json) == self.arguments_sha256
             })
     }
@@ -279,16 +279,16 @@ impl Selection<'_> {
     fn desktop_scope(&mut self, tool: &str, input: &Value) {
         let refs = &self.session.ui_references;
         let target = match tool {
-            crate::tool_names::INSPECT_DESKTOP_UI => input["root_id"]
+            crate::tool_names::DESKTOP_INSPECT_UI => input["root_id"]
                 .as_str()
                 .and_then(|id| refs.unique_alias(&["s", "a", "e", "w"], id))
                 .and_then(|alias| refs.observed_reference(alias))
                 .or_else(|| input.get("root")),
-            crate::tool_names::READ_CURRENT_SCREEN => input["window_id"]
+            crate::tool_names::DESKTOP_CAPTURE_SCREEN => input["window_id"]
                 .as_str()
                 .and_then(|id| refs.unique_alias(&["w"], id))
                 .and_then(|alias| refs.observed_reference(alias)),
-            crate::ai_agent::EXECUTE_CONFIRMED_RAW_INPUT_TOOL => input.get("target"),
+            crate::tool_names::DESKTOP_SEND_RAW_INPUT => input.get("target"),
             _ => None,
         };
         let Some(value) = target else { return };
@@ -447,10 +447,10 @@ impl Selection<'_> {
             };
             // An installed-application lookup cannot move keyboard focus.
             // Its catalog entries do not identify the running application.
-            if invocation.name == "list_applications" && self.device_result(result) {
+            if invocation.name == "app_list" && self.device_result(result) {
                 continue;
             }
-            if invocation.name != crate::tool_names::INSPECT_DESKTOP_UI
+            if invocation.name != crate::tool_names::DESKTOP_INSPECT_UI
                 || !self.device_result(result)
                 || result.tool_ok == Some(false)
                 || (result.tool_status.is_some() && !result.is_tool_evidence())
@@ -673,7 +673,7 @@ impl Selection<'_> {
             {
                 continue;
             }
-            let role = if matches!(tool, "update_text_file" | "delete_text_file") {
+            let role = if matches!(tool, "file_update_text" | "file_delete_text") {
                 "in_place"
             } else {
                 "source"
@@ -922,7 +922,7 @@ pub(super) fn select(
             selection.browser(&input)
         }
         if (crate::file_handles::file_tool(tool)
-            && !matches!(tool, "restore_changes" | "materialize_skill_bundle"))
+            && !matches!(tool, "file_restore_changes" | "skill_materialize_bundle"))
             || tool == "browser_upload_file"
             || crate::provider_preflight::text_file::selection::supports(tool)
         {
@@ -959,7 +959,7 @@ mod tests {
             "query",
             "",
             vec![crate::chat::ToolCallRef {
-                name: "inspect_desktop_ui".into(),
+                name: "desktop_inspect_ui".into(),
                 id: "inspect".into(),
                 arguments_json: json!({"root":app,"focused_only":true}).to_string(),
             }],
@@ -1128,7 +1128,7 @@ mod tests {
             .source_object_id = Some("device:follow-up".into());
         let mut catalog = query.clone();
         catalog.message_id = "catalog-query".into();
-        catalog.tool_calls[0].name = "list_applications".into();
+        catalog.tool_calls[0].name = "app_list".into();
         catalog.tool_calls[0].id = "list".into();
         catalog.tool_calls[0].arguments_json = "{}".into();
         let mut result = ChatMessage::tool_result("catalog-result", "list", "installed catalog");
@@ -1197,7 +1197,7 @@ mod tests {
         scope.push("source".into());
         for _ in 0..2 {
             let mut sel = selection(&s);
-            sel.files("convert_document", &json!({}), &scope);
+            sel.files("document_convert", &json!({}), &scope);
             assert_eq!(
                 sel.links.observations()[0]["output_directory"],
                 "/work/dest"
@@ -1205,7 +1205,7 @@ mod tests {
             scope.reverse();
         }
         let mut sel = selection(&s);
-        sel.files("convert_document", &json!({}), &["other".into()]);
+        sel.files("document_convert", &json!({}), &["other".into()]);
         assert!(sel.links.is_empty());
     }
     #[test]

@@ -15,7 +15,7 @@ pub const MAX_BACKGROUND_STEPS: usize = MAX_BACKGROUND_INPUT_STEPS;
 pub const MAX_STEPS: usize = MAX_BACKGROUND_STEPS;
 
 pub fn max_steps_for_tool(tool: &str) -> usize {
-    if matches!(tool, "send_background_input") {
+    if matches!(tool, "desktop_send_background_input") {
         MAX_BACKGROUND_STEPS
     } else {
         MAX_UI_STEPS
@@ -31,7 +31,10 @@ pub fn max_steps_for_actions(actions: &[ComputerActionStep]) -> Option<usize> {
 }
 
 pub fn supports(name: &str) -> bool {
-    matches!(name, "execute_ui_actions" | "send_background_input")
+    matches!(
+        name,
+        "desktop_run_ui_actions" | "desktop_send_background_input"
+    )
 }
 fn invalid(path: &str, detail: impl std::fmt::Display) -> AgentError {
     invalid_for_tool("", path, detail)
@@ -39,10 +42,10 @@ fn invalid(path: &str, detail: impl std::fmt::Display) -> AgentError {
 
 fn invalid_for_tool(tool_name: &str, path: &str, detail: impl std::fmt::Display) -> AgentError {
     let format_hint = match tool_name {
-        "send_background_input" => format!(
+        "desktop_send_background_input" => format!(
             "Background format (1–{MAX_BACKGROUND_STEPS} steps): {{\"application_id\":\"<app>\",\"window_id\":\"<window>\",\"steps\":[{{\"kind\":\"type_text\",\"text\":\"hello\"}}]}}."
         ),
-        "execute_ui_actions" => format!(
+        "desktop_run_ui_actions" => format!(
             "Required UI format (1–{MAX_UI_STEPS} steps): {{\"application_id\":\"<app>\",\"steps\":[{{\"element_id\":\"<control>\",\"action\":{{\"kind\":\"invoke\"}}}}]}}."
         ),
         _ => format!(
@@ -73,7 +76,7 @@ pub(crate) fn resolve_with_references(
     let obj = value
         .as_object()
         .ok_or_else(|| err("$", "expected object"))?;
-    let background = call.name == "send_background_input";
+    let background = call.name == "desktop_send_background_input";
     for key in obj.keys() {
         if !matches!(key.as_str(), "application_id" | "steps")
             && (!background || key != "window_id")
@@ -130,7 +133,7 @@ pub(crate) fn resolve_with_references(
             {
                 return Err(err(
                     &path,
-                    "allowed fields for execute_ui_actions step: element_id and action",
+                    "allowed fields for desktop_run_ui_actions step: element_id and action",
                 ));
             }
             let mut args = Value::Object(step.clone());
@@ -191,7 +194,7 @@ pub fn actions(call: &ToolCall) -> Result<Vec<ComputerActionStep>, AgentError> {
     for (index, args) in args.into_iter().enumerate() {
         if args.get("remaining_steps").is_some()
             || args["application"] != app
-            || (call.name == "send_background_input" && args["target"] != window)
+            || (call.name == "desktop_send_background_input" && args["target"] != window)
         {
             return Err(err(
                 &format!("steps[{index}]"),
@@ -202,7 +205,7 @@ pub fn actions(call: &ToolCall) -> Result<Vec<ComputerActionStep>, AgentError> {
             arguments_json: args.to_string(),
             ..call.clone()
         };
-        let (target, action) = if call.name == "execute_ui_actions" {
+        let (target, action) = if call.name == "desktop_run_ui_actions" {
             let (target, action) = crate::provider_preflight::ui_action_from_call(&child)?;
             (
                 target,
@@ -212,7 +215,7 @@ pub fn actions(call: &ToolCall) -> Result<Vec<ComputerActionStep>, AgentError> {
                     action,
                 },
             )
-        } else if call.name == "send_background_input" {
+        } else if call.name == "desktop_send_background_input" {
             let (target, input) = crate::provider_preflight::background_input_from_call(&child)?;
             (
                 target,
@@ -271,7 +274,7 @@ pub fn project_schema(tool: &mut ToolSpec) {
     if !supports(&tool.name) {
         return;
     }
-    let background = tool.name == "send_background_input";
+    let background = tool.name == "desktop_send_background_input";
     let max_steps = max_steps_for_tool(&tool.name);
     let p = &tool.parameters_schema["properties"];
     let steps_schema = if background {
@@ -297,12 +300,12 @@ pub fn project_schema(tool: &mut ToolSpec) {
             "semantic UI"
         },
         if background {
-            "First inspect controls by localized/English name or role. Window discovery alone is insufficient. Prefer execute_ui_actions with observed element_id for invoke/select/set_value. Use background input only when semantic actions are unavailable or impractical, with a fresh read_current_screen window_id screenshot. Keyboard needs the app's input window. Never activate the app or move the real cursor."
+            "First inspect controls by localized/English name or role. Window discovery alone is insufficient. Prefer desktop_run_ui_actions with observed element_id for invoke/select/set_value. Use background input only when semantic actions are unavailable or impractical, with a fresh desktop_capture_screen window_id screenshot. Keyboard needs the app's input window. Never activate the app or move the real cursor."
         } else {
             "Use observed element_id per step. Use full names from unquoted + flags only (i invoke, t toggle, s select, v set_value, r scroll, f focus, n set_range_value, x set_expanded). For +itf use invoke to activate, toggle to set a state or focus to request focus. select requires s even for a choice or selected item. Split the batch and inspect again if a step depends on changed focus. Prefer semantic UI over background input. Local checks cover set_value, set_range_value, set_expanded, toggle, focus and select at that step only. Do not recheck matched or already_satisfied fields without a new reason. Mismatch or unavailable stops later steps. Inspect only uncertain targets before replanning. Verify save and other effects separately."
         },
         if background {
-            "Click/double_click takes element_id OR position {x,y} in original window screenshot pixels, not percentages (top-left origin, x < width, y < height). Prefer execute_ui_actions set_value for full fields. Use Unicode type_text (NUL rejected) for insertion/editing or if set_value is unavailable. key_press uses named keys/modifiers. Batch up to 64 sequential clicks, keys and text steps, then verify. Scroll requires position {x,y}, never element_id. Choose content away from sidebars, toolbars and dividers. AXScrollArea alone cannot identify the region. Use horizontal_pixels/vertical_pixels (-300 moves 300 pixels down, -6 only 6). last_scroll reports dispatch position only. Compare identifiable content via UI or screenshot. If unchanged, reassess the target before changing distance/direction. Report repeated failures, consider semantic alternatives, never replay the batch. Avoid ineffective TextEdit background Command+A. Mouse support is experimental."
+            "Click/double_click takes element_id OR position {x,y} in original window screenshot pixels, not percentages (top-left origin, x < width, y < height). Prefer desktop_run_ui_actions set_value for full fields. Use Unicode type_text (NUL rejected) for insertion/editing or if set_value is unavailable. key_press uses named keys/modifiers. Batch up to 64 sequential clicks, keys and text steps, then verify. Scroll requires position {x,y}, never element_id. Choose content away from sidebars, toolbars and dividers. AXScrollArea alone cannot identify the region. Use horizontal_pixels/vertical_pixels (-300 moves 300 pixels down, -6 only 6). last_scroll reports dispatch position only. Compare identifiable content via UI or screenshot. If unchanged, reassess the target before changing distance/direction. Report repeated failures, consider semantic alternatives, never replay the batch. Avoid ineffective TextEdit background Command+A. Mouse support is experimental."
         } else {
             "Never use it for secure/password fields or an action absent from the inspected node's + action list. set_value uses action {kind: set_value, params: {value: text}}; for macOS native dates the value is RFC3339 with offset, YYYY-MM-DD to keep the local time, or HH:MM[:SS] to keep the local date. For numeric controls use {kind: set_range_value, params: {value: 37.5}} within the observed range. Never infer units from formatted text. toggle and set_expanded use params.desired (boolean). After expanding, inspect the newly shown choices. Verify the selected form value separately from navigation. invoke/select/focus need only kind. Scroll requires an observed element exposing scroll and params {horizontal,vertical}: each axis is 0 for none, -1/+1 for a small increment, -2/+2 for a large increment. Positive moves right/down; negative left/up. At least one axis must be nonzero. These are discrete increments, never pixel distances. Inspect after scrolling. Do not retry unchanged content automatically."
         }
@@ -589,10 +592,11 @@ mod receipt_tests {
             .is_none()
         );
 
-        let err = invalid_for_tool("send_background_input", "steps", "too many steps").message;
+        let err =
+            invalid_for_tool("desktop_send_background_input", "steps", "too many steps").message;
         assert!(err.contains("1–64 steps"), "{err}");
         assert!(!err.contains("1–20 steps"), "{err}");
-        let ui_err = invalid_for_tool("execute_ui_actions", "steps", "too many steps").message;
+        let ui_err = invalid_for_tool("desktop_run_ui_actions", "steps", "too many steps").message;
         assert!(ui_err.contains("1–20 steps"), "{ui_err}");
     }
 }

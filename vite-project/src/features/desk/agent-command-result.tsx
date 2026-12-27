@@ -57,7 +57,7 @@ export function parseCommandReceipt(text: string): CommandReceipt | null {
 type ReadWindow = { fileName: string; totalLines: number; startLine: number; endLine: number; truncated: boolean; matches: number | null; ranges?: string[] };
 type FileSearchSummary = { filesScanned: number; filesMatched: number; matches: number; truncated: boolean };
 
-/** Window facts of a `read_text_file` result: the selected lines or the search matches. */
+/** Window facts of a `file_read_text` result: the selected lines or the search matches. */
 export function parseReadWindow(text: string): ReadWindow | null {
     try {
         const envelope: unknown = JSON.parse(text);
@@ -86,7 +86,7 @@ export function parseReadWindow(text: string): ReadWindow | null {
     }
 }
 
-/** Summary facts of a `search_text_files` directory search result. */
+/** Summary facts of a `file_search_text` directory search result. */
 export function parseFileSearchSummary(text: string): FileSearchSummary | null {
     try {
         const envelope: unknown = JSON.parse(text);
@@ -128,7 +128,7 @@ export function AgentCommandResult({ text, modelOutput, tool, toolStatus = tool?
         ? <AgentOutputViewToggle view={outputView} onToggle={() => setOutputView(current => current === 'model' ? 'raw' : 'model')} />
         : undefined;
     const command = useMemo(() => {
-        if (tool?.name !== 'exec_command') return null;
+        if (tool?.name !== 'command_run') return null;
         try {
             const args: unknown = JSON.parse(tool.argumentsJson);
             return isRecord(args) && typeof args.command === 'string' && typeof args.shell === 'string'
@@ -138,7 +138,7 @@ export function AgentCommandResult({ text, modelOutput, tool, toolStatus = tool?
     const receipt = useMemo(() => parseCommandReceipt(text), [text]);
     const activeReceipt = useMemo(() => activeText === text ? receipt : parseCommandReceipt(activeText), [activeText, text, receipt]);
     const fileReceipt = useMemo(() => parseFileReceipt(text), [text]);
-    const fileChange = useMemo(() => tool?.name === 'update_text_file' ? parseTextFileChange(tool.argumentsJson) : null, [tool]);
+    const fileChange = useMemo(() => tool?.name === 'file_update_text' ? parseTextFileChange(tool.argumentsJson) : null, [tool]);
     const launchReceipt = useMemo(() => parseLaunchReceipt(text), [text]);
     const outcomeUnknown = toolStatus === 'unknown';
     const readWindow = useMemo(() => parseReadWindow(text), [text]);

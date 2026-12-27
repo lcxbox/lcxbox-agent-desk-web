@@ -426,7 +426,7 @@ mod tests {
                 .build(),
             user.data_envelope.as_ref(),
             "call",
-            "exec_command",
+            "command_run",
             false,
         )
         .unwrap();

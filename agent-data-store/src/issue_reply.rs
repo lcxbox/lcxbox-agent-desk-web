@@ -67,7 +67,7 @@ impl ReplyPreparation<'_> {
                 .flat_map(|message| &message.tool_calls)
                 .any(|call| {
                     call.id == self.origin.tool_call_id
-                        && call.name == desk_diagnose_core::issue_reply::PREPARE_TOOL_NAME
+                        && call.name == desk_agent_protocol::tool_names::ISSUE_PREPARE_REPLY
                 })
         {
             return Err(invalid());

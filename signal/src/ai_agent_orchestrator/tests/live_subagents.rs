@@ -68,11 +68,11 @@ async fn assign_one_task(
     let capture = actix_web::rt::spawn(async move {
         original_input::capture_request_with_tool_or_describe(
             listener.as_ref(),
-            "create_subagent",
+            "subagent_manage",
             |_| {
                 original_input::memory_sse(
-                    json!({"tool_calls":[tool_call("create-0", "create_subagent",
-                        json!({"name":"checker","instructions":"Check the supplied values"}))]}),
+                    json!({"tool_calls":[tool_call("create-0", "subagent_manage",
+                        json!({"operation":"create","name":"checker","instructions":"Check the supplied values"}))]}),
                     "tool_calls",
                 )
             },
@@ -83,8 +83,8 @@ async fn assign_one_task(
             assert_eq!(created["name"], "checker");
             assert_eq!(created["unfinished_tasks"], 0);
             original_input::memory_sse(
-                json!({"tool_calls":[tool_call("assign-0", "assign_subagent_task", json!({
-                    "subagent_id":created["subagent_id"],
+                json!({"tool_calls":[tool_call("assign-0", "subagent_manage_task", json!({
+                    "operation":"assign","subagent_id":created["subagent_id"],
                     "title":"Analyze the supplied value",
                     "details":"The supplied value is 42.",
                     "acceptance_criteria":["Report only the supplied value"]
@@ -270,11 +270,12 @@ async fn personal_task_round_trip() {
                     "{messages}"
                 );
                 let tools = request["tools"].to_string();
-                assert!(tools.contains("update_assigned_task"), "{tools}");
-                assert!(!tools.contains("create_subagent"), "{tools}");
+                assert!(tools.contains(r#""name":"subagent_report""#), "{tools}");
+                assert!(!tools.contains(r#""name":"subagent_manage""#), "{tools}");
+                assert!(!tools.contains(r#""name":"subagent_manage_task""#), "{tools}");
                 original_input::memory_sse(
-                    json!({"tool_calls":[tool_call("finish-0", "update_assigned_task", json!({
-                        "task_id":task_id,"state":"done","expected_revision":1,
+                    json!({"tool_calls":[tool_call("finish-0", "subagent_report", json!({
+                        "operation":"update_task","task_id":task_id,"state":"done","expected_revision":1,
                         "summary":"The supplied value is 42."
                     }))]}),
                     "tool_calls",
@@ -436,7 +437,7 @@ async fn personal_worker_web_request_scenario() {
         device_id: String::new(),
         policy_revision: desk_diagnose_core::agent_policy::PERSONAL_AGENT_POLICY_REVISION,
         current_pdp_scope: desk_agent_protocol::AgentScope {
-            granted: vec![desk_agent_protocol::Capability::WebResearchFetch],
+            granted: vec![desk_agent_protocol::Capability::WebFetchPage],
             expires_at: None,
             policy_name: None,
         },
@@ -458,7 +459,7 @@ async fn personal_worker_web_request_scenario() {
     let target = child.admitted_agent_request_targets().unwrap()[0].clone();
     let call = desk_diagnose_core::chat::ToolCall {
         id: "worker-schedule".into(),
-        name: desk_diagnose_core::schedule::proposal::REQUEST_SCHEDULE.into(),
+        name: desk_agent_protocol::tool_names::SCHEDULE_REQUEST.into(),
         arguments_json: json!({"kind":"fresh_task","target_ref":target.reference,
             "title":"Release check","prompt":"Read the release notes again",
             "rule":{"kind":"once","at":"2099-01-01T00:00:00Z"}})
@@ -527,7 +528,7 @@ async fn personal_worker_web_request_scenario() {
             id: "worker-web-plan".into(),
             name: desk_diagnose_core::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),
             arguments_json: json!({"items":[{
-                "item_id": "web", "tool_name": "fetch_public_web_page",
+                "item_id": "web", "tool_name": "web_fetch_page",
                 "exact_input": {"url": "https://example.com/releases"},
                 "suggested_max_uses": 1,
                 "reason": "Read the release notes",
@@ -667,20 +668,20 @@ async fn main_wait_round_trip(auto_follow_up: bool) {
             calls(
                 "load-0",
                 "describe_tools",
-                |_| json!({"tool_names":["create_subagent"]}),
+                |_| json!({"tool_names":["subagent_manage"]}),
             ),
             calls(
                 "create-0",
-                "create_subagent",
-                |_| json!({"name":"checker","instructions":"Check the supplied values"}),
+                "subagent_manage",
+                |_| json!({"operation":"create","name":"checker","instructions":"Check the supplied values"}),
             ),
-            calls("assign-0", "assign_subagent_task", |body| {
-                json!({"subagent_id":last_tool_result(body)["subagent_id"],"title":"Report the value",
+            calls("assign-0", "subagent_manage_task", |body| {
+                json!({"operation":"assign","subagent_id":last_tool_result(body)["subagent_id"],"title":"Report the value",
                     "details":"The supplied value is 42.","acceptance_criteria":["Report it"]})
             }),
-            calls("wait-0", "wait_subagent_updates", |_| json!({})),
-            calls("finish-0", "update_assigned_task", move |_| {
-                json!({"task_id":*assigned.lock().unwrap(),"state":"done",
+            calls("wait-0", "subagent_wait", |_| json!({})),
+            calls("finish-0", "subagent_report", move |_| {
+                json!({"operation":"update_task","task_id":*assigned.lock().unwrap(),"state":"done",
                     "expected_revision":1,"summary":"The value is 42."})
             }),
             answer("subagent-done"),

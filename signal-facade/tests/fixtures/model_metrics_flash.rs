@@ -105,10 +105,8 @@ async fn live_flash_session_cache_and_tool_continuity() {
 }
 
 async fn flash_task(adapter: AdapterParts, wire: WireProtocol, native: bool) -> [FlashTotals; 3] {
-    use desk_diagnose_core::{
-        capability_disclosure::LOAD_CAPABILITY_DETAILS_TOOL_NAME as LOAD,
-        native_tools::{LoadedTools, NativeTools},
-    };
+    use desk_agent_protocol::tool_names::DESCRIBE_TOOLS as LOAD;
+    use desk_diagnose_core::native_tools::{LoadedTools, NativeTools};
     let salt = now();
     let name = format!("lookup_{salt:x}");
     let field = format!("slot_{:x}", salt.rotate_left(12));

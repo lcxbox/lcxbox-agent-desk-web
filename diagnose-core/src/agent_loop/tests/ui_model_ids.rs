@@ -21,7 +21,7 @@ impl ToolSeam for IdReadTools {
 async fn model_ids_resolve_for_execution_without_rewriting_original_proposal() {
     for _expired in [false, true] {
         let broad = AgentScope {
-            granted: vec![Capability::DesktopUiInspect],
+            granted: vec![Capability::DesktopInspectUi],
             ..scope()
         };
         let sess = MemSession::default();
@@ -38,7 +38,7 @@ async fn model_ids_resolve_for_execution_without_rewriting_original_proposal() {
             "",
             vec![crate::chat::ToolCallRef {
                 id: "prior-read".into(),
-                name: "inspect_desktop_session".into(),
+                name: "desktop_inspect_session".into(),
                 arguments_json: "{}".into(),
             }],
         ));
@@ -52,7 +52,7 @@ async fn model_ids_resolve_for_execution_without_rewriting_original_proposal() {
         let model = ScriptModel {
             turns: RefCell::new(
                 [
-                    tool_use_args("inspect", "inspect_desktop_ui", input),
+                    tool_use_args("inspect", "desktop_inspect_ui", input),
                     answer("done"),
                 ]
                 .into(),
@@ -61,8 +61,8 @@ async fn model_ids_resolve_for_execution_without_rewriting_original_proposal() {
         };
         let tools = IdReadTools(RefCell::new(vec![]));
         let registry = vec![read_tool(
-            "inspect_desktop_ui",
-            Capability::DesktopUiInspect,
+            "desktop_inspect_ui",
+            Capability::DesktopInspectUi,
         )];
         let clock = || "2026-09-11T00:00:00Z".to_string();
         let mut sink = Collector(Rc::new(RefCell::new(String::new())));
@@ -175,7 +175,7 @@ async fn dialog_preview_uses_registered_aliases_before_first_delivery() {
 
 async fn check_dialog_preview(fail: bool) {
     let broad = AgentScope {
-        granted: vec![Capability::DesktopUiInspect],
+        granted: vec![Capability::DesktopInspectUi],
         ..scope()
     };
     let sess = MemSession::default();
@@ -183,15 +183,15 @@ async fn check_dialog_preview(fail: bool) {
         turns: RefCell::new(
             ["inspect", "again"]
                 .into_iter()
-                .map(|id| tool_use_args(id, "inspect_desktop_ui", r#"{"query":"Field"}"#))
+                .map(|id| tool_use_args(id, "desktop_inspect_ui", r#"{"query":"Field"}"#))
                 .chain([answer("done")])
                 .collect(),
         ),
         requests: Rc::default(),
     };
     let registry = vec![read_tool(
-        "inspect_desktop_ui",
-        Capability::DesktopUiInspect,
+        "desktop_inspect_ui",
+        Capability::DesktopInspectUi,
     )];
     if fail {
         sess.fail_next_role.set(Some(ChatRole::Tool));

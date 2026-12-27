@@ -218,7 +218,7 @@ fn collect_tool_message_handles(
 ) {
     // Window titles and control text never establish file capabilities.
     if crate::model_context::tool_history::name(message)
-        == Some(crate::tool_names::INSPECT_DESKTOP_UI)
+        == Some(crate::tool_names::DESKTOP_INSPECT_UI)
     {
         return;
     }
@@ -412,7 +412,7 @@ pub(crate) struct CandidateItem {
 fn fixed_guidance(scope: CandidateScope<'_>) -> &'static str {
     match scope {
         CandidateScope::Directory => {
-            "Pass a directory handle (dN) from this conversation, or call request_directory first."
+            "Pass a directory handle (dN) from this conversation, or call directory_request first."
         }
         CandidateScope::File => {
             "Pass a file handle (fN) from a verified listing, read, creation, or update on this device."
@@ -430,7 +430,7 @@ fn fixed_guidance(scope: CandidateScope<'_>) -> &'static str {
             "Pass a directory handle (dN) belonging to an original root of this change."
         }
         CandidateScope::RestoreOverwrite { .. } => {
-            "Read the conflicted file with read_text_file first, then pass its file handle in overwrite."
+            "Read the conflicted file with file_read_text first, then pass its file handle in overwrite."
         }
     }
 }
@@ -767,7 +767,7 @@ fn detect_schema_field<'a>(
     // First inspect normalized schema_path if present (e.g. "/sources/1/file", "/output/directory").
     if let Some(path) = schema_path {
         let field = pointer_to_field_path(path);
-        if tool == crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL {
+        if tool == crate::tool_names::FILE_RESTORE_CHANGES {
             if field == "change" || field.is_empty() && change.is_none() {
                 return Some(("change".into(), CandidateScope::Change));
             }
@@ -809,7 +809,7 @@ fn detect_schema_field<'a>(
 
     // Fallback: inspect raw input for missing / null / `"null"` / invalid handle fields.
     let obj = input?.as_object()?;
-    if tool == crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL {
+    if tool == crate::tool_names::FILE_RESTORE_CHANGES {
         if !obj
             .get("change")
             .and_then(Value::as_str)
@@ -904,14 +904,14 @@ fn detect_schema_field<'a>(
         }
     }
 
-    if tool == crate::tool_names::INSPECT_FILES
-        || tool == crate::tool_names::SEARCH_TEXT_FILES
+    if tool == crate::tool_names::FILE_LIST
+        || tool == crate::tool_names::FILE_SEARCH_TEXT
         || crate::provider_preflight::ArtifactCallPreflight::supports(tool)
-        || tool == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
+        || tool == crate::tool_names::SKILL_MATERIALIZE_BUNDLE
     {
         let required = matches!(
             tool,
-            crate::tool_names::INSPECT_FILES | crate::tool_names::SEARCH_TEXT_FILES
+            crate::tool_names::FILE_LIST | crate::tool_names::FILE_SEARCH_TEXT
         );
         match obj.get("directory") {
             None if required => return Some(("directory".into(), CandidateScope::Directory)),
@@ -922,7 +922,7 @@ fn detect_schema_field<'a>(
         }
     }
 
-    if tool == crate::tool_names::READ_TEXT_FILE {
+    if tool == crate::tool_names::FILE_READ_TEXT {
         if obj.get("directory").is_some() || obj.get("relative_path").is_some() {
             if !obj
                 .get("directory")
@@ -1042,7 +1042,7 @@ mod tests {
         };
         let receipt = crate::file_handles::tests::observed(
             &mut s,
-            crate::tool_names::INSPECT_FILES,
+            crate::tool_names::FILE_LIST,
             "call-list",
             json!({}),
             json!({"directory_request_id": "root-grant"}),
@@ -1103,7 +1103,7 @@ mod tests {
         // String "null" in required `file` reports ONLY f1, never f2 or file names/paths.
         let bad_call = ToolCall {
             id: "c-bad".into(),
-            name: crate::tool_names::READ_TEXT_FILE.into(),
+            name: crate::tool_names::FILE_READ_TEXT.into(),
             arguments_json: json!({"file": "null"}).to_string(),
         };
         let enriched =
@@ -1124,7 +1124,7 @@ mod tests {
         // Retrying with the suggested f1 passes file_model_input::expand_handles.
         let mut retry_val = json!({"file": f1});
         crate::file_model_input::expand_handles(
-            crate::tool_names::READ_TEXT_FILE,
+            crate::tool_names::FILE_READ_TEXT,
             &mut retry_val,
             &reloaded,
             "device",
@@ -1136,7 +1136,7 @@ mod tests {
         // Nested fields: Office `sources[1].file`.
         let office_bad = ToolCall {
             id: "c-office".into(),
-            name: crate::tool_names::INSPECT_SPREADSHEETS.into(),
+            name: crate::tool_names::SPREADSHEET_INSPECT_FILES.into(),
             arguments_json: json!({"sources": [{"file": f1}, {"file": "bad"}]}).to_string(),
         };
         let office_err = enrich_schema_error(
@@ -1169,7 +1169,7 @@ mod tests {
         let tools = crate::read_tools::ai_agent_read_tool_registry();
         let inspect = tools
             .iter()
-            .find(|t| t.name() == crate::tool_names::INSPECT_FILES)
+            .find(|t| t.name() == crate::tool_names::FILE_LIST)
             .unwrap();
         let relative_path_desc =
             inspect.spec.parameters_schema["properties"]["relative_path"]["description"]
@@ -1182,7 +1182,7 @@ mod tests {
 
         let read_text = tools
             .iter()
-            .find(|t| t.name() == crate::tool_names::READ_TEXT_FILE)
+            .find(|t| t.name() == crate::tool_names::FILE_READ_TEXT)
             .unwrap();
         assert!(
             read_text

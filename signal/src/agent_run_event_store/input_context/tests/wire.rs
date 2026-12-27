@@ -44,8 +44,8 @@ async fn real_object_read_transport_keeps_original_refs_bounds_and_lineage_and_r
         let store = setup("sqlite::memory:").await;
         let object = attach(&store, "first", ObjectKind::TerminalOutput).await;
         let mut params = input("message", vec![object.clone()]);
-        params.current_scope.granted = vec![Capability::TerminalOutputRead];
-        params.read_context.as_mut().unwrap().tool_names = vec!["read_terminal_output".into()];
+        params.current_scope.granted = vec![Capability::TerminalReadOutput];
+        params.read_context.as_mut().unwrap().tool_names = vec!["terminal_read_output".into()];
         let receipt = store.append_user_followup(&params).await.unwrap();
         let later = attach(&store, "not-selected", ObjectKind::TerminalOutput).await;
         let turn = "original-turn";
@@ -207,7 +207,7 @@ async fn real_object_read_transport_keeps_original_refs_bounds_and_lineage_and_r
                     local_ceiling_revision: 1,
                     unattended_command_execution: false,
                     capabilities: vec![ComputerUseCapabilityReadiness {
-                        capability: Capability::TerminalOutputRead,
+                        capability: Capability::TerminalReadOutput,
                         adapter: desk_agent_protocol::computer_use::ComputerUseAdapterRef {
                             kind:
                                 desk_agent_protocol::computer_use::ComputerUseAdapterKind::Terminal,
@@ -255,7 +255,7 @@ async fn real_object_read_transport_keeps_original_refs_bounds_and_lineage_and_r
             .unwrap();
         let call = ToolCall {
             id: "metadata-call".into(),
-            name: "read_terminal_output".into(),
+            name: "terminal_read_output".into(),
             arguments_json: "{}".into(),
         };
         // Seed an owner-approved R1 grant; the transport test must exercise, not

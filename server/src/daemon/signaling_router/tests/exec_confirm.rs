@@ -113,8 +113,8 @@ pub(super) fn authz_block(
 pub(super) fn owner_authz_block() -> AuthorizationBlock {
     let mut block = authz_block(
         vec![
-            Capability::ShellExecReadonly,
-            Capability::ShellExecConfirmed,
+            Capability::CommandRunReadonly,
+            Capability::CommandRunConfirmed,
         ],
         vec![],
         desk_agent_protocol::RiskLevel::Critical,
@@ -143,7 +143,7 @@ pub(super) fn process_list_request() -> serde_json::Value {
 pub(super) async fn injected_scope_authorizes_granted_capability() {
     let (mut ctx, mut rx) = make_ctx_with_rx().await;
     ctx.inbound_authz = Some(authz_block(
-        vec![Capability::ProcessList],
+        vec![Capability::SystemListProcesses],
         vec![],
         desk_agent_protocol::RiskLevel::Low,
     ));
@@ -189,7 +189,7 @@ pub(super) async fn confirm_exec_blocked_above_policy_max_risk() {
     // A safe-template command classifies at some risk; cap max_risk at Low
     // so any ConfirmRequired command above Low is refused by the ceiling.
     ctx.inbound_authz = Some(authz_block(
-        vec![Capability::ShellExecConfirmed],
+        vec![Capability::CommandRunConfirmed],
         vec![],
         desk_agent_protocol::RiskLevel::Low,
     ));
@@ -354,7 +354,7 @@ pub(super) async fn synced_operator_template_still_bound_by_policy_max_risk() {
     use desk_agent_protocol::exec::ExecEffect;
     let (mut ctx, mut rx) = exec_enabled_ctx(true).await;
     ctx.inbound_authz = Some(authz_block(
-        vec![Capability::ShellExecConfirmed],
+        vec![Capability::CommandRunConfirmed],
         vec![],
         desk_agent_protocol::RiskLevel::Low,
     ));
@@ -391,7 +391,7 @@ pub(super) async fn confirm_exec_denied_when_required_capability_not_granted() {
     // Grant only the read-only exec capability, with a risk ceiling high
     // enough that the mutating command is not blocked by max_risk.
     ctx.inbound_authz = Some(authz_block(
-        vec![Capability::ShellExecReadonly],
+        vec![Capability::CommandRunReadonly],
         vec![],
         desk_agent_protocol::RiskLevel::High,
     ));
@@ -425,7 +425,7 @@ pub(super) async fn confirm_exec_allowed_when_required_capability_granted() {
     use desk_agent_protocol::exec::ExecEffect;
     let (mut ctx, mut rx) = exec_enabled_ctx(true).await;
     ctx.inbound_authz = Some(authz_block(
-        vec![Capability::ShellExecConfirmed],
+        vec![Capability::CommandRunConfirmed],
         vec![],
         desk_agent_protocol::RiskLevel::High,
     ));
@@ -490,7 +490,7 @@ pub(super) async fn the_browser_path_always_requests_explicit_confirmation() {
 pub(super) async fn template_only_policy_still_rejects_off_template_command() {
     let (mut ctx, mut rx) = exec_enabled_ctx(true).await;
     ctx.inbound_authz = Some(authz_block(
-        vec![Capability::ShellExecConfirmed],
+        vec![Capability::CommandRunConfirmed],
         vec![],
         desk_agent_protocol::RiskLevel::Critical,
     ));

@@ -117,7 +117,7 @@ pub(super) async fn new_host_with(
                 local_ceiling_revision: 1,
                 unattended_command_execution: false,
                 capabilities: vec![ComputerUseCapabilityReadiness {
-                    capability: Capability::ShellExecConfirmed,
+                    capability: Capability::CommandRunConfirmed,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::Terminal,
                         version: "1".into(),
@@ -140,7 +140,7 @@ pub(super) async fn new_host_with(
     .unwrap();
     let call = ToolCall {
         id: "exempt-host-call".into(),
-        name: "exec_command".into(),
+        name: "command_run".into(),
         arguments_json: arguments.to_string(),
     };
     let mut proposal = ChatMessage::agent_tool_calls(
@@ -181,7 +181,7 @@ pub(super) async fn new_host_with(
         "",
         policy_revision,
         desk_agent_protocol::AgentScope {
-            granted: vec![Capability::ShellExecConfirmed],
+            granted: vec![Capability::CommandRunConfirmed],
             expires_at: None,
             policy_name: None,
         },
@@ -284,11 +284,9 @@ impl Host {
         .with_model_egress_policy(Some(
             desk_diagnose_core::model_egress::ModelEgressPolicy {
                 destination,
-                selected_source_tools: [
-                    desk_diagnose_core::command_confirmation::COMMAND_TOOL.into()
-                ]
-                .into_iter()
-                .collect(),
+                selected_source_tools: [desk_agent_protocol::tool_names::COMMAND_RUN.into()]
+                    .into_iter()
+                    .collect(),
                 export_authorization_id: "exempt-host-export".into(),
                 now_unix_ms: u64::try_from(jiff::Timestamp::now().as_millisecond()).unwrap(),
                 byte_cap: desk_diagnose_core::sink_authorizer::MAX_SINK_BYTES,
@@ -682,7 +680,7 @@ async fn a_template_command_after_a_free_one_runs_exempt_after_the_decision() {
                 local_ceiling_revision: 1,
                 unattended_command_execution: false,
                 capabilities: vec![ComputerUseCapabilityReadiness {
-                    capability: Capability::ShellExecConfirmed,
+                    capability: Capability::CommandRunConfirmed,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::Terminal,
                         version: "1".into(),
@@ -704,7 +702,7 @@ async fn a_template_command_after_a_free_one_runs_exempt_after_the_decision() {
         capture_one_openai_request_with_reply(&listener, |_| {
             let call = |index: u32, id: &str, command: &str| {
                 json!({"index":index,"id":id,"type":"function","function":{
-                    "name":"exec_command","arguments":json!({
+                    "name":"command_run","arguments":json!({
                         "target_ref":"mixed-selected","shell":"bash","command":command,"timeout_ms":1000
                     }).to_string()
                 }})

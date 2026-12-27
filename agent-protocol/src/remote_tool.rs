@@ -185,7 +185,7 @@ mod tests {
                 adapter: Some("lcxbox-openai-tools".into()),
             },
             scope: AgentScope {
-                granted: vec![Capability::SystemInfo],
+                granted: vec![Capability::SystemReadInfo],
                 expires_at: None,
                 policy_name: None,
             },

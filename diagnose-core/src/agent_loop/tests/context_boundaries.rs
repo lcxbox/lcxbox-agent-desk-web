@@ -291,7 +291,7 @@ async fn one_long_turn_can_compress_two_new_prefixes_without_replaying_tools() {
         calls: calls.clone(),
         reply: "x".repeat(11_000 * 4),
     };
-    let registry = vec![read_tool("bulk_read", Capability::SystemInfo)];
+    let registry = vec![read_tool("bulk_read", Capability::SystemReadInfo)];
     let clock = || "2026-06-20T00:00:01Z".to_string();
     let mut dependencies = deps(&sess, &model, &tools, &registry, &clock);
     dependencies.system_prompt = ChatMessage::public_system(
@@ -367,7 +367,7 @@ async fn an_unsendable_compression_candidate_never_advances_the_durable_floor() 
         calls: calls.clone(),
         reply: "x".repeat(15_000 * 4),
     };
-    let registry = vec![read_tool("bulk_read", Capability::SystemInfo)];
+    let registry = vec![read_tool("bulk_read", Capability::SystemReadInfo)];
     let clock = || "2026-06-20T00:00:01Z".to_string();
     let mut dependencies = deps(&sess, &model, &tools, &registry, &clock);
     dependencies.system_prompt = ChatMessage::public_system("system", "Follow the task");
@@ -452,7 +452,7 @@ async fn run_permission_compaction_case(mutation: u8) {
     let (mut initial, providers, mut snapshot) = crate::grant_disclosure::tests::fixture();
     initial.latest_input_seq = 1;
     initial.focus_epoch.input_revision = 1;
-    let descriptor = providers.capability_for_tool("launch_application").unwrap();
+    let descriptor = providers.capability_for_tool("app_launch").unwrap();
     let registry = vec![descriptor.registered_tool()];
     let mut scope = initial.scope_snapshot.clone();
     crate::tool_exposure::extend_candidate_scope(
@@ -473,13 +473,13 @@ async fn run_permission_compaction_case(mutation: u8) {
         .provider_id
         .clone();
     grant.capability_id = descriptor.wire.capability_id.clone();
-    grant.tool_name = "launch_application".into();
+    grant.tool_name = "app_launch".into();
     grant.effect = descriptor.wire.effect;
     grant.risk_tier = CapabilityRiskTier::R3;
     grant.use_policy = CapabilityGrantUsePolicy::OneShotExact;
     grant.canonical_input_digest_sha256 = Some(digest.clone());
     grant.resource_scope = vec![format!("application_input:sha256:{}", "a".repeat(64))];
-    grant.operation_scope = vec!["launch_application".into()];
+    grant.operation_scope = vec!["app_launch".into()];
     initial.permission_requests.push(PermissionRequest {
         input_source: None,
         schema_version: PERMISSION_REQUEST_SCHEMA_VERSION,
@@ -639,7 +639,7 @@ async fn run_permission_compaction_case(mutation: u8) {
         policy: Some(policy),
         action: Some(ToolCall {
             id: "launch".into(),
-            name: "launch_application".into(),
+            name: "app_launch".into(),
             arguments_json: exact.into(),
         }),
         during_summary: if mutation != 0 {
@@ -651,7 +651,7 @@ async fn run_permission_compaction_case(mutation: u8) {
     let inventory = vec![crate::capability_availability::CapabilityAvailability {
         provider_id: tools.snapshot.borrow().grants[0].provider_id.clone(),
         capability_id: descriptor.wire.capability_id.clone(),
-        tool_name: "launch_application".into(),
+        tool_name: "app_launch".into(),
         compiled: true,
         enabled: true,
         connected: true,
@@ -804,7 +804,7 @@ async fn saving_a_new_permission_request_pauses_without_starting_another_model_o
         .unwrap();
     let registry = vec![mutating_tool(
         crate::command_confirmation::COMMAND_TOOL,
-        Capability::ShellExecConfirmed,
+        Capability::CommandRunConfirmed,
     )];
     let inventory = vec![crate::capability_availability::CapabilityAvailability {
         provider_id: providers
@@ -918,7 +918,7 @@ pub(super) fn append_consumed_page(
         "",
         vec![crate::chat::ToolCallRef {
             id: "read".into(),
-            name: crate::conversation_attachment::READ_ATTACHMENT_TOOL.into(),
+            name: crate::tool_names::CONVERSATION_READ_ATTACHMENT.into(),
             arguments_json: serde_json::to_string(&input).unwrap(),
         }],
     ));
@@ -1268,7 +1268,7 @@ async fn an_interactive_command_is_proposed_only_while_the_owner_is_at_hand() {
             .unwrap();
         let registry = vec![mutating_tool(
             crate::command_confirmation::COMMAND_TOOL,
-            Capability::ShellExecConfirmed,
+            Capability::CommandRunConfirmed,
         )];
         let inventory = vec![crate::capability_availability::CapabilityAvailability {
             provider_id: providers

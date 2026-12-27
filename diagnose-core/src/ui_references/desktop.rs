@@ -226,7 +226,7 @@ impl UiReferenceState {
         let Some(identity) = readiness
             .context_references
             .iter()
-            .find(|r| r.capability == desk_agent_protocol::Capability::DesktopUiInspect)
+            .find(|r| r.capability == desk_agent_protocol::Capability::DesktopInspectUi)
             .map(|r| &r.object_ref.snapshot_id)
         else {
             return false;
@@ -381,7 +381,7 @@ impl UiReferenceState {
         call: &ToolCall,
         device: &str,
     ) -> Result<(), crate::ui_model_ids::ResolutionFailure<'_>> {
-        if call.name != "execute_ui_actions" {
+        if call.name != "desktop_run_ui_actions" {
             return Ok(());
         }
         for (index, step) in crate::application_batch::actions(call)?
@@ -475,7 +475,7 @@ mod tests {
             "set_value" => json!({"kind":kind,"params":{"value":"private-draft"}}),
             _ => json!({"kind":kind}),
         };
-        ToolCall{id:"write".into(),name:"execute_ui_actions".into(),arguments_json:json!({
+        ToolCall{id:"write".into(),name:"desktop_run_ui_actions".into(),arguments_json:json!({
             "application":reference("application","owner"),"target":reference("ui_element","item"),"action":action,
             "remaining_steps":[]
         }).to_string()}
@@ -489,7 +489,7 @@ mod tests {
                 ["z", "a"]
                     .map(|id| ToolCallRef {
                         id: id.into(),
-                        name: "inspect_desktop_ui".into(),
+                        name: "desktop_inspect_ui".into(),
                         arguments_json: "{}".into(),
                     })
                     .to_vec(),

@@ -517,7 +517,7 @@ mod tests {
         let label = page.data_envelope.clone().unwrap();
         assert_eq!(
             label.provenance.source_tool_name,
-            crate::conversation_attachment::READ_ATTACHMENT_TOOL
+            crate::tool_names::CONVERSATION_READ_ATTACHMENT
         );
         assert_eq!(
             label.provenance.source_envelope_ids,
@@ -554,7 +554,7 @@ mod tests {
     fn json_paging_uses_short_ids_and_keeps_original_storage_proof() {
         let source = serde_json::json!({"title":"Observed title","url":"https://example.test/a"});
         let history = crate::result_model_ids::tests::evidence(
-            "search_public_web",
+            "web_search",
             "search-call",
             serde_json::json!({"query":"test"}),
             serde_json::json!({"results":[source],"padding":"x".repeat(20000)}),
@@ -642,7 +642,7 @@ mod tests {
             .unwrap();
         let call = crate::chat::ToolCall {
             id: "next".into(),
-            name: super::super::READ_ATTACHMENT_TOOL.into(),
+            name: crate::tool_names::CONVERSATION_READ_ATTACHMENT.into(),
             arguments_json:
                 serde_json::json!({"attachment_id":input.attachment_id,"cursor":cursor}).to_string(),
         };
@@ -946,7 +946,10 @@ mod tests {
     #[test]
     fn image_read_accepts_the_prepared_arguments_of_a_bare_attachment_id() {
         let mut prepared = serde_json::json!({"attachment_id":"visual-1"});
-        crate::model_input::fill_versions(super::super::READ_ATTACHMENT_TOOL, &mut prepared);
+        crate::model_input::fill_versions(
+            crate::tool_names::CONVERSATION_READ_ATTACHMENT,
+            &mut prepared,
+        );
         assert_eq!(prepared["max_bytes"], serde_json::json!(32768));
         let input: Input = serde_json::from_value(prepared).unwrap();
         input.validate_image().unwrap();
@@ -1216,7 +1219,7 @@ mod tests {
 
         let call = crate::chat::ToolCall {
             id: "r2".into(),
-            name: super::super::READ_ATTACHMENT_TOOL.into(),
+            name: crate::tool_names::CONVERSATION_READ_ATTACHMENT.into(),
             arguments_json: serde_json::json!({
                 "attachment_id": input.attachment_id,
                 "cursor": cur1

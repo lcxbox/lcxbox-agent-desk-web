@@ -88,7 +88,7 @@ pub(crate) fn eligible(message: &ChatMessage) -> bool {
     let Some(tool) = name(message) else {
         return false;
     };
-    if tool == "exec_command" {
+    if tool == "command_run" {
         if message.data_envelope.is_none()
             || message.tool_call_id.as_deref().is_none_or(str::is_empty)
         {
@@ -125,22 +125,22 @@ pub(crate) fn eligible(message: &ChatMessage) -> bool {
         && message.background_task_id.is_none()
         && matches!(
             tool,
-            "read_text_file"
-                | "inspect_files"
-                | "search_text_files"
-                | "inspect_desktop_ui"
-                | "read_terminal_output"
-                | "read_process_list"
-                | "read_network_ports"
-                | "read_service_status"
-                | "read_container_list"
-                | "list_applications"
-                | "fetch_public_web_page"
+            "file_read_text"
+                | "file_list"
+                | "file_search_text"
+                | "desktop_inspect_ui"
+                | "terminal_read_output"
+                | "system_list_processes"
+                | "system_list_network_ports"
+                | "system_list_services"
+                | "system_list_containers"
+                | "app_list"
+                | "web_fetch_page"
         )
 }
 
 pub(crate) fn file(message: &ChatMessage) -> Option<FileContentReadOutput> {
-    if name(message) != Some("read_text_file") {
+    if name(message) != Some("file_read_text") {
         return None;
     }
     let desk_agent_protocol::OperationOutput::ReadContext(
@@ -198,7 +198,7 @@ impl ToolHistory {
                 let ranges = source.shown.iter()
                     .map(|r| format!("{}-{}", r.start_line, r.end_line))
                     .collect::<Vec<_>>().join(",");
-                Some(format!("Saved {file} (historical group {}) {id}, shown [{ranges}]. Recall with load_conversation_history(result_message_id).", group + 1))
+                Some(format!("Saved {file} (historical group {}) {id}, shown [{ranges}]. Recall with conversation_load_history(result_message_id).", group + 1))
             })
         })
     }
@@ -527,7 +527,7 @@ pub(crate) fn facts(m: &ChatMessage, refs: &UiReferenceState, replay: &Replay) -
         return None;
     }
     let tool_name = name(m)?;
-    let is_exec = tool_name == "exec_command";
+    let is_exec = tool_name == "command_run";
     if is_exec {
         match m.role {
             ChatRole::Tool => {
@@ -545,7 +545,7 @@ pub(crate) fn facts(m: &ChatMessage, refs: &UiReferenceState, replay: &Replay) -
         return None;
     }
     let mut reserve_host_call = false;
-    let mut value = if tool_name == "fetch_public_web_page" {
+    let mut value = if tool_name == "web_fetch_page" {
         // Parse only non-sensitive metadata: `facts()` runs before redaction,
         // so raw URLs, `sha256`, and excerpt bodies must never be copied here.
         let raw = serde_json::from_str::<Value>(&m.text).ok()?;
@@ -735,7 +735,7 @@ fn allow_partial(tool: &str, arguments: &str, facts: &Value) -> bool {
         return false;
     };
     match tool {
-        "read_text_file" => {
+        "file_read_text" => {
             use desk_agent_protocol::computer_use::TextReadSelection::*;
             matches!(
                 crate::provider_preflight::text_file::read_window::model_selection(args),
@@ -749,9 +749,9 @@ fn allow_partial(tool: &str, arguments: &str, facts: &Value) -> bool {
                 )
             ) && facts["next_start_byte"].is_null()
         }
-        "inspect_files" => facts["has_more"] == false,
-        "search_text_files" => args["output_mode"] != "lines",
-        "exec_command" => args["io_mode"] != "pty" && args["run_in_background"] != true,
+        "file_list" => facts["has_more"] == false,
+        "file_search_text" => args["output_mode"] != "lines",
+        "command_run" => args["io_mode"] != "pty" && args["run_in_background"] != true,
         _ => false,
     }
 }
@@ -759,9 +759,9 @@ fn allow_partial(tool: &str, arguments: &str, facts: &Value) -> bool {
 // Work only on already authorized and redacted text. A unit that cannot
 // stand on its own stays full and is charged by the final wire measurement.
 fn partial_view(tool: &str, projected: &Value, bytes: usize, mut value: Value) -> Option<Value> {
-    value["body"] = "partial; use load_conversation_history for saved content".into();
+    value["body"] = "partial; use conversation_load_history for saved content".into();
     match tool {
-        "read_text_file" if projected["content_utf8"].is_string() => {
+        "file_read_text" if projected["content_utf8"].is_string() => {
             let text = projected["content_utf8"].as_str()?;
             let start = value["lines"][0].as_u64()?;
             let end = value["lines"][1].as_u64()?;
@@ -775,7 +775,7 @@ fn partial_view(tool: &str, projected: &Value, bytes: usize, mut value: Value) -
             value["shown_lines"] = json!([start, next - 1]);
             value["next_saved_line"] = next.into();
         }
-        "exec_command" => {
+        "command_run" => {
             let mut left = bytes;
             for stream in ["stderr", "stdout"] {
                 let Some(text) = projected[stream].as_str().filter(|s| !s.is_empty()) else {
@@ -797,10 +797,10 @@ fn partial_view(tool: &str, projected: &Value, bytes: usize, mut value: Value) -
                 return None;
             }
         }
-        "read_text_file" | "search_text_files" | "inspect_files" => {
+        "file_read_text" | "file_search_text" | "file_list" => {
             let keys: &[&str] = match tool {
-                "read_text_file" => &["matches"],
-                "search_text_files" => &["files"],
+                "file_read_text" => &["matches"],
+                "file_search_text" => &["files"],
                 _ => &["directories", "files"],
             };
             let mut left = bytes;
@@ -811,7 +811,7 @@ fn partial_view(tool: &str, projected: &Value, bytes: usize, mut value: Value) -
                 let mut selected = Vec::new();
                 for row in rows {
                     let mut item = row.clone();
-                    if tool == "search_text_files" {
+                    if tool == "file_search_text" {
                         let hits = row["text"]
                             .as_str()?
                             .lines()
@@ -982,7 +982,7 @@ impl Candidates {
                 m.role == ChatRole::Tool || (m.role == ChatRole::UntrustedOutput && eligible(m))
             });
             let delivered = tool_msgs.clone().all(|m| {
-                (name(m) != Some("inspect_desktop_ui")
+                (name(m) != Some("desktop_inspect_ui")
                     && view.tools.active.contains_key(&m.message_id))
                     || m.sent_model_output.as_ref().is_some_and(|o| o.is_frozen())
             });
@@ -1000,7 +1000,7 @@ impl Candidates {
                 .filter(|m| matches!(m.role, ChatRole::Tool | ChatRole::UntrustedOutput))
             {
                 let id = &m.message_id;
-                if name(m) == Some("inspect_desktop_ui")
+                if name(m) == Some("desktop_inspect_ui")
                     || !eligible(m)
                     || !locator_ids.contains(id.as_str())
                     || view.tools.active.get(id).is_some_and(|d| {
@@ -1173,7 +1173,7 @@ pub(crate) fn release_large_inline_results(
                 .tool_call_id
                 .as_ref()
                 .is_some_and(|cid| protected_calls.contains(cid));
-        if is_protected || name(msg) == Some("inspect_desktop_ui") || !eligible(msg) {
+        if is_protected || name(msg) == Some("desktop_inspect_ui") || !eligible(msg) {
             continue;
         }
         if let Replay::FileOverlap(base_id) = &delivery.replay {
@@ -1232,31 +1232,27 @@ mod tests {
             json!({"ranges":[{"start_line":8,"end_line":10}]}),
             json!({"start_byte":128}),
         ] {
-            assert!(!allow_partial("read_text_file", &args.to_string(), &facts));
+            assert!(!allow_partial("file_read_text", &args.to_string(), &facts));
         }
         assert!(allow_partial(
-            "read_text_file",
+            "file_read_text",
             r#"{"start_line":8}"#,
             &facts
         ));
         assert!(!allow_partial(
-            "read_text_file",
+            "file_read_text",
             "{}",
             &json!({"next_start_byte":50})
         ));
+        assert!(!allow_partial("file_list", "{}", &json!({"has_more":true})));
         assert!(!allow_partial(
-            "inspect_files",
-            "{}",
-            &json!({"has_more":true})
-        ));
-        assert!(!allow_partial(
-            "search_text_files",
+            "file_search_text",
             r#"{"output_mode":"lines"}"#,
             &json!({})
         ));
         let body = json!({"content_utf8":"start\nmiddle\nlast"});
-        assert!(partial_view("read_text_file", &body, 4, facts.clone()).is_none());
-        let fragment = partial_view("read_text_file", &body, 7, facts).unwrap();
+        assert!(partial_view("file_read_text", &body, 4, facts.clone()).is_none());
+        let fragment = partial_view("file_read_text", &body, 7, facts).unwrap();
         assert_eq!(fragment["text_fragment"], "start\n");
         assert_eq!(fragment["shown_lines"], json!([8, 8]));
         assert_eq!(fragment["next_saved_line"], 9);
@@ -1265,16 +1261,16 @@ mod tests {
     #[test]
     fn first_delivery_keeps_separate_tails_hits_and_whole_entries() {
         let streams = json!({"stdout":"abcdefghijklmno","stderr":"retry"});
-        let shown = partial_view("exec_command", &streams, 10, json!({})).unwrap();
+        let shown = partial_view("command_run", &streams, 10, json!({})).unwrap();
         assert_eq!(shown["stderr_tail"], "retry");
         assert_eq!(shown["stdout_tail"], "klmno");
         assert_eq!(shown["stdout_omitted_bytes"], 10);
         let files =
             json!({"files":[{"file":"f1","text":"7-context\n8:hit\n9-context\n--\n11:hit"}]});
-        let shown = partial_view("search_text_files", &files, 128, json!({})).unwrap();
+        let shown = partial_view("file_search_text", &files, 128, json!({})).unwrap();
         assert_eq!(shown["files"][0]["text"], "8:hit\n11:hit");
         let listing = json!({"files":[{"name":"a"},{"name":"a second long entry"}]});
-        let shown = partial_view("inspect_files", &listing, 16, json!({})).unwrap();
+        let shown = partial_view("file_list", &listing, 16, json!({})).unwrap();
         assert_eq!(shown["files"], json!([{"name":"a"}]));
     }
 
@@ -1330,17 +1326,17 @@ mod tests {
     fn allow_partial_uses_io_mode_and_excludes_background_commands() {
         let empty = json!({});
         assert!(allow_partial(
-            "exec_command",
+            "command_run",
             r#"{"command":"ls","io_mode":"non_interactive"}"#,
             &empty
         ));
         assert!(!allow_partial(
-            "exec_command",
+            "command_run",
             r#"{"command":"top","io_mode":"pty"}"#,
             &empty
         ));
         assert!(!allow_partial(
-            "exec_command",
+            "command_run",
             r#"{"command":"sleep 10","run_in_background":true}"#,
             &empty
         ));
@@ -1390,7 +1386,7 @@ mod tests {
                 }),
             }))
             .unwrap();
-        let m = tool_msg("m1", "c1", "exec_command", failed, ToolStatus::Failed);
+        let m = tool_msg("m1", "c1", "command_run", failed, ToolStatus::Failed);
         assert!(eligible(&m));
         let receipt = facts(
             &m,
@@ -1428,7 +1424,7 @@ mod tests {
         let m_pty = tool_msg(
             "m2",
             "c2",
-            "exec_command",
+            "command_run",
             pty.clone(),
             ToolStatus::Completed,
         );
@@ -1437,7 +1433,7 @@ mod tests {
         assert_eq!(pty_receipt["terminal_bytes"], 2048);
         assert_eq!(pty_receipt["truncated"], true);
 
-        let mut bg = tool_msg("m3", "c3", "exec_command", pty, ToolStatus::Completed);
+        let mut bg = tool_msg("m3", "c3", "command_run", pty, ToolStatus::Completed);
         bg.role = ChatRole::UntrustedOutput;
         bg.background_task_id = None;
         assert!(!eligible(&bg));
@@ -1447,7 +1443,7 @@ mod tests {
         let mut running = tool_msg(
             "m4",
             "c4",
-            "exec_command",
+            "command_run",
             r#"{"status":"running"}"#.into(),
             ToolStatus::Running,
         );
@@ -1474,7 +1470,7 @@ mod tests {
                 file_changes: None,
             }))
             .unwrap();
-        let m_unknown = tool_msg("m5", "c5", "exec_command", unknown, ToolStatus::Completed);
+        let m_unknown = tool_msg("m5", "c5", "command_run", unknown, ToolStatus::Completed);
         assert!(facts(&m_unknown, &refs, &Replay::Receipt).is_none());
     }
 
@@ -1500,7 +1496,7 @@ mod tests {
         let m_fetch = tool_msg(
             "f1",
             "cf1",
-            "fetch_public_web_page",
+            "web_fetch_page",
             fetch_json,
             ToolStatus::Completed,
         );
@@ -1528,13 +1524,7 @@ mod tests {
             ),
         ))
         .unwrap();
-        let m_apps = tool_msg(
-            "a1",
-            "ca1",
-            "list_applications",
-            apps,
-            ToolStatus::Completed,
-        );
+        let m_apps = tool_msg("a1", "ca1", "app_list", apps, ToolStatus::Completed);
         let apps_receipt = facts(&m_apps, &refs, &Replay::Receipt).unwrap();
         assert_eq!(apps_receipt["entries"], 0);
         assert_eq!(apps_receipt["enumeration_complete"], false);
@@ -1559,7 +1549,7 @@ mod tests {
         let m_svc = tool_msg(
             "s1",
             "cs1",
-            "read_service_status",
+            "system_list_services",
             svc,
             ToolStatus::Completed,
         );
@@ -1591,7 +1581,7 @@ mod tests {
         let m_term = tool_msg(
             "t1",
             "ct1",
-            "read_terminal_output",
+            "terminal_read_output",
             term,
             ToolStatus::Completed,
         );
@@ -1647,14 +1637,14 @@ mod tests {
         let m_large = tool_msg(
             "big",
             "c-big",
-            "exec_command",
+            "command_run",
             large_exec,
             ToolStatus::Completed,
         );
         let m_small = tool_msg(
             "small",
             "c-small",
-            "exec_command",
+            "command_run",
             small_exec,
             ToolStatus::Completed,
         );
@@ -1788,7 +1778,7 @@ mod tests {
         let m_dep_valid = tool_msg(
             "dep",
             "c-dep",
-            "exec_command",
+            "command_run",
             dep_exec,
             ToolStatus::Completed,
         );
@@ -1859,7 +1849,7 @@ mod tests {
             let cid = format!("mc-{idx}");
             let mut calls = vec![crate::chat::ToolCallRef {
                 id: cid.clone(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: r#"{"command":"cargo build"}"#.into(),
             }];
             if include_non_eligible {
@@ -1900,7 +1890,7 @@ mod tests {
             let mut r = tool_msg(
                 &format!("mr-{idx}"),
                 &cid,
-                "exec_command",
+                "command_run",
                 payload,
                 ToolStatus::Completed,
             );
@@ -1997,7 +1987,7 @@ mod tests {
                 "",
                 vec![crate::chat::ToolCallRef {
                     id: cid.clone(),
-                    name: "exec_command".into(),
+                    name: "command_run".into(),
                     arguments_json: "{}".into(),
                 }],
             );
@@ -2024,7 +2014,7 @@ mod tests {
             let mut r = tool_msg(
                 &format!("mr-{idx}"),
                 &cid,
-                "exec_command",
+                "command_run",
                 payload,
                 ToolStatus::Completed,
             );

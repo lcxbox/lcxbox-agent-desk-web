@@ -44,7 +44,7 @@ describe('periodic resume receipt', () => {
     const receipt = { schedule_id: id, kind: 'conversation_resume', state: 'active', awaiting_decision: false,
         rule: { kind: 'interval', every_seconds: 600, anchor_at: '2026-12-01T00:05:00Z' }, until: { max_runs: 3, end_at: '2026-12-02T00:00:00Z' },
         next_run_at_utc_ms: Date.parse('2026-12-01T00:05:00Z') };
-    const tool = (output: unknown, status: 'ok' | 'failed' | 'running' = 'ok') => ({ callId: 'call', name: 'request_scheduled_task', status, argumentsJson: '{}', output: JSON.stringify(output) });
+    const tool = (output: unknown, status: 'ok' | 'failed' | 'running' = 'ok') => ({ callId: 'call', name: 'schedule_request', status, argumentsJson: '{}', output: JSON.stringify(output) });
     it('reads the creation rule and first run from an enabled periodic receipt', () => {
         expect(periodicReceipt(tool(receipt))).toEqual({ scheduleId: id, everySeconds: 600,
             until: { max_runs: 3, end_at: '2026-12-02T00:00:00Z' }, firstRunAt: '2026-12-01T00:05:00.000Z' });
@@ -56,7 +56,7 @@ describe('periodic resume receipt', () => {
             expect(periodicReceipt(tool(output))).toBeNull();
         expect(periodicReceipt(tool(receipt, 'failed'))).toBeNull();
         expect(periodicReceipt(tool(receipt, 'running'))).toBeNull();
-        expect(periodicReceipt({ ...tool(receipt), name: 'list_scheduled_tasks' })).toBeNull();
+        expect(periodicReceipt({ ...tool(receipt), name: 'schedule_list' })).toBeNull();
         expect(periodicReceipt({ ...tool(receipt), output: 'not json' })).toBeNull();
     });
 });

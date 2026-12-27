@@ -22,13 +22,11 @@ use desk_agent_protocol::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-pub const TOOL: &str = "create_work_directory";
-
 pub(crate) fn tool() -> RegisteredTool {
     RegisteredTool {
         spec: ToolSpec {
-            name: TOOL.into(),
-            description: "Request one exact action to create a new empty child directory and approve only that child for conversation browsing, text search and non-credential text reading. Use the existing absolute canonical parent and one safe name. No parent access, existing directories, shell commands, or subsequent writes are authorized. For an existing directory use request_directory. Wait for the result and use only handles in CURRENT CONVERSATION DIRECTORIES.".into(),
+            name: crate::tool_names::DIRECTORY_CREATE.into(),
+            description: "Request one exact action to create a new empty child directory and approve only that child for conversation browsing, text search and non-credential text reading. Use the existing absolute canonical parent and one safe name. No parent access, existing directories, shell commands, or subsequent writes are authorized. For an existing directory use directory_request. Wait for the result and use only handles in CURRENT CONVERSATION DIRECTORIES.".into(),
             parameters_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -40,7 +38,7 @@ pub(crate) fn tool() -> RegisteredTool {
                 }
             }),
         },
-        required_device_capability: Some(Capability::WorkDirectoryCreateConfirmed),
+        required_device_capability: Some(Capability::DirectoryCreateConfirmed),
         effect: ToolEffect::Mutating,
     }
 }
@@ -314,11 +312,9 @@ pub(crate) fn decide(
     {
         return;
     }
-    let Some(item) = request
-        .items
-        .iter()
-        .find(|i| i.tool_name == TOOL && i.resource_scope == intent.scope())
-    else {
+    let Some(item) = request.items.iter().find(|i| {
+        i.tool_name == crate::tool_names::DIRECTORY_CREATE && i.resource_scope == intent.scope()
+    }) else {
         return;
     };
     let Some(result) = event.items.iter().find(|d| d.item_id == item.item_id) else {
@@ -469,7 +465,7 @@ pub fn eligible(
 ) -> bool {
     matches!(receipt.output, Some(ComputerActionOutput::WorkDirectory(_)))
         && receipt.result == ComputerActionResultClass::Verified
-        && grant.tool_name == TOOL
+        && grant.tool_name == crate::tool_names::DIRECTORY_CREATE
         && grant.revoked_at_unix_ms.is_none()
         && desk_utils::datetime::parse_rfc3339(deadline)
             .is_ok_and(|t| t.as_millisecond() > now as i64)
@@ -514,7 +510,7 @@ mod tests {
             "device",
             1,
             AgentScope {
-                granted: vec![Capability::WorkDirectoryCreateConfirmed],
+                granted: vec![Capability::DirectoryCreateConfirmed],
                 expires_at: None,
                 policy_name: None,
             },
@@ -636,7 +632,7 @@ mod tests {
             let input =
                 parse(&ToolCall {
                     id: "create".into(),
-                    name: TOOL.into(),
+                    name: crate::tool_names::DIRECTORY_CREATE.into(),
                     arguments_json:
                         json!({"parent_path": path, "name": "reports", "purpose": "Report"})
                             .to_string(),
@@ -653,7 +649,7 @@ mod tests {
         let (session, _) = fixture();
         let call = ToolCall {
             id: "create".into(),
-            name: TOOL.into(),
+            name: crate::tool_names::DIRECTORY_CREATE.into(),
             arguments_json: serde_json::to_string(&session.work_directory.as_ref().unwrap().input)
                 .unwrap(),
         };

@@ -6,7 +6,7 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({
     t: (key: string, options?: { target?: string }) => options?.target ? `${key}: ${options.target}` : key,
 }) }));
 const item = (overrides: Partial<GrantRequestItemDto> = {}): GrantRequestItemDto => ({
-    itemId: 'read', providerId: 'desktop.session', toolName: 'inspect_desktop_session',
+    itemId: 'read', providerId: 'desktop.session', toolName: 'desktop_inspect_session',
     reason: 'Inspect selected device', expectedEffect: 'read_device', resourceScope: ['target:a', 'target:b'],
     operationScope: ['observe'], exportDestinations: [], suggestedMaxUses: 2,
     ...overrides,
@@ -20,7 +20,7 @@ describe('shared permission review', () => {
     it('displays the bounded table preview and the exact input in the disclosure', () => {
         const inputJson = '{"table":{"columns":["code"],"rows":[["001"],["002"]]}}';
         render(<AgentPermissionRequest request={request([item({
-            toolName: 'create_workbook', expectedEffect: 'write_artifact', suggestedMaxUses: 1,
+            toolName: 'spreadsheet_create_file', expectedEffect: 'write_artifact', suggestedMaxUses: 1,
             tableConfirmation: { fileName: 'summary.xlsx', rows: 2, columns: 1, sample: [['code'], ['001']], inputJson },
         })])} canDecide onDecide={vi.fn()} />);
         expect(screen.getByText('summary.xlsx')).toBeInTheDocument();
@@ -30,8 +30,28 @@ describe('shared permission review', () => {
         expect(screen.getByText(inputJson)).toBeInTheDocument();
     });
 
+    it('renders previewId and formulaCell without fabricating zero rows or columns', () => {
+        const inputJson = '{"preview_id":"prev-1","file_name":"formula.xlsx"}';
+        render(<AgentPermissionRequest request={request([item({
+            toolName: 'spreadsheet_create_file', expectedEffect: 'write_artifact', suggestedMaxUses: 1,
+            tableConfirmation: {
+                fileName: 'formula.xlsx',
+                previewId: 'prev-1',
+                formulaCell: { targetCell: 'Merged!C2', formula: '=SUM(Merged!A2:B2)', locale: 'en-US-a1' },
+                rows: null,
+                columns: null,
+                sample: [],
+                inputJson,
+            },
+        })])} canDecide onDecide={vi.fn()} />);
+        expect(screen.getByText('formula.xlsx')).toBeInTheDocument();
+        expect(screen.getByText('preview_id: prev-1')).toBeInTheDocument();
+        expect(screen.getByText('Merged!C2: =SUM(Merged!A2:B2)')).toBeInTheDocument();
+        expect(screen.queryByText(/pages\.aiAgent\.artifact\.rows/)).toBeNull();
+    });
+
     it('shows the work directory and consequences and blocks a missing review', () => {
-        const value = item({ toolName: 'create_work_directory', expectedEffect: 'write_artifact', suggestedMaxUses: 1 });
+        const value = item({ toolName: 'directory_create', expectedEffect: 'write_artifact', suggestedMaxUses: 1 });
         const { rerender } = render(<AgentPermissionRequest request={request([value])} canDecide onDecide={vi.fn()} />);
         expect(screen.getByRole('checkbox', { name: 'pages.aiAgent.permissionItemToggle' })).toBeDisabled();
         rerender(<AgentPermissionRequest request={request([{ ...value,
@@ -45,13 +65,13 @@ describe('shared permission review', () => {
 
     it('shows the host-selected device for a screen read approval', () => {
         render(<AgentPermissionRequest request={request([item({
-            toolName: 'read_current_screen', expectedEffect: 'capture_screen', selectedReadDeviceRef: 'mac-a',
+            toolName: 'desktop_capture_screen', expectedEffect: 'capture_screen', selectedReadDeviceRef: 'mac-a',
         })])} canDecide onDecide={vi.fn()} />);
         expect(screen.getByText(/permissionReadTarget: mac-a/)).toBeInTheDocument();
     });
     it('shows host expiry reuse and omits the counted-use control for web reads', () => {
         const onDecide = vi.fn().mockResolvedValue(true);
-        const value = request([item({ toolName: 'fetch_public_web_page', providerId: 'web.research',
+        const value = request([item({ toolName: 'web_fetch_page', providerId: 'web.fetch',
             expectedEffect: 'read_external', resourceScope: ['external_web_host:example.com'],
             operationScope: ['fetch_public_web'], suggestedMaxUses: 1 })]);
         render(<AgentPermissionRequest request={value} canDecide onDecide={onDecide} />);
@@ -76,7 +96,7 @@ describe('shared permission review', () => {
             },
         } as PermissionRequestDto;
         render(<AgentPermissionRequest request={value} canDecide={false} onDecide={vi.fn()} />);
-        fireEvent.click(screen.getByRole('button', { name: /inspect_desktop_session/ }));
+        fireEvent.click(screen.getByRole('button', { name: /desktop_inspect_session/ }));
         expect(screen.getByText('pages.aiAgent.permissionDecisionSource.ai_approval')).toBeInTheDocument();
         expect(screen.getByText(/pages.aiAgent.permissionItemOutcome.(denied|fault)/)).toBeInTheDocument();
         expect(screen.getByText(/The request includes unrelated files/)).toBeInTheDocument();
@@ -92,7 +112,7 @@ describe('shared permission review', () => {
             },
         } as PermissionRequestDto;
         render(<AgentPermissionRequest request={value} canDecide={false} onDecide={onDecide} />);
-        fireEvent.click(screen.getByRole('button', { name: /inspect_desktop_session/ }));
+        fireEvent.click(screen.getByRole('button', { name: /desktop_inspect_session/ }));
         expect(screen.getByText('pages.aiAgent.permissionDecisionSource.system')).toBeInTheDocument();
         expect(screen.getByText(/pages.aiAgent.permissionSystemReason.approval_timeout/)).toBeInTheDocument();
         expect(screen.getByText(/pages.aiAgent.permissionItemOutcome.(denied|fault)/)).toBeInTheDocument();
@@ -107,15 +127,15 @@ describe('shared permission review', () => {
             },
         } as PermissionRequestDto;
         render(<AgentPermissionRequest request={value} canDecide={false} onDecide={vi.fn()} />);
-        for (const button of screen.getAllByRole('button', { name: /inspect_desktop_session/ })) fireEvent.click(button);
+        for (const button of screen.getAllByRole('button', { name: /desktop_inspect_session/ })) fireEvent.click(button);
         expect(screen.getByText('pages.aiAgent.permissionDecisionSource.mixed_review')).toBeInTheDocument();
         expect(screen.getByText(/permissionItemOutcome.approved/)).toBeInTheDocument();
         expect(screen.getByText(/permissionItemOutcome.fault/)).toBeInTheDocument();
         expect(screen.getByText(/permissionSystemReason.approval_provider/)).toBeInTheDocument();
     });
     it.each([
-        ['execute_ui_actions', 'ui:scroll'],
-        ['send_background_input', 'background_input:scroll'],
+        ['desktop_run_ui_actions', 'ui:scroll'],
+        ['desktop_send_background_input', 'background_input:scroll'],
     ])('preserves the %s scroll authority when approving', (toolName, operation) => {
         const onDecide = vi.fn().mockResolvedValue(true);
         const value = request([item({ itemId: 'app', toolName, expectedEffect: 'mutate_application',
@@ -130,7 +150,7 @@ describe('shared permission review', () => {
     });
     it.each(['set_value', 'set_range_value', 'set_expanded'] as const)('shows the observed application and allows narrowing approval to %s', (action) => {
         const onDecide = vi.fn().mockResolvedValue(true);
-        const value = request([item({ itemId: 'app', toolName: 'execute_ui_actions', expectedEffect: 'mutate_application',
+        const value = request([item({ itemId: 'app', toolName: 'desktop_run_ui_actions', expectedEffect: 'mutate_application',
             resourceScope: ['ui_application:sha256:opaque'], operationScope: ['ui:invoke', `ui:${action}`], suggestedMaxUses: 8,
             applicationScope: { application: { token: 'app', snapshot_id: 'apps', object_kind: 'application' }, application_name: 'Calendar', actions: ['invoke', action] },
         })]);
@@ -144,7 +164,7 @@ describe('shared permission review', () => {
     });
     it('shows background input scope and narrows actions independently of semantic UI', () => {
         const onDecide = vi.fn().mockResolvedValue(true);
-        const value = request([item({ itemId: 'app', toolName: 'send_background_input', expectedEffect: 'mutate_application',
+        const value = request([item({ itemId: 'app', toolName: 'desktop_send_background_input', expectedEffect: 'mutate_application',
             resourceScope: ['ui_application:sha256:opaque'], operationScope: ['background_input:click', 'background_input:type_text'], suggestedMaxUses: 8,
             applicationScope: { application: { token: 'app', snapshot_id: 'apps', object_kind: 'application' }, application_name: 'Calendar', actions: ['click', 'type_text'] },
         })]);
@@ -158,15 +178,15 @@ describe('shared permission review', () => {
     });
     it('rejects native UI approval without an application scope', () => {
         const onDecide = vi.fn().mockResolvedValue(true);
-        render(<AgentPermissionRequest request={request([item({ toolName: 'execute_ui_actions', expectedEffect: 'mutate_application' })])} canDecide onDecide={onDecide} />);
+        render(<AgentPermissionRequest request={request([item({ toolName: 'desktop_run_ui_actions', expectedEffect: 'mutate_application' })])} canDecide onDecide={onDecide} />);
         expect(screen.getByText('pages.aiAgent.applicationUiScopeMissing')).toBeInTheDocument();
         fireEvent.click(submit());
         expect(onDecide.mock.calls[0][1][0].decision).toBe('deny');
     });
     it('submits narrowed scope and explicit denial for missing action reviews', () => {
         const onDecide = vi.fn().mockResolvedValue(true);
-        const value = request([item(), item({ itemId: 'command', toolName: 'exec_command' }),
-            item({ itemId: 'file', toolName: 'delete_text_file' }), item({ itemId: 'output', toolName: 'execute_wayland_output_input', expectedEffect: 'input_fallback' })]);
+        const value = request([item(), item({ itemId: 'command', toolName: 'command_run' }),
+            item({ itemId: 'file', toolName: 'file_delete_text' }), item({ itemId: 'output', toolName: 'desktop_send_output_input', expectedEffect: 'input_fallback' })]);
         render(<AgentPermissionRequest request={value} canDecide onDecide={onDecide} />);
         fireEvent.click(screen.getByRole('checkbox', { name: 'target:b' }));
         fireEvent.click(submit());
@@ -178,9 +198,9 @@ describe('shared permission review', () => {
     it('discloses and selects action reads while allowing explicit read denial', () => {
         const onDecide = vi.fn().mockResolvedValue(true);
         const value = request([
-            item({ itemId: 'action', toolName: 'execute_ui_actions', expectedEffect: 'mutate_application', suggestedMaxUses: 1, applicationScope: { application: { token: 'app', snapshot_id: 'apps', object_kind: 'application' }, application_name: 'Calendar', actions: ['invoke'] } }),
-            item({ itemId: 'included-inspect_desktop_session', toolName: 'inspect_desktop_session', suggestedMaxUses: 16 }),
-            item({ itemId: 'included-inspect_desktop_ui', toolName: 'inspect_desktop_ui', suggestedMaxUses: 16 }),
+            item({ itemId: 'action', toolName: 'desktop_run_ui_actions', expectedEffect: 'mutate_application', suggestedMaxUses: 1, applicationScope: { application: { token: 'app', snapshot_id: 'apps', object_kind: 'application' }, application_name: 'Calendar', actions: ['invoke'] } }),
+            item({ itemId: 'included-desktop_inspect_session', toolName: 'desktop_inspect_session', suggestedMaxUses: 16 }),
+            item({ itemId: 'included-desktop_inspect_ui', toolName: 'desktop_inspect_ui', suggestedMaxUses: 16 }),
         ]);
         render(<AgentPermissionRequest request={value} canDecide onDecide={onDecide} />);
         expect(screen.getByText('pages.aiAgent.permissionIncludedDesktopReads')).toBeInTheDocument();
@@ -189,7 +209,7 @@ describe('shared permission review', () => {
         const toggles = screen.getAllByRole('checkbox', { name: 'pages.aiAgent.permissionItemToggle' });
         fireEvent.click(toggles[2]);
         fireEvent.click(submit());
-        expect(onDecide.mock.calls[1][1][2]).toEqual({ itemId: 'included-inspect_desktop_ui', decision: 'deny' });
+        expect(onDecide.mock.calls[1][1][2]).toEqual({ itemId: 'included-desktop_inspect_ui', decision: 'deny' });
     });
     it('shows bounded browser action confirmation without exposing form values', () => {
         const onDecide = vi.fn().mockResolvedValue(true);
@@ -241,9 +261,9 @@ describe('shared permission review', () => {
     });
     describe('interactive command', () => {
         const pty = () => request([item({
-            itemId: 'command', toolName: 'exec_command', providerId: 'system.command',
-            expectedEffect: 'execute_command', resourceScope: ['command_input:sha256:x'],
-            operationScope: ['exec_command'], suggestedMaxUses: 1,
+            itemId: 'command', toolName: 'command_run', providerId: 'command.exec',
+            expectedEffect: 'run_command', resourceScope: ['command_input:sha256:x'],
+            operationScope: ['command_run'], suggestedMaxUses: 1,
             commandConfirmation: {
                 command: 'sudo docker ps', shell: 'bash', cwd: null, targetDeviceId: 'd',
                 targetSessionId: 'host:1', timeoutMs: 1000, maxStdoutBytes: 1, maxStderrBytes: 1,
@@ -282,9 +302,9 @@ describe('shared permission review', () => {
         const input = `command_input:sha256:${'a'.repeat(64)}`;
         const plan = `command_plan:sha256:${'b'.repeat(64)}`;
         const command = () => request([item({
-            itemId: 'command', toolName: 'exec_command', providerId: 'system.command',
-            expectedEffect: 'execute_command', resourceScope: ['target:current_device', input, plan],
-            operationScope: ['exec_command'], suggestedMaxUses: 1,
+            itemId: 'command', toolName: 'command_run', providerId: 'command.exec',
+            expectedEffect: 'run_command', resourceScope: ['target:current_device', input, plan],
+            operationScope: ['command_run'], suggestedMaxUses: 1,
             commandConfirmation: {
                 command: 'Get-Process', shell: 'powershell', cwd: null, targetDeviceId: 'd',
                 targetSessionId: 'host:1', timeoutMs: 1000, maxStdoutBytes: 1, maxStderrBytes: 1,
@@ -306,14 +326,14 @@ describe('shared permission review', () => {
             expect(screen.getByRole('checkbox', { name: 'target:current_device' })).toBeChecked();
             // The single operation only names the tool: shown once, as the tool.
             expect(screen.getByText('target:current_device', { selector: 'p' })).toBeInTheDocument();
-            expect(screen.queryByText(/exec_command · exec_command/)).toBeNull();
+            expect(screen.queryByText(/command_run · command_run/)).toBeNull();
             expect(screen.queryByText('pages.aiAgent.permissionOperationScope')).toBeNull();
         });
         it('submits the hidden fingerprints with the approval, even after narrowing the visible scope', () => {
             const onDecide = vi.fn().mockResolvedValue(true);
             const { unmount } = render(<AgentPermissionRequest request={command()} canDecide onDecide={onDecide} />);
             fireEvent.click(submit());
-            expect(onDecide.mock.calls[0][1][0]).toMatchObject({ decision: 'approve', resource_scope: ['target:current_device', input, plan], operation_scope: ['exec_command'] });
+            expect(onDecide.mock.calls[0][1][0]).toMatchObject({ decision: 'approve', resource_scope: ['target:current_device', input, plan], operation_scope: ['command_run'] });
             unmount();
             onDecide.mockClear();
             render(<AgentPermissionRequest request={command()} canDecide onDecide={onDecide} />);
@@ -337,7 +357,7 @@ describe('shared permission review', () => {
         });
     });
     it('shows a command restore review and denies the restore when the review is missing', async () => {
-        const restore = { itemId: 'restore', providerId: 'file.text', toolName: 'restore_changes', expectedEffect: 'write_artifact' as const,
+        const restore = { itemId: 'restore', providerId: 'file.text', toolName: 'file_restore_changes', expectedEffect: 'write_artifact' as const,
             resourceScope: [], operationScope: [] };
         const file = {path:'a.txt', rootLabel:'grant-1', authorizationSource:'directory_grant' as const, action:'rewrite_previous', overwrite:true, readCallId:'read', expectedSha256:'a'.repeat(64)};
         const review = {sourceResultCallId:'call-exec', fileCount:1, files:[file], oneShot:true};
@@ -358,7 +378,7 @@ describe('shared permission review', () => {
     });
     it('shows a skill bundle materialize summary and denies approval when summary is missing', () => {
         const materializeItem = {
-            itemId: 'mat', providerId: 'file.artifact', toolName: 'materialize_skill_bundle',
+            itemId: 'mat', providerId: 'file.artifact', toolName: 'skill_materialize_bundle',
             expectedEffect: 'write_artifact' as const, resourceScope: ['object:file_dir'], operationScope: ['write_artifact'],
             suggestedMaxUses: 1,
         };

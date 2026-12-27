@@ -9,8 +9,8 @@ fn service() -> crate::session::ActionIdentity {
 
 fn registry() -> Vec<RegisteredTool> {
     let mut reg = vec![
-        mutating_tool("exec_command", Capability::ShellExecConfirmed),
-        read_tool("read_sys", Capability::SystemInfo),
+        mutating_tool("command_run", Capability::CommandRunConfirmed),
+        read_tool("read_sys", Capability::SystemReadInfo),
     ];
     reg.extend(crate::wait_tools::wait_tool_registry());
     reg
@@ -74,7 +74,7 @@ async fn an_explicit_background_command_is_a_service_that_does_not_hold_completi
             [
                 tool_use_args(
                     "c1",
-                    "exec_command",
+                    "command_run",
                     r#"{"shell":"bash","command":"npm run dev","run_in_background":true}"#,
                 ),
                 answer("the dev server is running"),
@@ -116,21 +116,27 @@ async fn an_explicit_background_command_is_a_service_that_does_not_hold_completi
         receipt["next_step"]
             .as_str()
             .unwrap()
-            .contains("read_task_output")
+            .contains("command_read_output")
     );
     // The next step offers reading and stopping the service but nothing to
     // wait for.
     let next = advertised(&model, 1);
-    assert!(next.contains(&"read_task_output".to_string()), "{next:?}");
-    assert!(next.contains(&"stop_task".to_string()), "{next:?}");
-    assert!(!next.contains(&"wait_for_task".to_string()), "{next:?}");
+    assert!(
+        next.contains(&"command_read_output".to_string()),
+        "{next:?}"
+    );
+    assert!(next.contains(&"command_stop".to_string()), "{next:?}");
+    assert!(
+        !next.contains(&"background_wait_task".to_string()),
+        "{next:?}"
+    );
 }
 
 #[tokio::test]
 async fn a_command_past_the_foreground_threshold_still_holds_completion() {
     let sess = MemSession::default();
     let model = ScriptModel {
-        turns: RefCell::new([tool_use("c1", "exec_command"), answer("running")].into()),
+        turns: RefCell::new([tool_use("c1", "command_run"), answer("running")].into()),
         requests: Rc::new(RefCell::new(vec![])),
     };
     let scripted = tools(vec![ExecOutcome::Dispatched(service())]);
@@ -151,7 +157,7 @@ async fn a_command_past_the_foreground_threshold_still_holds_completion() {
     assert!(crate::goal_continuation::completion_pending(
         saved, "control"
     ));
-    assert!(advertised(&model, 1).contains(&"wait_for_task".to_string()));
+    assert!(advertised(&model, 1).contains(&"background_wait_task".to_string()));
 }
 
 #[tokio::test]
@@ -166,12 +172,12 @@ async fn waiting_for_a_service_is_refused_while_a_command_beside_it_is_awaited()
             [
                 tool_use_args(
                     "w1",
-                    "wait_for_task",
+                    "background_wait_task",
                     r#"{"background_task_id":"exec_service"}"#,
                 ),
                 tool_use_args(
                     "w2",
-                    "wait_for_task",
+                    "background_wait_task",
                     r#"{"background_task_id":"exec_command_task"}"#,
                 ),
                 answer("done"),
@@ -210,7 +216,7 @@ async fn waiting_for_a_service_is_refused_while_a_command_beside_it_is_awaited()
     // The command settled; the service keeps running and no longer offers a wait.
     assert!(saved.execution_state.task("exec_command_task").is_none());
     assert!(saved.execution_state.is_background_task("exec_service"));
-    assert!(!advertised(&model, 2).contains(&"wait_for_task".to_string()));
+    assert!(!advertised(&model, 2).contains(&"background_wait_task".to_string()));
 }
 
 #[tokio::test]
@@ -234,7 +240,7 @@ async fn read_task_output_records_the_device_output_as_the_call_result() {
             [
                 tool_use_args(
                     "r1",
-                    "read_task_output",
+                    "command_read_output",
                     r#"{"background_task_id":"exec_service","max_bytes":1024}"#,
                 ),
                 answer("it is ready"),
@@ -265,7 +271,7 @@ async fn read_task_output_records_the_device_output_as_the_call_result() {
     .unwrap();
     assert_eq!(
         *scripted.task_calls.borrow(),
-        vec![("read_task_output".into(), "exec_service".into(), 1024)]
+        vec![("command_read_output".into(), "exec_service".into(), 1024)]
     );
     let saved = sess.inner.borrow();
     let saved = saved.as_ref().unwrap();
@@ -287,7 +293,7 @@ async fn a_settled_stop_is_the_call_result_and_acked_after_the_whole_group() {
             "",
             vec![ToolCallRef {
                 id: "start".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: r#"{"run_in_background":true}"#.into(),
             }],
         ));
@@ -303,7 +309,7 @@ async fn a_settled_stop_is_the_call_result_and_acked_after_the_whole_group() {
     }
     let mut group = tool_use_args(
         "s1",
-        "stop_task",
+        "command_stop",
         r#"{"background_task_id":"exec_service"}"#,
     );
     group.tool_calls.push(ToolCall {
@@ -369,7 +375,7 @@ async fn a_turn_that_cannot_start_mutations_can_still_stop_a_service() {
             [
                 tool_use_args(
                     "s1",
-                    "stop_task",
+                    "command_stop",
                     r#"{"background_task_id":"exec_service"}"#,
                 ),
                 answer("stop requested"),
@@ -398,11 +404,11 @@ async fn a_turn_that_cannot_start_mutations_can_still_stop_a_service() {
     .await
     .unwrap();
     let first = advertised(&model, 0);
-    assert!(!first.contains(&"exec_command".to_string()), "{first:?}");
-    assert!(first.contains(&"stop_task".to_string()), "{first:?}");
+    assert!(!first.contains(&"command_run".to_string()), "{first:?}");
+    assert!(first.contains(&"command_stop".to_string()), "{first:?}");
     assert_eq!(
         *scripted.task_calls.borrow(),
-        vec![("stop_task".into(), "exec_service".into(), 0)]
+        vec![("command_stop".into(), "exec_service".into(), 0)]
     );
     let saved = sess.inner.borrow();
     let saved = saved.as_ref().unwrap();
@@ -429,12 +435,12 @@ async fn a_scheduled_turn_refuses_a_background_command_before_dispatch() {
                 [
                     tool_use_args(
                         "c1",
-                        "exec_command",
+                        "command_run",
                         r#"{"shell":"bash","command":"npm run dev","run_in_background":true}"#,
                     ),
                     tool_use_args(
                         "c2",
-                        "exec_command",
+                        "command_run",
                         r#"{"shell":"bash","command":"npm test","timeout_ms":1000}"#,
                     ),
                     answer("done"),
@@ -478,7 +484,7 @@ async fn a_scheduled_turn_refuses_a_background_command_before_dispatch() {
 /// task is tracked any more, the conversation still names it.
 fn settled_session() -> MemSession {
     settled_session_of(&[(
-        "exec_command",
+        "command_run",
         r#"{"shell":"bash","command":"npm run dev","run_in_background":true}"#,
         "exec_service",
     )])
@@ -526,12 +532,12 @@ fn settled_session_of(calls: &[(&str, &str, &str)]) -> MemSession {
 #[tokio::test]
 async fn read_task_output_is_offered_for_a_finished_command_task_only() {
     let provider = (
-        crate::tool_names::INSPECT_FILES,
+        crate::tool_names::FILE_LIST,
         r#"{"path":"/var/log"}"#,
         "read_files",
     );
     let command = (
-        "exec_command",
+        "command_run",
         r#"{"shell":"bash","command":"npm run dev","run_in_background":true}"#,
         "exec_service",
     );
@@ -555,7 +561,7 @@ async fn read_task_output_is_offered_for_a_finished_command_task_only() {
         .unwrap();
         let first = advertised(&model, 0);
         assert_eq!(
-            first.contains(&"read_task_output".to_string()),
+            first.contains(&"command_read_output".to_string()),
             offered,
             "{calls:?}: {first:?}"
         );
@@ -582,7 +588,7 @@ async fn the_next_turn_reads_the_output_of_a_finished_command() {
             [
                 tool_use_args(
                     "r1",
-                    "read_task_output",
+                    "command_read_output",
                     r#"{"background_task_id":"exec_service"}"#,
                 ),
                 answer("the port was taken"),
@@ -612,12 +618,15 @@ async fn the_next_turn_reads_the_output_of_a_finished_command() {
     .await
     .unwrap();
     let first = advertised(&model, 0);
-    assert!(first.contains(&"read_task_output".to_string()), "{first:?}");
-    assert!(!first.contains(&"stop_task".to_string()), "{first:?}");
+    assert!(
+        first.contains(&"command_read_output".to_string()),
+        "{first:?}"
+    );
+    assert!(!first.contains(&"command_stop".to_string()), "{first:?}");
     assert_eq!(
         *scripted.task_calls.borrow(),
         vec![(
-            "read_task_output".into(),
+            "command_read_output".into(),
             "exec_service".into(),
             crate::wait_tools::DEFAULT_TASK_OUTPUT_BYTES
         )]
@@ -672,7 +681,7 @@ async fn the_largest_read_is_delivered_whole_lines_first() {
             [
                 tool_use_args(
                     "r1",
-                    "read_task_output",
+                    "command_read_output",
                     r#"{"background_task_id":"exec_service","max_bytes":32768}"#,
                 ),
                 answer("serving"),
@@ -752,7 +761,7 @@ async fn a_full_read_saves_the_original_receipt_before_acknowledging() {
     .0;
     let mut group = tool_use_args(
         "r1",
-        "read_task_output",
+        "command_read_output",
         r#"{"background_task_id":"exec_service"}"#,
     );
     group.tool_calls.push(ToolCall {

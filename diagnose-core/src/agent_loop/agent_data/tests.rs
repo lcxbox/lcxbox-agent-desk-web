@@ -95,7 +95,7 @@ impl MemorySeam for Store {
     ) -> Result<CurrentMemoryBlock, AgentError> {
         unreachable!()
     }
-    async fn read_memories(
+    async fn memory_read(
         &self,
         _: AgentDataCall<'_>,
         request: &MemoryReadRequest,
@@ -110,14 +110,14 @@ impl MemorySeam for Store {
             projection: None,
         })
     }
-    async fn search_memories(
+    async fn memory_search(
         &self,
         _: AgentDataCall<'_>,
         _: &MemorySearchRequest,
     ) -> Result<AgentDataRead<MemorySearchResult>, AgentError> {
         unreachable!()
     }
-    async fn read_memory_history(
+    async fn memory_read_history(
         &self,
         _: AgentDataCall<'_>,
         request: &MemoryHistoryRequest,
@@ -149,19 +149,19 @@ impl MemorySeam for Store {
             projection: None,
         })
     }
-    async fn read_memory_source(
+    async fn memory_read_source(
         &self,
         _: AgentDataCall<'_>,
         _: &str,
     ) -> Result<AgentDataRead<AgentSourceResolution>, AgentError> {
         Err(invalid(
-            "Requested memory evidence is unavailable; use read_conversation for history sources.",
+            "Requested memory evidence is unavailable; use conversation_read for history sources.",
         ))
     }
 }
 #[async_trait(?Send)]
 impl MemoryMutationSeam for Store {
-    async fn manage_memory(
+    async fn memory_manage(
         &self,
         _: AgentDataCall<'_>,
         _: &MemoryWriteRequest,
@@ -185,7 +185,7 @@ impl MemoryMutationSeam for Store {
         if self.unobserved {
             return Ok(
                 crate::ai_agent::seam::MemoryForgetOutcome::UnobservedTarget {
-                    message: "Cannot forget an unobserved memory target; call read_memories first."
+                    message: "Cannot forget an unobserved memory target; call memory_read first."
                         .into(),
                 },
             );
@@ -303,7 +303,7 @@ async fn exercise(stale: bool, exposed: bool, prior: u32) {
     session.current_turn_id = Some("turn".into());
     session.latest_input_seq = 1;
     session.input_revision = 1;
-    let calls = ["a", "b"].map(|id| ToolCall { id: id.into(), name: data_tools::MANAGE_MEMORIES.into(),
+    let calls = ["a", "b"].map(|id| ToolCall { id: id.into(), name: crate::tool_names::MEMORY_MANAGE.into(),
         arguments_json: serde_json::json!({"operation":"forget", "memory_id":crate::native_ids::stable(crate::native_ids::Kind::Memory, &id), "expected_revision":1}).to_string() });
     session.conversation.push(
         ChatMessage::agent_tool_calls(
@@ -413,7 +413,7 @@ async fn a_skipped_write_uses_original_scope_without_rewriting_generations_or_re
     session.input_revision = 1;
     let call = ToolCall {
         id: "write-call".into(),
-        name: data_tools::MANAGE_MEMORIES.into(),
+        name: crate::tool_names::MEMORY_MANAGE.into(),
         arguments_json:
             serde_json::json!({"operation":"remember", "summary":"Stable fact", "content":"a stable fact", "source_refs":[{
             "kind":"input", "id":crate::native_ids::fixture_source_id(&"owner-input"),
@@ -512,7 +512,7 @@ async fn a_frozen_narrower_memory_scope_is_reported_to_the_model() {
         .device_rule = desk_agent_protocol::ai_agent::history::AgentDeviceScope::CurrentDevice;
     let call = ToolCall {
         id: "search-call".into(),
-        name: data_tools::SEARCH_MEMORIES.into(),
+        name: crate::tool_names::MEMORY_SEARCH.into(),
         arguments_json: serde_json::json!({"queries":["rust"], "scope":"all_my_devices"})
             .to_string(),
     };
@@ -628,12 +628,12 @@ impl ModelSeam for FollowupModel {
                     .request
                     .tools
                     .iter()
-                    .any(|tool| tool.name == data_tools::READ_MEMORY_HISTORY)
+                    .any(|tool| tool.name == crate::tool_names::MEMORY_READ)
             );
             ModelTurn {
                 stop_reason: StopReason::ToolUse,
-                tool_calls: vec![ToolCall { id: "read-history".into(), name: data_tools::READ_MEMORY_HISTORY.into(),
-                    arguments_json: serde_json::json!({"memory_id": shown_memory_alias(&authorized.request, &crate::native_ids::stable(crate::native_ids::Kind::Memory, &"preferred-name"))}).to_string() }],
+                tool_calls: vec![ToolCall { id: "read-history".into(), name: crate::tool_names::MEMORY_READ.into(),
+                    arguments_json: serde_json::json!({"target":"history","memory_id": shown_memory_alias(&authorized.request, &crate::native_ids::stable(crate::native_ids::Kind::Memory, &"preferred-name"))}).to_string() }],
                 ..Default::default()
             }
         } else if ordinal == 0 && self.unavailable_source {
@@ -641,8 +641,8 @@ impl ModelSeam for FollowupModel {
                 stop_reason: StopReason::ToolUse,
                 tool_calls: vec![ToolCall {
                     id: "source-read".into(),
-                    name: data_tools::READ_MEMORY_SOURCE.into(),
-                    arguments_json: serde_json::json!({"source_id": crate::native_ids::fixture_source_id(&"history-source")}).to_string(),
+                    name: crate::tool_names::MEMORY_READ.into(),
+                    arguments_json: serde_json::json!({"target":"source","source_id": crate::native_ids::fixture_source_id(&"history-source")}).to_string(),
                 }],
                 ..Default::default()
             }
@@ -652,10 +652,10 @@ impl ModelSeam for FollowupModel {
                     .request
                     .tools
                     .iter()
-                    .any(|tool| tool.name == data_tools::MANAGE_MEMORIES)
+                    .any(|tool| tool.name == crate::tool_names::MEMORY_MANAGE)
             );
             ModelTurn { stop_reason: StopReason::ToolUse,
-                tool_calls: ["a", "b"].map(|id| ToolCall { id: id.into(), name: data_tools::MANAGE_MEMORIES.into(),
+                tool_calls: ["a", "b"].map(|id| ToolCall { id: id.into(), name: crate::tool_names::MEMORY_MANAGE.into(),
                     arguments_json: serde_json::json!({"operation":"forget","memory_id":crate::native_ids::stable(crate::native_ids::Kind::Memory, &id),"expected_revision":1}).to_string() }).into(),
                 ..Default::default() }
         } else {
@@ -681,7 +681,7 @@ impl ModelSeam for FollowupModel {
             }
             if self.unavailable_source {
                 assert_eq!(results[0].tool_ok, Some(false));
-                assert!(results[0].text.contains("read_conversation"));
+                assert!(results[0].text.contains("conversation_read"));
             }
             for result in results
                 .into_iter()
@@ -921,7 +921,7 @@ async fn unobserved_forget_returns_recoverable_tool_error_and_continues_turn() {
     let id = crate::native_ids::stable(crate::native_ids::Kind::Memory, &"unobserved");
     let call = ToolCall {
         id: "forget-1".into(),
-        name: data_tools::MANAGE_MEMORIES.into(),
+        name: crate::tool_names::MEMORY_MANAGE.into(),
         arguments_json: serde_json::json!({
             "operation": "forget",
             "memory_id": id,
@@ -976,6 +976,6 @@ async fn unobserved_forget_returns_recoverable_tool_error_and_continues_turn() {
         .find(|m| m.tool_call_id.as_deref() == Some("forget-1"))
         .unwrap();
     assert_eq!(msg.tool_ok, Some(false));
-    assert!(msg.text.contains("read_memories"), "{}", msg.text);
+    assert!(msg.text.contains("memory_read"), "{}", msg.text);
     assert_eq!(sink.finished, vec![false]);
 }

@@ -294,8 +294,10 @@ async fn late_parent_link_demotes_a_provisional_group_atomically_and_replay_keep
 
 #[tokio::test]
 async fn input_group_categories_use_registered_contracts_and_never_owner_decisions() {
-    use desk_diagnose_core::{schedule::proposal::REQUEST_SCHEDULE,directory_tools::REQUEST_DIRECTORY};
-    for (key,category,counter) in [(REQUEST_SCHEDULE,"schedule",Count::CorrectionGroupSchedule),
+    use desk_agent_protocol::tool_names::{
+        DIRECTORY_REQUEST as REQUEST_DIRECTORY, SCHEDULE_REQUEST,
+    };
+    for (key,category,counter) in [(SCHEDULE_REQUEST,"schedule",Count::CorrectionGroupSchedule),
         (REQUEST_DIRECTORY,"approval",Count::CorrectionGroupApproval)] {
         let store=fixture_store(NOW-DAY).await;
         let mut source=correction_input("original-call",NOW,InputConclusion::Rejected);

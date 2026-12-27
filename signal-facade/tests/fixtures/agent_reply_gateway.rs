@@ -34,7 +34,7 @@ pub async fn start() -> Gateway {
                 let loaded_search = body["tools"].as_array().is_some_and(|tools| {
                     tools
                         .iter()
-                        .any(|tool| tool["function"]["name"] == "search_conversations")
+                        .any(|tool| tool["function"]["name"] == "conversation_search")
                 });
                 match count.load(Ordering::SeqCst) {
                     0 => {
@@ -46,19 +46,19 @@ pub async fn start() -> Gateway {
                         tool(
                             "load-history",
                             "describe_tools",
-                            json!({"tool_names":["search_conversations","read_conversation"]}),
+                            json!({"tool_names":["conversation_search","conversation_read"]}),
                         )
                     }
                     1 => {
                         count.fetch_add(1, Ordering::SeqCst);
-                        tool("search-reply", "search_conversations", json!({"queries":["Cobaltarchive"],"limit":5}))
+                        tool("search-reply", "conversation_search", json!({"queries":["Cobaltarchive"],"limit":5}))
                     }
                     2 => {
                         count.fetch_add(1, Ordering::SeqCst);
                         assert!(body["messages"].as_array().unwrap().iter().any(|message| message["role"] == "tool"
                             && message["tool_call_id"] == "search-reply" && message["content"].to_string().contains("Cobaltarchive")),
                             "search tool messages: {:?}", body["messages"].as_array().unwrap().iter().filter(|message| message["role"] == "tool").collect::<Vec<_>>());
-                        tool("read-reply", "read_conversation", json!({"source_id":source.lock().unwrap().clone()}))
+                        tool("read-reply", "conversation_read", json!({"source_id":source.lock().unwrap().clone()}))
                     }
                     3 => {
                         count.fetch_add(1, Ordering::SeqCst);

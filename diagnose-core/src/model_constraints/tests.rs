@@ -50,7 +50,7 @@ fn configured_limits_stay_in_schema_and_descriptions_use_one_reminder() {
                 .unwrap()
                 .spec
         };
-        let search = find(data_tools::SEARCH_MEMORIES);
+        let search = find(crate::tool_names::MEMORY_SEARCH);
         assert_eq!(
             search.parameters_schema["properties"]["queries"]["maxItems"],
             groups
@@ -68,7 +68,7 @@ fn configured_limits_stay_in_schema_and_descriptions_use_one_reminder() {
                 .get("description")
                 .is_none()
         );
-        let history = find(data_tools::READ_MEMORY_HISTORY);
+        let history = find(crate::tool_names::MEMORY_READ);
         assert_eq!(
             history.parameters_schema["properties"]["limit"]["maximum"],
             reads
@@ -78,7 +78,7 @@ fn configured_limits_stay_in_schema_and_descriptions_use_one_reminder() {
                 .get("description")
                 .is_none()
         );
-        let write = find(data_tools::MANAGE_MEMORIES);
+        let write = find(crate::tool_names::MEMORY_MANAGE);
         assert_eq!(
             write.parameters_schema["properties"]["source_refs"]["maxItems"],
             references - 1
@@ -112,7 +112,7 @@ fn native_limits_keep_their_schema_values_without_numeric_captions() {
     }
     let services = &registry
         .iter()
-        .find(|tool| tool.name() == "read_service_status")
+        .find(|tool| tool.name() == "system_list_services")
         .unwrap()
         .spec;
     let properties = &services.parameters_schema["properties"];
@@ -178,7 +178,7 @@ fn conditions_and_literal_data_are_unchanged_by_the_reminder() {
 #[test]
 fn already_batched_tools_get_one_reminder_without_rewrapping_the_schema() {
     let registry = crate::ai_agent::ai_agent_provider_registry();
-    for name in ["execute_ui_actions", "send_background_input"] {
+    for name in ["desktop_run_ui_actions", "desktop_send_background_input"] {
         let mut tool = registry
             .capability_for_tool(name)
             .unwrap()
@@ -238,7 +238,7 @@ fn search_mode_limits_and_compound_metadata_use_the_configured_schema() {
     }
     let write = data_tools::memory_registry(&limits)
         .into_iter()
-        .find(|tool| tool.name() == data_tools::MANAGE_MEMORIES)
+        .find(|tool| tool.name() == crate::tool_names::MEMORY_MANAGE)
         .unwrap()
         .spec;
     assert_eq!(
@@ -247,7 +247,7 @@ fn search_mode_limits_and_compound_metadata_use_the_configured_schema() {
     );
     let call = crate::chat::ToolCall {
         id: "write".into(),
-        name: data_tools::MANAGE_MEMORIES.into(),
+        name: crate::tool_names::MEMORY_MANAGE.into(),
         arguments_json:
             json!({"operation":"remember","summary":"ab","content":"abcde","context":"fghi"})
                 .to_string(),
@@ -263,7 +263,7 @@ fn schema_errors_identify_the_field_and_expected_limits() {
     limits.retrieval.relevance_hits = 5;
     let mut search = data_tools::memory_registry(&limits)
         .into_iter()
-        .find(|tool| tool.name() == data_tools::SEARCH_MEMORIES)
+        .find(|tool| tool.name() == crate::tool_names::MEMORY_SEARCH)
         .unwrap()
         .spec;
     crate::ui_model_ids::project_tool(&mut search);
@@ -334,7 +334,7 @@ fn all_registered_tool_projections_remain_idempotent_on_one_and_two_mib_stacks()
 fn inspect_desktop_ui_root_id_allows_omitted_or_true_overview_and_rejects_false() {
     let mut inspect = crate::read_tools::ai_agent_read_tool_registry()
         .into_iter()
-        .find(|tool| tool.name() == crate::tool_names::INSPECT_DESKTOP_UI)
+        .find(|tool| tool.name() == crate::tool_names::DESKTOP_INSPECT_UI)
         .unwrap()
         .spec;
     crate::ui_model_ids::project_tool(&mut inspect);

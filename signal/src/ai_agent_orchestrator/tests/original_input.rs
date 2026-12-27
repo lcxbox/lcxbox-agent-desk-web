@@ -257,9 +257,9 @@ async fn queued_owner_input_roundtrip(workbench: bool, delete_workbench: bool, w
         if workbench {
             let spawn = report_test_call(
                 "spawn-workbench-subagent",
-                "create_subagent",
+                "subagent_manage",
                 serde_json::json!({
-                    "name":"diagnose",
+                    "operation":"create","name":"diagnose",
                     "instructions":"Investigate the original work"
                 }),
             );
@@ -449,13 +449,13 @@ async fn queued_owner_input_roundtrip(workbench: bool, delete_workbench: bool, w
             if let Some(issue) = &issue_binding {
                 let mut read = report_test_call(
                     "batch-issue-read",
-                    "call_external_tool",
+                    "issue_read",
                     serde_json::json!({"request_id":pending_request_id,"tool_ref":issue.tool_ref(),"args":{"method":"get"}}),
                 );
                 read["index"] = 2.into();
                 let mut forged = report_test_call(
                     "batch-forged-issue-write",
-                    "call_external_tool",
+                    "issue_read",
                     serde_json::json!({"request_id":pending_request_id,"tool_ref":issue.tool_ref(),"args":{"method":"add_comment"}}),
                 );
                 forged["index"] = 3.into();
@@ -559,9 +559,9 @@ async fn queued_owner_input_roundtrip(workbench: bool, delete_workbench: bool, w
         let tools = batch_body["tools"].as_array().unwrap();
         assert_eq!(tools.len(), if with_issues { 3 } else { 2 });
         assert_eq!(tools[0]["function"]["name"], "read_coordination_request");
-        assert_eq!(tools[1]["function"]["name"], "load_skill");
+        assert_eq!(tools[1]["function"]["name"], "skill_load");
         if with_issues {
-            assert_eq!(tools[2]["function"]["name"], "call_external_tool");
+            assert_eq!(tools[2]["function"]["name"], "issue_read");
         }
     } else {
         assert!(batch_body["tools"].as_array().is_none_or(Vec::is_empty));
@@ -1219,7 +1219,7 @@ async fn personal_input_roundtrip(target_refs: Vec<String>, temporary: bool) {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|tool| tool["function"]["name"] == desk_diagnose_core::owner_question::TOOL)
+                .any(|tool| tool["function"]["name"] == desk_agent_protocol::tool_names::ASK_USER)
         );
         if !target_refs.is_empty() {
             let catalogue = request["messages"]
@@ -1455,7 +1455,7 @@ async fn run_selected_command(finish: SelectedCommandFinish) {
                     local_ceiling_revision: 1,
                     unattended_command_execution: no_review,
                     capabilities: vec![ComputerUseCapabilityReadiness {
-                        capability: Capability::ShellExecConfirmed,
+                        capability: Capability::CommandRunConfirmed,
                         adapter: ComputerUseAdapterRef {
                             kind: ComputerUseAdapterKind::Terminal,
                             version: "1".into(),
@@ -1500,7 +1500,7 @@ async fn run_selected_command(finish: SelectedCommandFinish) {
             memory_sse(
                 // The command is called directly and pauses for its own approval.
                 json!({"tool_calls":[{"index":0,"id":format!("plan-{target}"),"type":"function","function":{
-                    "name":"exec_command","arguments":json!({
+                    "name":"command_run","arguments":json!({
                     "target_ref":target,"shell":"bash","command":"df -h","timeout_ms":1000
                     }).to_string()
                 }}]}),
@@ -1513,14 +1513,14 @@ async fn run_selected_command(finish: SelectedCommandFinish) {
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|tool| tool["function"]["name"] == "exec_command")
+                .find(|tool| tool["function"]["name"] == "command_run")
                 .unwrap();
             assert!(spec["function"]["parameters"]["properties"]["target_ref"].is_object());
             assert!(request["messages"].to_string().contains("command-selected"));
             assert!(!request["messages"].to_string().contains("command-outside"));
             let messages = request["messages"].to_string();
             assert!(!messages.contains("edge_disconnected"));
-            assert!(!messages.contains("read_process_list"));
+            assert!(!messages.contains("system_list_processes"));
             assert!(messages.contains("process-level CPU or disk details"));
             reply("command-outside")
         })
@@ -1574,7 +1574,7 @@ async fn run_selected_command(finish: SelectedCommandFinish) {
                 );
                 // The running command stays a task of this targetless conversation.
                 let names = tool_names(&request);
-                for name in ["read_task_output", "stop_task"] {
+                for name in ["command_read_output", "command_stop"] {
                     assert!(names.iter().any(|tool| tool == name), "{name} {names:?}");
                 }
                 return memory_sse(json!({"content":"Waiting for the disk report."}), "stop");
@@ -1615,12 +1615,12 @@ async fn run_selected_command(finish: SelectedCommandFinish) {
                     // The finished command's output stays readable.
                     let names = tool_names(&request);
                     assert!(
-                        names.iter().any(|tool| tool == "read_task_output"),
+                        names.iter().any(|tool| tool == "command_read_output"),
                         "{names:?}"
                     );
                     memory_sse(
                         json!({"tool_calls":[{"index":0,"id":"read-output","type":"function","function":{
-                            "name":"read_task_output",
+                            "name":"command_read_output",
                             "arguments":json!({"background_task_id":task_id}).to_string()
                         }}]}),
                         "tool_calls",
@@ -2146,7 +2146,7 @@ async fn run_exempt_command(mode: desk_agent_protocol::ai_agent::approval_mode::
                 local_ceiling_revision: 1,
                 unattended_command_execution: mode == AgentApprovalMode::NoReview,
                 capabilities: vec![ComputerUseCapabilityReadiness {
-                    capability: Capability::ShellExecConfirmed,
+                    capability: Capability::CommandRunConfirmed,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::Terminal,
                         version: "1".into(),
@@ -2171,7 +2171,7 @@ async fn run_exempt_command(mode: desk_agent_protocol::ai_agent::approval_mode::
         capture_one_openai_request_with_reply(&listener, |_| {
             memory_sse(
                 json!({"tool_calls":[{"index":0,"id":"template-call","type":"function","function":{
-                    "name":"exec_command","arguments":json!({
+                    "name":"command_run","arguments":json!({
                     "target_ref":"exempt-selected","shell":"bash","command":"docker ps","timeout_ms":1000
                     }).to_string()
                 }}]}),
@@ -2561,7 +2561,7 @@ async fn personal_input_reads_selected_devices_then_runs_the_queued_followup() {
                     local_ceiling_revision: 1,
                     unattended_command_execution: false,
                     capabilities: vec![ComputerUseCapabilityReadiness {
-                        capability: Capability::SystemInfo,
+                        capability: Capability::SystemReadInfo,
                         adapter: ComputerUseAdapterRef {
                             kind: ComputerUseAdapterKind::SystemDiagnostics,
                             version: "1".into(),
@@ -2578,14 +2578,14 @@ async fn personal_input_reads_selected_devices_then_runs_the_queued_followup() {
         peers.push(peer);
     }
     let model = actix_web::rt::spawn(async move {
-        let first = capture_request_with_tool_or_describe(&listener, "read_system_info", |request| {
+        let first = capture_request_with_tool_or_describe(&listener, "system_read_info", |request| {
             let schema = request["tools"].as_array().unwrap().iter()
-                .find(|tool| tool["function"]["name"] == "read_system_info").unwrap();
+                .find(|tool| tool["function"]["name"] == "system_read_info").unwrap();
             assert_eq!(schema["function"]["parameters"]["required"], json!(["target_ref"]));
             let calls = ["compare-mac", "compare-linux", "other-device"].into_iter()
                 .enumerate().map(|(index, target)| json!({
                     "index": index, "id": format!("read-{target}"), "type": "function",
-                    "function": { "name": "read_system_info", "arguments": json!({"target_ref":target}).to_string() }
+                    "function": { "name": "system_read_info", "arguments": json!({"target_ref":target}).to_string() }
                 })).collect::<Vec<_>>();
             memory_sse(json!({"tool_calls":calls}), "tool_calls")
         }).await;
@@ -2867,7 +2867,7 @@ fn cache_selected_device_readiness(
                 capabilities,
                 context_references: live
                     .then(|| ComputerUseContextReference {
-                        capability: Capability::DocumentLiveInspect,
+                        capability: Capability::DocumentInspectLive,
                         object_ref: ObjectRef {
                             token: "selected-live-pages".into(),
                             snapshot_id: "selected-live-snapshot".into(),
@@ -2930,24 +2930,24 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
     let connections = web::Data::new(SharedConnectionMap::new_oss());
     let cases = if files {
         vec![
-            ("selected-file-device", "inspect_files"),
-            ("selected-file-peer", "inspect_files"),
-            ("selected-file-device", "inspect_spreadsheets"),
-            ("selected-file-device", "preview_document"),
+            ("selected-file-device", "file_list"),
+            ("selected-file-peer", "file_list"),
+            ("selected-file-device", "spreadsheet_inspect_files"),
+            ("selected-file-device", "document_preview"),
         ]
     } else if live {
-        vec![("selected-live-device", "inspect_live_document")]
+        vec![("selected-live-device", "document_inspect_live")]
     } else if terminal {
-        vec![("selected-terminal-device", "read_terminal_output")]
+        vec![("selected-terminal-device", "terminal_read_output")]
     } else if window {
         vec![
-            ("selected-window", "inspect_desktop_ui"),
-            ("selected-window", "read_current_screen"),
+            ("selected-window", "desktop_inspect_ui"),
+            ("selected-window", "desktop_capture_screen"),
         ]
     } else {
         vec![
-            ("selected-desktop-a", "inspect_desktop_session"),
-            ("selected-desktop-b", "read_current_screen"),
+            ("selected-desktop-a", "desktop_inspect_session"),
+            ("selected-desktop-b", "desktop_capture_screen"),
         ]
     };
     let second_answer = if files {
@@ -2977,36 +2977,33 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
             .filter(|(id, _)| *id == device)
             .map(|(_, name)| {
                 let (capability, kind) = match *name {
-                    "inspect_files" => (
-                        Capability::FileMetadataRead,
-                        ComputerUseAdapterKind::FileSystem,
-                    ),
-                    "inspect_live_document" => (
-                        Capability::DocumentLiveInspect,
+                    "file_list" => (Capability::FileList, ComputerUseAdapterKind::FileSystem),
+                    "document_inspect_live" => (
+                        Capability::DocumentInspectLive,
                         ComputerUseAdapterKind::IworkPages,
                     ),
-                    "inspect_spreadsheets" => (
-                        Capability::SpreadsheetFileInspect,
+                    "spreadsheet_inspect_files" => (
+                        Capability::SpreadsheetInspectFiles,
                         ComputerUseAdapterKind::FileSystem,
                     ),
-                    "preview_document" => (
+                    "document_preview" => (
                         Capability::DocumentPreview,
                         ComputerUseAdapterKind::DocumentConversion,
                     ),
-                    "read_terminal_output" => (
-                        Capability::TerminalOutputRead,
+                    "terminal_read_output" => (
+                        Capability::TerminalReadOutput,
                         ComputerUseAdapterKind::Terminal,
                     ),
-                    "read_current_screen" => (
-                        Capability::ScreenCaptureCurrent,
+                    "desktop_capture_screen" => (
+                        Capability::DesktopCaptureScreen,
                         ComputerUseAdapterKind::ScreenCapture,
                     ),
-                    "inspect_desktop_ui" => (
-                        Capability::DesktopUiInspect,
+                    "desktop_inspect_ui" => (
+                        Capability::DesktopInspectUi,
                         ComputerUseAdapterKind::MacosAccessibility,
                     ),
                     _ => (
-                        Capability::DesktopSessionInspect,
+                        Capability::DesktopInspectSession,
                         ComputerUseAdapterKind::MacosAccessibility,
                     ),
                 };
@@ -3014,7 +3011,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                     capability,
                     adapter: ComputerUseAdapterRef {
                         kind,
-                        version: if capability == Capability::DocumentLiveInspect {
+                        version: if capability == Capability::DocumentInspectLive {
                             desk_diagnose_core::ai_agent::IWORK_ADAPTER_VERSION
                         } else {
                             "1"
@@ -3031,9 +3028,9 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
     }
     let needs_title = move |target: &str, name: &str| {
         if files {
-            name == "inspect_files" && target == "selected-file-device"
+            name == "file_list" && target == "selected-file-device"
         } else {
-            !window || name != "read_current_screen"
+            !window || name != "desktop_capture_screen"
         }
     };
     let (title_sent, mut titles) = tokio::sync::mpsc::unbounded_channel();
@@ -3047,30 +3044,30 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
             } else {
                 "d1"
             };
-            if name == "inspect_files" {
+            if name == "file_list" {
                 capture_one_openai_request_with_reply(&listener, |body| {
                     let request: Value = serde_json::from_slice(body).unwrap();
-                    let tool = request["tools"].as_array().unwrap().iter().find(|tool| tool["function"]["name"] == "request_directory").expect("directory proposal tool is callable");
+                    let tool = request["tools"].as_array().unwrap().iter().find(|tool| tool["function"]["name"] == "directory_request").expect("directory proposal tool is callable");
                     assert!(tool["function"]["parameters"]["properties"].get("target_ref").is_some());
                     assert!(!tool["function"]["parameters"]["required"].as_array().unwrap().contains(&json!("target_ref")));
-                    tool_reply_with_id(&format!("directory-{target}"), "request_directory", json!({"target_ref":target,"path":"/fixture-folder","purpose":"List the chosen directory"}))
+                    tool_reply_with_id(&format!("directory-{target}"), "directory_request", json!({"target_ref":target,"path":"/fixture-folder","purpose":"List the chosen directory"}))
                 }).await;
             }
             // Read the proposed ID after the owner decision has reached the loop.
             let mut directory_exact = None;
             let exact = match (window, name) {
-                (_, "inspect_files") => json!({}),
-                (_, "inspect_spreadsheets") => {
+                (_, "file_list") => json!({}),
+                (_, "spreadsheet_inspect_files") => {
                     json!({"sources":[{"file":listed_files[&(target.into(), "selected.xlsx".into())]}]})
                 }
-                (_, "preview_document") => {
+                (_, "document_preview") => {
                     json!({"source":{"file":listed_files[&(target.into(), "notes.txt".into())]}})
                 }
-                (true, "read_current_screen") => json!({"window_id":"w1"}),
-                (true, "inspect_desktop_ui") => json!({"query":"Calendar"}),
+                (true, "desktop_capture_screen") => json!({"window_id":"w1"}),
+                (true, "desktop_inspect_ui") => json!({"query":"Calendar"}),
                 _ => json!({}),
             };
-            if name == "inspect_spreadsheets" {
+            if name == "spreadsheet_inspect_files" {
                 capture_request_with_tool_or_describe(&listener, name, |_| {
                     let mut wrong = exact.clone();
                     wrong["target_ref"] = json!("selected-file-peer");
@@ -3078,7 +3075,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                 })
                 .await;
             }
-            if name == "inspect_spreadsheets" {
+            if name == "spreadsheet_inspect_files" {
                 capture_one_openai_request_with_reply(&listener, |body| {
                     let request: Value = serde_json::from_slice(body).unwrap();
                     assert!(
@@ -3100,7 +3097,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
             }
             if !terminal {
                 capture_request_with_tool_or_describe(&listener, name, |request| {
-                    if name == "inspect_spreadsheets" {
+                    if name == "spreadsheet_inspect_files" {
                         assert!(
                             request["messages"].as_array().unwrap().iter().any(|m| {
                                 m["tool_call_id"] == "mixed-file-devices" && m["role"] == "tool"
@@ -3108,7 +3105,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                             "the mismatched device must return to the model before any approval"
                         );
                     }
-                    if name == "inspect_files" {
+                    if name == "file_list" {
                         directory_exact = Some(json!({"directory":directory}));
                         assert!(request["messages"].to_string().contains(directory));
                     }
@@ -3126,17 +3123,17 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
             capture_one_openai_request_with_reply(&listener, |body| {
                 let request: Value = serde_json::from_slice(body).unwrap();
                 let messages = request["messages"].to_string();
-                if name == "read_current_screen" {
+                if name == "desktop_capture_screen" {
                     assert!(messages.contains("data:image/png;base64,"), "{messages}");
-                } else if name == "inspect_spreadsheets" {
+                } else if name == "spreadsheet_inspect_files" {
                     assert!(messages.contains("selected-workbook-data"), "{messages}");
-                } else if name == "preview_document" {
+                } else if name == "document_preview" {
                     assert!(
                         messages.contains("preview-on-selected-device"),
                         "{messages}"
                     );
                     assert!(!messages.contains("data:image/png;base64,"), "{messages}");
-                } else if name == "inspect_files" {
+                } else if name == "file_list" {
                     let listing: Value = request["messages"]
                         .as_array()
                         .unwrap()
@@ -3173,11 +3170,11 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                 } else {
                     assert!(messages.contains("fixture-display"), "{messages}");
                 }
-                let answer = if name == "preview_document" {
+                let answer = if name == "document_preview" {
                     "Selected preview complete."
                 } else if target == "selected-file-peer" {
                     "Second directory listed."
-                } else if matches!(name, "read_current_screen" | "inspect_spreadsheets") {
+                } else if matches!(name, "desktop_capture_screen" | "spreadsheet_inspect_files") {
                     second_answer
                 } else {
                     "Selected device read complete."
@@ -3259,7 +3256,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                     conversation_id: intent.clone(),
                     conversation_target: AiAgentConversationTarget::SelectableDevices,
                     client_request_id: "select-pages".into(),
-                    selected_capability_ids: vec!["document.live.inspect".into()],
+                    selected_capability_ids: vec!["document.inspect.live".into()],
                 },
             )
             .await;
@@ -3308,7 +3305,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                 ..Default::default()
             },
         );
-        let decided_request_id: Option<String> = if name == "inspect_files" {
+        let decided_request_id: Option<String> = if name == "file_list" {
             let decide_directory = async {
                 use desk_agent_protocol::ai_agent::{
                     AiAgentConversationTarget, AiAgentObjectContextUpdate,
@@ -3433,7 +3430,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                 );
             };
             if terminal {
-                assert_eq!(request.items[0].tool_name, "read_terminal_output");
+                assert_eq!(request.items[0].tool_name, "terminal_read_output");
                 assert!(request.items[0].suggested_max_uses > 1);
                 assert!(pending.context_attachments.is_empty());
                 assert!(
@@ -3542,11 +3539,11 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
             }
             Some(request.request_id.clone())
         };
-        let expected_answer = if name == "preview_document" {
+        let expected_answer = if name == "document_preview" {
             "Selected preview complete."
         } else if target == "selected-file-peer" {
             "Second directory listed."
-        } else if name == "inspect_spreadsheets" || (!files && index == 1) {
+        } else if name == "spreadsheet_inspect_files" || (!files && index == 1) {
             second_answer
         } else {
             "Selected device read complete."
@@ -3584,7 +3581,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                 "the synthetic title request must finish before sending the next input",
             );
         }
-        if name == "preview_document" {
+        if name == "document_preview" {
             let now = jiff::Timestamp::now().as_millisecond() as u64;
             assert!(desk_diagnose_core::document_preview::has_device_receipt(
                 &snapshot.messages,
@@ -3803,7 +3800,7 @@ async fn respond_to_selected_desktop(
             }),
             None,
         )
-    } else if name == "inspect_files" {
+    } else if name == "file_list" {
         let ContextKind::FileMetadataInspect(input) = read.envelope.operation.input.kind else {
             panic!("expected directory metadata request")
         };
@@ -3844,7 +3841,7 @@ async fn respond_to_selected_desktop(
             }),
             None,
         )
-    } else if name == "inspect_spreadsheets" {
+    } else if name == "spreadsheet_inspect_files" {
         let ContextKind::SpreadsheetFileInspect(input) = read.envelope.operation.input.kind else {
             panic!("expected file-based workbook read")
         };
@@ -3870,7 +3867,7 @@ async fn respond_to_selected_desktop(
             }),
             None,
         )
-    } else if name == "preview_document" {
+    } else if name == "document_preview" {
         use desk_agent_protocol::document_conversion::*;
         let ContextKind::DocumentPreview(input) = read.envelope.operation.input.kind else {
             panic!("expected exact preview source")
@@ -3892,7 +3889,7 @@ async fn respond_to_selected_desktop(
             preview_data_url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jOioAAAAASUVORK5CYII=".into(),
         });
         (ReadContextOutput::DocumentPreview(descriptor), None)
-    } else if name == "inspect_live_document" {
+    } else if name == "document_inspect_live" {
         let ContextKind::DocumentLiveInspect(input) = read.envelope.operation.input.kind else {
             panic!("expected the selected Pages document");
         };
@@ -3915,7 +3912,7 @@ async fn respond_to_selected_desktop(
             }),
             None,
         )
-    } else if name == "read_terminal_output" {
+    } else if name == "terminal_read_output" {
         let ContextKind::TerminalOutputInspect(input) = read.envelope.operation.input.kind else {
             panic!("expected original terminal snapshot");
         };
@@ -3939,7 +3936,7 @@ async fn respond_to_selected_desktop(
             }),
             None,
         )
-    } else if name == "read_current_screen" {
+    } else if name == "desktop_capture_screen" {
         let expected = window.then(window_ref);
         assert!(
             matches!(read.envelope.operation.input.kind, ContextKind::ScreenCaptureCurrent(ref params) if params.window == expected)
@@ -4108,33 +4105,38 @@ fn assert_targetless_web_tools(request: &serde_json::Value, approved: bool) {
         "{names:?}"
     );
     assert_eq!(
-        names.contains(desk_diagnose_core::web_research::WEB_FETCH_TOOL_NAME),
+        names.contains(desk_agent_protocol::tool_names::WEB_FETCH_PAGE),
         approved,
         "{names:?}"
     );
-    assert!(!names.contains(tools::CREATE), "{names:?}");
-    assert!(!names.contains(tools::UPDATE_TASK), "{names:?}");
+    assert!(
+        !names.contains(desk_agent_protocol::tool_names::SUBAGENT_MANAGE),
+        "{names:?}"
+    );
+    assert!(
+        !names.contains(desk_agent_protocol::tool_names::SUBAGENT_REPORT),
+        "{names:?}"
+    );
     assert!(
         names.iter().all(|name| matches!(
             *name,
             "describe_tools"
-                | desk_diagnose_core::owner_question::TOOL
-                | "load_skill"
-                | "fetch_public_web_page"
-                | "read_conversation_attachment"
-                | "search_memories"
-                | "search_conversations"
-                | "read_conversation"
-                | "read_memory_history"
-                | "read_memory_source"
-                | "manage_memories"
-                | "request_goal"
-                | "control_goal"
-                | desk_diagnose_core::schedule::proposal::REQUEST_SCHEDULE
-                | desk_diagnose_core::schedule::management_tools::LIST
-                | desk_diagnose_core::schedule::management_tools::CANCEL
-                | desk_diagnose_core::skills::authoring::PROPOSE_TOOL
-                | desk_diagnose_core::skills::authoring::REMOVE_TOOL
+                | desk_agent_protocol::tool_names::ASK_USER
+                | "skill_load"
+                | "web_fetch_page"
+                | "conversation_read_attachment"
+                | "memory_search"
+                | "conversation_search"
+                | "conversation_read"
+                | "memory_read"
+                | "memory_manage"
+                | "goal_request"
+                | "goal_control"
+                | desk_agent_protocol::tool_names::SCHEDULE_REQUEST
+                | desk_agent_protocol::tool_names::SCHEDULE_LIST
+                | desk_agent_protocol::tool_names::SCHEDULE_CANCEL
+                | desk_agent_protocol::tool_names::SKILL_PROPOSE
+                | desk_agent_protocol::tool_names::SKILL_PROPOSE_REMOVAL
         ) || tools::effect(name).is_some()),
         "{names:?}"
     );
@@ -4174,7 +4176,7 @@ async fn targetless_web_decision_resumes_the_original_model_turn_without_a_host(
             assert_targetless_web_tools(&request, false);
             super::permission_object::tool_reply(
                 "describe_tools",
-                json!({"tool_names":["fetch_public_web_page"]}),
+                json!({"tool_names":["web_fetch_page"]}),
             )
         })
         .await;
@@ -4183,7 +4185,7 @@ async fn targetless_web_decision_resumes_the_original_model_turn_without_a_host(
             let request: Value = serde_json::from_slice(body).unwrap();
             assert_targetless_web_tools(&request, true);
             memory_sse(json!({"tool_calls":[{"index":0,"id":"request-web-read","type":"function","function":{
-                "name":"fetch_public_web_page",
+                "name":"web_fetch_page",
                 "arguments":json!({"url":"https://docs.example.invalid/guide"}).to_string(),
             }}]}), "tool_calls")
         }).await;
@@ -4314,7 +4316,7 @@ async fn targetless_web_decision_resumes_the_original_model_turn_without_a_host(
     };
     let payload: crate::capability_grant_store::CapabilityDispatchPayload =
         serde_json::from_str(&dispatch.payload_json).unwrap();
-    assert_eq!(payload.tool_name, "fetch_public_web_page");
+    assert_eq!(payload.tool_name, "web_fetch_page");
     assert_eq!(payload.input_revision, pending.input_revision);
     let grant = crate::capability_grant_store::SignalCapabilityGrantStore::new(db.clone())
         .list_for_subject(&run, &actor, "")
@@ -4383,9 +4385,9 @@ async fn personal_input_writes_memory_only_for_the_selected_device() {
             (1, "selected-b", "committed"),
         ] {
             let tool_id = format!("write-selected-{index}");
-            capture_request_with_tool_or_describe(&listener, "manage_memories", |_| {
+            capture_request_with_tool_or_describe(&listener, "memory_manage", |_| {
                 memory_sse(json!({"tool_calls":[{"index":0,"id":tool_id,"type":"function","function":{
-                    "name":"manage_memories","arguments":json!({
+                    "name":"memory_manage","arguments":json!({
                         "operation":"remember","scope":"current_device","target_ref":reference,"summary":"Release slim runner","content":content,
                     }).to_string()
                 }}]}), "tool_calls")
@@ -4568,7 +4570,7 @@ async fn owner_memory_turn(update: bool, device_id: &'static str) {
     let gateway = actix_web::rt::spawn(async move {
         let mut captured = Vec::new();
         if let Some(target) = &target {
-            let read_request = capture_request_with_tool_or_describe(&listener, "read_memories", |request| {
+            let read_request = capture_request_with_tool_or_describe(&listener, "memory_read", |request| {
                 let alias = {
                     let messages = &request["messages"];
                     assert!(!messages.to_string().contains(target), "the wire shows the alias, not the native id");
@@ -4586,11 +4588,11 @@ async fn owner_memory_turn(update: bool, device_id: &'static str) {
                         .is_some_and(|memories| memories[0]["summary"].is_string() && memories[0].get("content").is_none())
                 );
                 memory_sse(json!({"tool_calls":[{"index":0,"id":"owner-memory-read","type":"function","function":{
-                    "name":"read_memories","arguments":json!({"memory_ids":[alias]}).to_string()}}]}), "tool_calls")
+                    "name":"memory_read","arguments":json!({"target":"current","memory_ids":[alias]}).to_string()}}]}), "tool_calls")
             }).await;
             captured.push(read_request);
         }
-        let first = capture_request_with_tool_or_describe(&listener, "manage_memories", |request| {
+        let first = capture_request_with_tool_or_describe(&listener, "memory_manage", |request| {
             let mut arguments = json!({"operation":"remember","summary":"Owner concise Chinese reply preference","content":"The owner prefers concise Chinese replies"});
             if target.is_some() {
                 let read_tool = request["messages"]
@@ -4612,7 +4614,7 @@ async fn owner_memory_turn(update: bool, device_id: &'static str) {
                 arguments["expected_revision"] = json!(1);
             }
             memory_sse(json!({"tool_calls":[{"index":0,"id":"owner-memory-write","type":"function","function":{
-                "name":"manage_memories","arguments":arguments.to_string()}}]}), "tool_calls")
+                "name":"memory_manage","arguments":arguments.to_string()}}]}), "tool_calls")
         }).await;
         captured.push(first);
         let final_request = capture_one_openai_request_with_reply_paused(
@@ -4762,14 +4764,14 @@ async fn owner_memory_turn(update: bool, device_id: &'static str) {
         .await
         .unwrap();
     let recall_gateway = actix_web::rt::spawn(async move {
-        capture_request_with_tool_or_describe(&listener, "search_memories", |request| {
+        capture_request_with_tool_or_describe(&listener, "memory_search", |request| {
             assert!(request["messages"].as_array().unwrap().iter().any(|message|
                 message["role"] == "user" && message["content"].as_str().is_some_and(|text|
                     text.contains("Owner concise Chinese reply preference")
                         && !text.contains("The owner prefers concise Chinese replies"))),
                 "a new conversation must receive the saved memory summary, not its body or write receipt");
             memory_sse(json!({"tool_calls":[{"index":0,"id":"recall-memory","type":"function","function":{
-                "name":"search_memories","arguments":json!({"queries":["Chinese"],"limit":5}).to_string()}}]}), "tool_calls")
+                "name":"memory_search","arguments":json!({"queries":["Chinese"],"limit":5}).to_string()}}]}), "tool_calls")
         }).await;
         capture_one_openai_request_with_reply(&listener, |body| {
             let request: Value = serde_json::from_slice(body).unwrap();
@@ -5215,27 +5217,27 @@ async fn selected_native_flow(automatic: bool, artifact: bool, fixed: bool, rest
                 local_ceiling_revision: 1,
                 unattended_command_execution: false,
                 capabilities: [
-                    Capability::BrowserPageObserve,
-                    Capability::BrowserPageNavigateConfirmed,
+                    Capability::BrowserObserve,
+                    Capability::BrowserNavigateConfirmed,
                 ]
                 .into_iter()
-                .chain(artifact.then_some(Capability::FileArtifactCreateConfirmed))
-                .chain(restore.then_some(Capability::FilePatchConfirmed))
+                .chain(artifact.then_some(Capability::FileCreateTextConfirmed))
+                .chain(restore.then_some(Capability::FileUpdateTextConfirmed))
                 .map(|capability| ComputerUseCapabilityReadiness {
                     capability,
                     adapter: ComputerUseAdapterRef {
                         kind: if matches!(
                             capability,
-                            Capability::FileArtifactCreateConfirmed
-                                | Capability::FilePatchConfirmed
+                            Capability::FileCreateTextConfirmed
+                                | Capability::FileUpdateTextConfirmed
                         ) {
                             ComputerUseAdapterKind::FileSystem
                         } else {
                             ComputerUseAdapterKind::BrowserExtension
                         },
-                        version: if capability == Capability::FilePatchConfirmed {
+                        version: if capability == Capability::FileUpdateTextConfirmed {
                             desk_diagnose_core::ai_agent::TEXT_FILE_ADAPTER_VERSION
-                        } else if capability == Capability::FileArtifactCreateConfirmed {
+                        } else if capability == Capability::FileCreateTextConfirmed {
                             desk_diagnose_core::ai_agent::FILE_ARTIFACT_ADAPTER_VERSION
                         } else {
                             "1.7.0"
@@ -5248,7 +5250,7 @@ async fn selected_native_flow(automatic: bool, artifact: bool, fixed: bool, rest
                 })
                 .collect(),
                 context_references: vec![ComputerUseContextReference {
-                    capability: Capability::BrowserPageObserve,
+                    capability: Capability::BrowserObserve,
                     object_ref: surface.clone(),
                 }],
             },
@@ -5344,9 +5346,9 @@ async fn selected_native_flow(automatic: bool, artifact: bool, fixed: bool, rest
             .unwrap();
     }
     let name = if artifact {
-        "create_text_file"
+        "file_create_text"
     } else {
-        "browser_open_page"
+        "browser_navigate"
     };
     let mut exact = if artifact {
         json!({"file_name":"selected.txt","content_utf8":"owner content"})
@@ -5365,7 +5367,7 @@ async fn selected_native_flow(automatic: bool, artifact: bool, fixed: bool, rest
         // Once approved, the server runs the paused call; the model sees its
         // result next without calling it again.
         if !artifact {
-            capture_request_with_tool_or_describe(&listener, "browser_take_snapshot", |request| {
+            capture_request_with_tool_or_describe(&listener, "browser_snapshot_page", |request| {
                 let result = request["messages"]
                     .as_array()
                     .unwrap()
@@ -5383,14 +5385,14 @@ async fn selected_native_flow(automatic: bool, artifact: bool, fixed: bool, rest
                     .or_else(|| result.pointer("/output/value/page/page_id"))
                     .expect("the opened browser page has a model-visible reference");
                 tool_reply(
-                    "browser_take_snapshot",
+                    "browser_snapshot_page",
                     json!({"page_id":page_id,"max_elements":8}),
                 )
             })
             .await;
         }
         if restore {
-            capture_request_with_tool_or_describe(&listener, "restore_changes", |request| {
+            capture_request_with_tool_or_describe(&listener, "file_restore_changes", |request| {
                 let created = request["messages"]
                     .as_array()
                     .unwrap()
@@ -5403,7 +5405,7 @@ async fn selected_native_flow(automatic: bool, artifact: bool, fixed: bool, rest
                 assert_eq!(result["change"], "c1", "{result}");
                 tool_reply_with_id(
                     "call-undo",
-                    "restore_changes",
+                    "file_restore_changes",
                     json!({"change":result["change"]}),
                 )
             })
@@ -5552,7 +5554,7 @@ async fn selected_native_flow(automatic: bool, artifact: bool, fixed: bool, rest
     for step in 0..if artifact && !restore { 1 } else { 2 } {
         let restoring = restore && step == 1;
         if restoring {
-            approve("restore_changes").await;
+            approve("file_restore_changes").await;
         }
 
         macro_rules! receive {
@@ -5831,7 +5833,7 @@ async fn selectable_goal_retains_its_device_across_signal_segments() {
         ..Default::default()
     };
     let first = memory_sse(
-        json!({"reasoning_content":"fixture replay","tool_calls":[report_test_call("continue-goal", "control_goal",
+        json!({"reasoning_content":"fixture replay","tool_calls":[report_test_call("continue-goal", "goal_control",
         json!({"decision":"continue","message":"Continue on the original device"}))]}),
         "tool_calls",
     );
@@ -5902,7 +5904,7 @@ async fn selectable_goal_retains_its_device_across_signal_segments() {
             assert_eq!(original["reasoning_content"], "fixture replay");
             assert!(messages.iter().any(|m| m["role"] == "tool" && m["tool_call_id"] == "continue-goal"));
             assert!(!messages.iter().any(|m| m["role"] == "assistant" && m["content"] == "Continue on the original device"));
-            memory_sse(json!({"tool_calls":[report_test_call("finish-goal","control_goal",
+            memory_sse(json!({"tool_calls":[report_test_call("finish-goal","goal_control",
                 json!({"decision":"blocked","message":"Waiting for the owner after checking the original target"}))]}),"tool_calls")
         }).await
     });

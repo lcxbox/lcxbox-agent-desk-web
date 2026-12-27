@@ -308,8 +308,8 @@ async fn the_model_entry_rewrites_a_reused_call_id() {
     let server = actix_web::HttpServer::new(|| {
         actix_web::App::new().route("/v1/chat/completions", actix_web::web::post().to(|| async {
             let calls = serde_json::json!({"choices":[{"delta":{"tool_calls":[
-                {"index":0,"id":"call_1","type":"function","function":{"name":"read_system_info","arguments":"{}"}},
-                {"index":1,"id":"call_2","type":"function","function":{"name":"read_system_info","arguments":"{}"}}
+                {"index":0,"id":"call_1","type":"function","function":{"name":"system_read_info","arguments":"{}"}},
+                {"index":1,"id":"call_2","type":"function","function":{"name":"system_read_info","arguments":"{}"}}
             ]}}]});
             let done = serde_json::json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]});
             actix_web::HttpResponse::Ok().content_type("text/event-stream").body(format!("data: {calls}\n\ndata: {done}\n\ndata: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":5,\"completion_tokens\":2}}}}\n\ndata: [DONE]\n\n"))
@@ -504,7 +504,7 @@ async fn seed_native_publication(
                         "native-skill-load"
                     }
                     .into(),
-                    name: desk_diagnose_core::skills::LOAD_TOOL.into(),
+                    name: desk_agent_protocol::tool_names::SKILL_LOAD.into(),
                     arguments_json:
                         serde_json::json!({"skill_ref":"issue-analysis","resource":resource})
                             .to_string(),
@@ -518,7 +518,7 @@ async fn seed_native_publication(
         "",
         vec![ToolCallRef {
             id: "publish-1".into(),
-            name: desk_diagnose_core::issue_reply::PREPARE_TOOL_NAME.into(),
+            name: desk_agent_protocol::tool_names::ISSUE_PREPARE_REPLY.into(),
             arguments_json: serde_json::json!({"tool_ref":access.tool_ref()}).to_string(),
         }],
     ));
@@ -536,12 +536,10 @@ async fn seed_native_publication(
 #[actix_web::test]
 async fn host_model_egress_policy_history_recall_exports_current_and_filters_cross_gateway() {
     use desk_agent_protocol::data_lineage::DestinationIdentity;
+    use desk_agent_protocol::tool_names::CONVERSATION_LOAD_HISTORY as LOAD_CONVERSATION_HISTORY_TOOL_NAME;
     use desk_diagnose_core::{
         chat::{ChatMessage, ModelTurn, StopReason, ToolCall, ToolCallRef},
-        conversation_history::{
-            HistoryLoadContext, HistoryPage, LOAD_CONVERSATION_HISTORY_TOOL_NAME,
-            load_history_page_bounded,
-        },
+        conversation_history::{HistoryLoadContext, HistoryPage, load_history_page_bounded},
         model_message_labels::{
             ReadResultLabel, conversation_history_result_envelope_from_envelopes,
             model_bound_user_message, read_result_envelope,
@@ -598,7 +596,7 @@ async fn host_model_egress_policy_history_recall_exports_current_and_filters_cro
         "",
         vec![ToolCallRef {
             id: "c-ok".into(),
-            name: "exec_command".into(),
+            name: "command_run".into(),
             arguments_json: r#"{"command":"uptime"}"#.into(),
         }],
     );
@@ -609,7 +607,7 @@ async fn host_model_egress_policy_history_recall_exports_current_and_filters_cro
                     text: String::new(),
                     tool_calls: vec![ToolCall {
                         id: "c-ok".into(),
-                        name: "exec_command".into(),
+                        name: "command_run".into(),
                         arguments_json: r#"{"command":"uptime"}"#.into(),
                     }],
                     stop_reason: StopReason::ToolUse,
@@ -627,7 +625,7 @@ async fn host_model_egress_policy_history_recall_exports_current_and_filters_cro
             &registry,
             &ToolCall {
                 id: "c-ok".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: r#"{"command":"uptime"}"#.into(),
             },
             &ToolRunOutput {

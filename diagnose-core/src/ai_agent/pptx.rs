@@ -1,11 +1,9 @@
 //! File-backed document inspection and create-new copy tools.
 use super::*;
 pub const PROVIDER_ID: &str = "presentation.copy";
-pub const INSPECT_CAPABILITY_ID: &str = "presentation.copy.inspect";
+pub const INSPECT_CAPABILITY_ID: &str = "presentation.inspect.file";
 pub const ADAPTER_ID: &str = "file.pptx";
-pub const INSPECT_TOOL: &str = "inspect_presentation_file";
-pub const PATCH_TOOL: &str = "patch_presentation_copy";
-pub const PATCH_CAPABILITY_ID: &str = "presentation.copy.patch";
+pub const PATCH_CAPABILITY_ID: &str = "presentation.update.copy";
 pub(super) const PATCH_READINESS_IDENTITIES: [(&str, &str, &str, &str); 1] = [(
     PROVIDER_ID,
     PATCH_CAPABILITY_ID,
@@ -25,7 +23,7 @@ pub(super) fn provider() -> ProviderDescriptor {
         crate::tool_exposure::ExposureRequirement::NoAttachment,
         PROVIDER_ID,
         INSPECT_CAPABILITY_ID,
-        "agent.capability.presentationCopyInspect",
+        "agent.capability.presentation_inspect_file",
         vec![ADAPTER_ID.into()],
         ExecutionLocality::Edge,
         CapabilityEffect::ReadFile,
@@ -34,9 +32,9 @@ pub(super) fn provider() -> ProviderDescriptor {
         vec![CapabilityDataCategory::FileContent],
         vec![AuthorizationResourceKind::FreshObjectReference],
         batch_inspect_tool(
-            INSPECT_TOOL,
+            crate::tool_names::PRESENTATION_INSPECT_FILE,
             "Read a bounded title and presenter-notes projection from exactly one PPTX or single-file Keynote snapshot at the explicit slide_number. Only PPTX supports copy edits. No Office application or Live session is opened. The model cannot nominate a path, source token, or interactive target.",
-            Capability::PresentationCopyInspect,
+            Capability::PresentationInspectFile,
         ),
     );
     descriptor = merge_provider_capabilities(
@@ -46,7 +44,7 @@ pub(super) fn provider() -> ProviderDescriptor {
             crate::tool_exposure::ExposureRequirement::NoAttachment,
             PROVIDER_ID,
             PATCH_CAPABILITY_ID,
-            "agent.capability.presentationCopyPatch",
+            "agent.capability.presentation_update_copy",
             vec![ADAPTER_ID.into()],
             ExecutionLocality::Edge,
             CapabilityEffect::WriteArtifact,
@@ -76,9 +74,9 @@ pub(super) fn provider() -> ProviderDescriptor {
 
 pub(super) fn patch_tool() -> RegisteredTool {
     let mut tool = presentation_live_patch_tool();
-    tool.required_device_capability = Some(Capability::PresentationCopyPatchConfirmed);
-    tool.spec.name = PATCH_TOOL.into();
-    tool.spec.description = "Apply one exact title or presenter-notes change to a fresh slide returned by inspect_presentation_file, then create a new PPTX in an owner-approved directory. Revalidate the selected source and read back the new file; never overwrite the source. No Office application, Live session, or native export is used.".into();
+    tool.required_device_capability = Some(Capability::PresentationUpdateCopyConfirmed);
+    tool.spec.name = crate::tool_names::PRESENTATION_UPDATE_COPY.into();
+    tool.spec.description = "Apply one exact title or presenter-notes change to a fresh slide returned by presentation_inspect_file, then create a new PPTX in an owner-approved directory. Revalidate the selected source and read back the new file; never overwrite the source. No Office application, Live session, or native export is used.".into();
     tool.spec.parameters_schema["properties"]["output"] = batch_output_schema("pptx");
     tool.spec.parameters_schema["required"] = json!(["target", "output", "action"]);
     tool
@@ -126,7 +124,7 @@ mod tests {
             },
             context_references: vec![],
             capabilities: vec![ComputerUseCapabilityReadiness {
-                capability: Capability::PresentationCopyInspect,
+                capability: Capability::PresentationInspectFile,
                 adapter: ComputerUseAdapterRef {
                     kind: ComputerUseAdapterKind::OfficePowerPoint,
                     version: office_batch::PPTX_ADAPTER_VERSION.into(),
@@ -143,7 +141,7 @@ mod tests {
         assert_eq!(reports[0].adapter_id.as_deref(), Some(ADAPTER_ID));
         assert!(reports[0].ready);
         let mut mutation = readiness.clone();
-        mutation.capabilities[0].capability = Capability::PresentationCopyPatchConfirmed;
+        mutation.capabilities[0].capability = Capability::PresentationUpdateCopyConfirmed;
         let mutation_reports = provider_readiness_reports(&mutation).unwrap();
         assert_eq!(mutation_reports.len(), 1);
         assert_eq!(mutation_reports[0].capability_id, PATCH_CAPABILITY_ID);
@@ -161,7 +159,7 @@ mod tests {
         };
         readiness.os = "macos".into();
         assert!(provider_readiness_reports(&readiness).is_err());
-        readiness.capabilities[0].capability = Capability::PresentationLiveInspect;
+        readiness.capabilities[0].capability = Capability::PresentationInspectLive;
         let iwork = provider_readiness_reports(&readiness).unwrap();
         assert_eq!(iwork.len(), 1);
         assert!(
@@ -191,7 +189,12 @@ mod tests {
         }
         assert!(spec["properties"].get("source").is_some());
         assert_eq!(spec["additionalProperties"], false);
-        assert!(!crate::input_read_context::object_read::implicit_object_tool(INSPECT_TOOL, &[]));
+        assert!(
+            !crate::input_read_context::object_read::implicit_object_tool(
+                crate::tool_names::PRESENTATION_INSPECT_FILE,
+                &[]
+            )
+        );
         let _ = ai_agent_edge_adapter_registry();
     }
 }

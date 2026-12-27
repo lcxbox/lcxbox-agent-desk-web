@@ -100,14 +100,14 @@ async fn request_selection(
         if matches!(kind, ContextKind::TerminalOutputSelection(_)) {
             (
                 "agent-terminal-selection",
-                Capability::TerminalOutputRead,
+                Capability::TerminalReadOutput,
                 "Update owner terminal selection without reading output",
                 "terminal output selection",
             )
         } else {
             (
                 "agent-directory-selection",
-                Capability::FileMetadataRead,
+                Capability::FileList,
                 "Resolve owner directory candidate without listing contents",
                 "directory resolution",
             )

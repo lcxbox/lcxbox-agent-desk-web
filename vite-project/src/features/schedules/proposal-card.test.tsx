@@ -12,7 +12,7 @@ vi.mock('./proposal-review', () => ({ ProposalReview: ({ scheduleId, onLoaded }:
 } }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); status.value = 'pending_review'; });
 const id = '12345678-1234-1234-1234-123456789abc';
-const tool = { callId: 'call', name: 'request_scheduled_task', status: 'ok' as const, argumentsJson: '{}',
+const tool = { callId: 'call', name: 'schedule_request', status: 'ok' as const, argumentsJson: '{}',
     output: JSON.stringify({ state: 'pending_review', kind: 'fresh_task', awaiting_decision: true, schedule_id: id }) };
 const base = { deviceId: 'device', connectionId: 'connection' };
 

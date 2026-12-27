@@ -13,8 +13,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const RESTORE_CHANGES_TOOL: &str = "restore_changes";
-
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Selector {
@@ -241,7 +239,7 @@ fn overwrite_read(
     let change = &binding.entries[index];
     let failed = || {
         invalid(
-            "Overwrite for this restore entry requires a verified read_text_file of this file after its conflict, in its original approved directory.",
+            "Overwrite for this restore entry requires a verified file_read_text of this file after its conflict, in its original approved directory.",
         )
     };
     let ExecSnapshotRoot::Grant {
@@ -274,7 +272,7 @@ fn overwrite_read(
     let read_result = read.trusted_tool_result();
     let source = read_result.data_envelope.as_ref().ok_or_else(failed)?;
     let read_call = read.tool_call_id.as_deref().ok_or_else(failed)?;
-    if source.provenance.source_tool_name != crate::tool_names::READ_TEXT_FILE {
+    if source.provenance.source_tool_name != crate::tool_names::FILE_READ_TEXT {
         return Err(failed());
     }
     crate::result_model_ids::require_model_source(session, source)?;
@@ -676,7 +674,7 @@ pub(super) fn build(
 ) -> Result<TextMutationPreflight, AgentError> {
     let registry = crate::ai_agent::ai_agent_provider_registry_ref();
     let capability = registry
-        .capability_for_tool(RESTORE_CHANGES_TOOL)
+        .capability_for_tool(crate::tool_names::FILE_RESTORE_CHANGES)
         .ok_or_else(unavailable)?;
     let provider = registry
         .provider_for_capability(&capability.wire.capability_id)
@@ -684,8 +682,9 @@ pub(super) fn build(
     let json: Value = serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
     let alias = json["change"].as_str().ok_or_else(unavailable)?;
     let binding = crate::change_handles::resolve(session, alias, device)?;
-    let canonical_input_json = canonical_tool_permission_input_json(RESTORE_CHANGES_TOOL, json)
-        .map_err(|_| unavailable())?;
+    let canonical_input_json =
+        canonical_tool_permission_input_json(crate::tool_names::FILE_RESTORE_CHANGES, json)
+            .map_err(|_| unavailable())?;
     check_input_budget(&canonical_input_json)?;
     let record = frozen(&canonical_input_json)?;
     if record.device != device

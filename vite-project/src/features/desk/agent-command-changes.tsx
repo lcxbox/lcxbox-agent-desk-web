@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { formatLocalTime } from '@/lib/local-time';
 
 /** Tool that puts back the files a command changed under its snapshot roots. */
-export const COMMAND_RESTORE_TOOL = 'restore_changes';
+export const COMMAND_RESTORE_TOOL = 'file_restore_changes';
 
 type ChangeKind = 'added' | 'modified' | 'deleted';
 type RootKind = 'cwd' | 'grant';
@@ -91,7 +91,7 @@ export function validCommandRestoreReview(input: unknown): input is CommandResto
                 : file.readCallId == null && file.expectedSha256 == null));
 }
 
-/** A `restore_changes` request cannot be approved without its exact review. */
+/** A `file_restore_changes` request cannot be approved without its exact review. */
 export function commandRestoreApprovalBlocked(item: { toolName: string; restoreChangesConfirmation?: unknown }): boolean {
     return item.toolName === COMMAND_RESTORE_TOOL && !validCommandRestoreReview(item.restoreChangesConfirmation);
 }
@@ -123,11 +123,11 @@ export function parseFileChanges(value: unknown): FileChanges | null {
         roots, changes, truncated: value.truncated, recoveryId: skipReason === null ? value.recovery_id as string : null };
 }
 
-/** Device receipt of a `restore_changes` call. */
+/** Device receipt of a `file_restore_changes` call. */
 export function parseCommandRestoreReceipt(raw: string): CommandRestoreReceipt | null {
     try {
         const completion: unknown = JSON.parse(raw);
-        if (!record(completion) || !record(completion.output) || completion.output.kind !== 'restore_changes'
+        if (!record(completion) || !record(completion.output) || completion.output.kind !== 'file_restore_changes'
             || !record(completion.output.value)) return null;
         const value = completion.output.value;
         if (!Array.isArray(value.results) || value.results.length === 0) return null;

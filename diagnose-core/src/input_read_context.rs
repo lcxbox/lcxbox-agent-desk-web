@@ -123,7 +123,7 @@ impl ReadContextSelection {
         if !self.terminal_outputs.is_empty() {
             self.terminal_outputs
                 .sort_by(|a, b| a.attachment_id.cmp(&b.attachment_id));
-            let name = "read_terminal_output";
+            let name = "terminal_read_output";
             if let Err(index) = self
                 .tool_names
                 .binary_search_by(|tool| tool.as_str().cmp(name))
@@ -141,7 +141,7 @@ impl ReadContextSelection {
                 .retain(|item| item.client_request_id == message);
             if self.terminal_outputs.is_empty() {
                 self.tool_names
-                    .retain(|tool| tool != "read_terminal_output");
+                    .retain(|tool| tool != "terminal_read_output");
             }
         }
         self

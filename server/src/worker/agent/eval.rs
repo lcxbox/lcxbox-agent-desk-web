@@ -95,8 +95,8 @@ pub fn scenario_high_cpu() -> EvidenceSnapshot {
         "A single process (ffmpeg.exe) is consuming the CPU; system load is ~99%.",
         RECORDED_AT,
         vec![
-            (Capability::SystemInfo, ok(system_info)),
-            (Capability::ProcessList, ok(process_list)),
+            (Capability::SystemReadInfo, ok(system_info)),
+            (Capability::SystemListProcesses, ok(process_list)),
         ],
     )
 }
@@ -141,8 +141,8 @@ pub fn scenario_port_occupied() -> EvidenceSnapshot {
          so the new service cannot bind.",
         RECORDED_AT,
         vec![
-            (Capability::NetworkPorts, ok(network_ports)),
-            (Capability::ProcessList, ok(process_list)),
+            (Capability::SystemListNetworkPorts, ok(network_ports)),
+            (Capability::SystemListProcesses, ok(process_list)),
         ],
     )
 }
@@ -182,9 +182,9 @@ pub fn scenario_container_failure() -> EvidenceSnapshot {
          logs captured, and a stale container id inspect returns an error.",
         RECORDED_AT,
         vec![
-            (Capability::ContainerList, ok(container_list)),
-            (Capability::ContainerLogs, ok(container_logs)),
-            (Capability::ContainerInspect, inspect_unavailable),
+            (Capability::SystemListContainers, ok(container_list)),
+            (Capability::SystemReadContainerLogs, ok(container_logs)),
+            (Capability::SystemInspectContainer, inspect_unavailable),
         ],
     )
 }

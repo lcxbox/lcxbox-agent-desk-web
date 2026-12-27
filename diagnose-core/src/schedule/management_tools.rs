@@ -11,9 +11,6 @@ use desk_agent_protocol::schedule::ScheduleCreation;
 use serde::Deserialize;
 use serde_json::json;
 
-pub const LIST: &str = "list_scheduled_tasks";
-pub const CANCEL: &str = "cancel_scheduled_task";
-
 pub enum Action {
     Create(Box<ScheduleCreation>),
     List {
@@ -28,12 +25,12 @@ pub enum Action {
 
 pub fn specs() -> Vec<ToolSpec> {
     vec![ToolSpec {
-        name: LIST.into(),
+        name: crate::tool_names::SCHEDULE_LIST.into(),
         description: "Query current server state of scheduled tasks belonging to this conversation. Includes manual tasks (read-only) and AI proposals. Use this before reporting task status or cancelling; historical receipts are not current status. Returns source, can_cancel, actual time and a pagination cursor. No additional approval is required; the server binds owner, device and conversation. A scheduled run sees only its own task.".into(),
         parameters_schema: json!({"type":"object","additionalProperties":false,"properties":{"after":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20}}}),
     }, ToolSpec {
-        name: CANCEL.into(),
-        description: "Cancel an AI-created scheduled task in the current conversation without an extra approval dialog. Use the schedule_id returned by list_scheduled_tasks in the current request; the server binds its observed revision. The server forbids cancellation of manual tasks and tasks from other conversations, devices or owners. Stops future scheduling and requests cancellation of any active occurrence; does not undo completed external effects. Report the returned state accurately, including cancellation_requested for a running occurrence. A scheduled run can end only its own task: future_runs_stopped means no later run starts and the current run continues to its end. Only the owner can end a manually created task.".into(),
+        name: crate::tool_names::SCHEDULE_CANCEL.into(),
+        description: "Cancel an AI-created scheduled task in the current conversation without an extra approval dialog. Use the schedule_id returned by schedule_list in the current request; the server binds its observed revision. The server forbids cancellation of manual tasks and tasks from other conversations, devices or owners. Stops future scheduling and requests cancellation of any active occurrence; does not undo completed external effects. Report the returned state accurately, including cancellation_requested for a running occurrence. A scheduled run can end only its own task: future_runs_stopped means no later run starts and the current run continues to its end. Only the owner can end a manually created task.".into(),
         parameters_schema: json!({"type":"object","additionalProperties":false,"required":["schedule_id"],"properties":{"schedule_id":{"type":"string","minLength":3,"maxLength":16,"pattern":"^sc[1-9][0-9]{0,13}$"}}}),
     }]
 }
@@ -43,7 +40,7 @@ pub fn parse(
     call: &ToolCall,
     observation: &ToolObservation,
 ) -> Result<Action, &'static str> {
-    let inspection = call.name == LIST;
+    let inspection = call.name == crate::tool_names::SCHEDULE_LIST;
     let delegated_inspection = inspection
         && !session.agent_role.is_main()
         && matches!(
@@ -53,8 +50,11 @@ pub fn parse(
                 | TriggerOrigin::ProposalDecision
         );
     // A scheduled conversation run lists and ends only its own task.
-    let self_management =
-        session.scheduled_self_management() && matches!(call.name.as_str(), LIST | CANCEL);
+    let self_management = session.scheduled_self_management()
+        && matches!(
+            call.name.as_str(),
+            crate::tool_names::SCHEDULE_LIST | crate::tool_names::SCHEDULE_CANCEL
+        );
     let outside_scope =
         (!session.owner_direct_planning() && !delegated_inspection && !self_management)
             || session.surface != AgentSessionSurface::AiAgent
@@ -92,9 +92,9 @@ pub fn parse(
         schedule_id: String,
     }
     match call.name.as_str() {
-        proposal::REQUEST_SCHEDULE => proposal::creation(session, call, observation)
+        crate::tool_names::SCHEDULE_REQUEST => proposal::creation(session, call, observation)
             .map(|creation| Action::Create(Box::new(creation))),
-        LIST => {
+        crate::tool_names::SCHEDULE_LIST => {
             let input: List = serde_json::from_str(&call.arguments_json).map_err(|_| {
                 observation.reject(Stage::Preflight, InputIssue::Semantic);
                 "invalid query"
@@ -109,7 +109,7 @@ pub fn parse(
                 limit: input.limit,
             })
         }
-        CANCEL => {
+        crate::tool_names::SCHEDULE_CANCEL => {
             let mut input: Cancel = serde_json::from_str(&call.arguments_json).map_err(|_| {
                 observation.reject(Stage::Preflight, InputIssue::Semantic);
                 "invalid cancellation"
@@ -119,14 +119,14 @@ pub fn parse(
                 .expand_record_id("sc", &input.schedule_id)
                 .map_err(|_| {
                     observation.reject(Stage::Reference, InputIssue::UnknownReference);
-                    "The schedule ID is unavailable in this conversation. Call list_scheduled_tasks again; no cancellation was applied."
+                    "The schedule ID is unavailable in this conversation. Call schedule_list again; no cancellation was applied."
                 })?;
             if !crate::native_ids::is(crate::native_ids::Kind::Schedule, &input.schedule_id) {
                 observation.reject(Stage::Preflight, InputIssue::Semantic);
                 return Err("invalid cancellation");
             }
             observation.stage(Stage::Preflight, StageOutcome::Attempted);
-            let observed = crate::model_controls::observation(session, call, &input.schedule_id, true).map_err(|_| "The schedule has no current observation in this model request. Call list_scheduled_tasks again; no cancellation was applied.")?;
+            let observed = crate::model_controls::observation(session, call, &input.schedule_id, true).map_err(|_| "The schedule has no current observation in this model request. Call schedule_list again; no cancellation was applied.")?;
             Ok(Action::Cancel {
                 schedule_id: input.schedule_id,
                 expected_revision: observed.schedule_revision,
@@ -203,7 +203,7 @@ mod tests {
         let mut session = session();
         let mut call = ToolCall {
             id: "call".into(),
-            name: LIST.into(),
+            name: crate::tool_names::SCHEDULE_LIST.into(),
             arguments_json: "{}".into(),
         };
         assert!(matches!(
@@ -271,25 +271,32 @@ mod tests {
         };
         let observation = crate::model_observability::tool::ToolObservation::default();
         assert!(matches!(
-            parse(&session, &call(LIST, "{}"), &observation),
+            parse(
+                &session,
+                &call(crate::tool_names::SCHEDULE_LIST, "{}"),
+                &observation
+            ),
             Ok(Action::List { .. })
         ));
         // Past the scope gate a cancellation resolves the listed reference.
         assert_eq!(
             parse(
                 &session,
-                &call(CANCEL, r#"{"schedule_id":"sc1"}"#),
+                &call(
+                    crate::tool_names::SCHEDULE_CANCEL,
+                    r#"{"schedule_id":"sc1"}"#
+                ),
                 &observation
             )
             .err(),
             Some(
-                "The schedule ID is unavailable in this conversation. Call list_scheduled_tasks again; no cancellation was applied."
+                "The schedule ID is unavailable in this conversation. Call schedule_list again; no cancellation was applied."
             )
         );
         assert_eq!(
             parse(
                 &session,
-                &call(proposal::REQUEST_SCHEDULE, "{}"),
+                &call(crate::tool_names::SCHEDULE_REQUEST, "{}"),
                 &observation
             )
             .err(),
@@ -298,7 +305,12 @@ mod tests {
         session.scheduled_request = None;
         assert!(!session.scheduled_self_management());
         assert_eq!(
-            parse(&session, &call(LIST, "{}"), &observation).err(),
+            parse(
+                &session,
+                &call(crate::tool_names::SCHEDULE_LIST, "{}"),
+                &observation
+            )
+            .err(),
             Some("schedule management is unavailable")
         );
     }

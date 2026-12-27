@@ -247,8 +247,8 @@ async fn a_mailbox_turn_runs_like_a_main_turn_on_its_activation_quota() {
 #[tokio::test]
 async fn a_subagent_records_task_states_but_cannot_create_subagents_or_goals() {
     for forbidden in [
-        crate::subagent::tools::CREATE,
-        crate::goal_tools::REQUEST_GOAL_TOOL_NAME,
+        crate::tool_names::SUBAGENT_MANAGE,
+        crate::tool_names::GOAL_REQUEST,
     ] {
         let (sessions, child) = SubAgentSessions::prepared();
         let script = ScriptModel {
@@ -257,8 +257,8 @@ async fn a_subagent_records_task_states_but_cannot_create_subagents_or_goals() {
                     tool_use("forbidden-call", forbidden),
                     tool_use_args(
                         "update-call",
-                        crate::subagent::tools::UPDATE_TASK,
-                        r#"{"task_id":"task-1","state":"done","expected_revision":1,"summary":"/var/log uses 80%"}"#,
+                        crate::tool_names::SUBAGENT_REPORT,
+                        r#"{"operation":"update_task","task_id":"task-1","state":"done","expected_revision":1,"summary":"/var/log uses 80%"}"#,
                     ),
                     answer("Task recorded."),
                 ]
@@ -286,8 +286,8 @@ async fn a_subagent_records_task_states_but_cannot_create_subagents_or_goals() {
                 .map(|tool| tool.name.as_str())
                 .collect();
             assert!(!names.contains(&forbidden), "{forbidden}");
-            assert!(!names.contains(&crate::subagent::tools::ASSIGN));
-            assert!(names.contains(&crate::subagent::tools::UPDATE_TASK));
+            assert!(!names.contains(&crate::tool_names::SUBAGENT_MANAGE_TASK));
+            assert!(names.contains(&crate::tool_names::SUBAGENT_REPORT));
         }
         assert_eq!(
             sessions.operations.borrow().as_slice(),
@@ -314,7 +314,7 @@ async fn a_device_wait_ends_the_turn_with_a_durable_wait() {
         turns: RefCell::new(
             [tool_use_args(
                 "wait-call",
-                crate::subagent::tools::WAIT_DEVICE,
+                crate::tool_names::SUBAGENT_WAIT_DEVICE,
                 r#"{"target_ref":"device"}"#,
             )]
             .into(),

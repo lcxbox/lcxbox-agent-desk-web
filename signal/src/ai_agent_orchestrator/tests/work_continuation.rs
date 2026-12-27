@@ -206,7 +206,7 @@ async fn finished_command_continues_with_history_and_tools_then_drains_its_trigg
             .build(),
         user.data_envelope.as_ref(),
         "signal-exec:task:done",
-        "exec_command",
+        "command_run",
         false,
     )
     .unwrap();
@@ -426,7 +426,7 @@ async fn deliver_late_result(db: &DatabaseConnection) -> PersistedAgentSession {
             .build(),
         user.data_envelope.as_ref(),
         "signal-exec:task:done",
-        "exec_command",
+        "command_run",
         false,
     )
     .unwrap();

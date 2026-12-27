@@ -4,12 +4,12 @@ use sea_orm::PaginatorTrait;
 
 fn live_input() -> AppendUserFollowupParams {
     let mut params = input("live-input", vec![]);
-    params.current_scope.granted = vec![Capability::DocumentLiveInspect];
+    params.current_scope.granted = vec![Capability::DocumentInspectLive];
     let selection = params.read_context.as_mut().unwrap();
-    selection.tool_names = vec!["inspect_live_document".into()];
+    selection.tool_names = vec!["document_inspect_live".into()];
     selection.live_targets = vec![LiveReadTarget {
         device_id: params.device_id.clone(),
-        tool_name: "inspect_live_document".into(),
+        tool_name: "document_inspect_live".into(),
         object_ref: ObjectRef {
             token: "original-document".into(),
             snapshot_id: "snapshot-1".into(),

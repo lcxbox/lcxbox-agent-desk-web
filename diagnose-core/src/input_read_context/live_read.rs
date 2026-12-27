@@ -26,9 +26,9 @@ pub struct LiveReadTarget {
 
 pub fn target_kind(name: &str) -> Option<(Capability, ObjectKind)> {
     Some(match name {
-        "inspect_live_spreadsheet" => (Capability::SpreadsheetLiveInspect, ObjectKind::Range),
-        "inspect_live_document" => (Capability::DocumentLiveInspect, ObjectKind::Document),
-        "inspect_live_presentation" => (Capability::PresentationLiveInspect, ObjectKind::Slide),
+        "spreadsheet_inspect_live" => (Capability::SpreadsheetInspectLive, ObjectKind::Range),
+        "document_inspect_live" => (Capability::DocumentInspectLive, ObjectKind::Document),
+        "presentation_inspect_live" => (Capability::PresentationInspectLive, ObjectKind::Slide),
         _ => return None,
     })
 }
@@ -470,9 +470,9 @@ pub fn bind(
         return Err(invalid("live read operation mismatch"));
     };
     match (call.name.as_str(), kind) {
-        ("inspect_live_spreadsheet", ContextKind::SpreadsheetLiveInspect(params))
-        | ("inspect_live_document", ContextKind::DocumentLiveInspect(params))
-        | ("inspect_live_presentation", ContextKind::PresentationLiveInspect(params)) => {
+        ("spreadsheet_inspect_live", ContextKind::SpreadsheetLiveInspect(params))
+        | ("document_inspect_live", ContextKind::DocumentLiveInspect(params))
+        | ("presentation_inspect_live", ContextKind::PresentationLiveInspect(params)) => {
             params.target = Some(original.object_ref.clone());
             params.max_bytes = params.max_bytes.min(256 * 1024);
         }

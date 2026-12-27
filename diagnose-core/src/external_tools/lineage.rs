@@ -126,7 +126,7 @@ fn label_bound_issue_read(
         },
         provenance: DataProvenance {
             source_provider_id: READ_PROVIDER_ID.into(),
-            source_tool_name: TOOL_NAME.into(),
+            source_tool_name: crate::tool_names::ISSUE_READ.into(),
             source_object_id: Some(id),
             source_envelope_ids: Vec::new(),
         },
@@ -155,7 +155,7 @@ fn label_bound_issue_read(
 pub fn is_issue_read_label(label: &DataEnvelope) -> bool {
     if label.validate().is_err()
         || label.provenance.source_provider_id != READ_PROVIDER_ID
-        || label.provenance.source_tool_name != TOOL_NAME
+        || label.provenance.source_tool_name != crate::tool_names::ISSUE_READ
         || !label.provenance.source_envelope_ids.is_empty()
         || label.provenance.source_object_id.as_deref() != Some(label.envelope_id.as_str())
         || !label.envelope_id.strip_prefix(PREFIX).is_some_and(|hash| {
@@ -222,7 +222,7 @@ mod tests {
                 internal: false,
             },
         });
-        let call=ToolCall { id:"read-1".into(),name:TOOL_NAME.into(),arguments_json:serde_json::json!({"tool_ref":original.external_issues[0].tool_ref(),"args":{"method":"get"}}).to_string() };
+        let call=ToolCall { id:"read-1".into(),name:crate::tool_names::ISSUE_READ.into(),arguments_json:serde_json::json!({"tool_ref":original.external_issues[0].tool_ref(),"args":{"method":"get"}}).to_string() };
         let destination = DestinationIdentity::Model {
             connection_id: "model".into(),
             connection_revision: 1,

@@ -1141,7 +1141,7 @@ pub trait ToolSeam {
 
     /// Check the original input and current grant, then reuse its immutable
     /// artifact or supply an isolated issue workset. No model call occurs here.
-    async fn prepare_issue_reply(
+    async fn issue_prepare_reply(
         &self,
         _session: &PersistedAgentSession,
         _call: &ToolCall,
@@ -1423,7 +1423,7 @@ pub trait ToolSeam {
     /// so nothing is ever left running to wait on). `session` is the turn's
     /// held snapshot: a command on a device the current request no longer
     /// admits is refused before any device query or stored result.
-    async fn wait_for_task(
+    async fn background_wait_task(
         &self,
         session: &crate::session::PersistedAgentSession,
         action_request_id: &str,
@@ -1439,7 +1439,7 @@ pub trait ToolSeam {
     /// so a finished task still answers with its final output, and refuses a
     /// task of another conversation or on a device the turn's held `session`
     /// no longer admits. The default is not supported.
-    async fn read_task_output(
+    async fn command_read_output(
         &self,
         session: &crate::session::PersistedAgentSession,
         task_id: &str,
@@ -1455,7 +1455,7 @@ pub trait ToolSeam {
     /// runtime refuses a task of another conversation or on a device the
     /// turn's held `session` no longer admits, and writes the stop only while
     /// that turn still holds the conversation. The default is not supported.
-    async fn stop_task(
+    async fn command_stop(
         &self,
         session: &crate::session::PersistedAgentSession,
         task_id: &str,
@@ -1716,7 +1716,7 @@ pub trait SessionSeam {
 
     /// Save a model skill proposal and its labelled result under the current
     /// turn fence, and open its review. An error is a model-visible refusal.
-    async fn propose_skill(
+    async fn skill_propose(
         &self,
         _session: &mut PersistedAgentSession,
         _call: &crate::chat::ToolCall,

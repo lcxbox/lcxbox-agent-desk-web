@@ -256,7 +256,7 @@ fn a_tool_read_binds_the_actual_producer_result_label_and_original_consumed_call
     };
     let tool = ToolCall {
         id: "query-call".into(),
-        name: "search_memories".into(),
+        name: "memory_search".into(),
         arguments_json: r#"{"queries":["language"],"limit":5}"#.into(),
     };
     let turn = ModelTurn {

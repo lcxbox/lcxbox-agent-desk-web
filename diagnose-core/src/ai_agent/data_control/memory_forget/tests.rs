@@ -1,5 +1,5 @@
 use super::*;
-use crate::ai_agent::{data_tools, test_support::personal_session};
+use crate::ai_agent::test_support::personal_session;
 use crate::chat::{ChatRole, ToolCall};
 
 const NOW: &str = "2026-10-22T00:00:00Z";
@@ -24,7 +24,7 @@ fn fixture() -> (PersistedAgentSession, AgentDataControlReceipt, String) {
         ChatMessage::text("owner-input", ChatRole::User, "请遗忘这两条偏好。")
             .with_turn_id("owner-turn"),
     );
-    let calls = ["a", "b"].map(|id| ToolCall { id: format!("forget-{id}"), name: data_tools::MANAGE_MEMORIES.into(),
+    let calls = ["a", "b"].map(|id| ToolCall { id: format!("forget-{id}"), name: crate::tool_names::MEMORY_MANAGE.into(),
         arguments_json: serde_json::json!({"operation":"forget", "memory_id":native_ids::stable(Kind::Memory, &id), "expected_revision":1}).to_string() });
     session.conversation.push(
         ChatMessage::agent_tool_calls(
@@ -119,7 +119,9 @@ fn stale_wrong_scope_mixed_or_changed_batches_have_no_session_effects() {
             4 => receipt.control_generation += 1,
             5 => hash = "0".repeat(64),
             6 => session.trigger_origin = crate::session::TriggerOrigin::GoalContinuation,
-            7 => session.conversation[1].tool_calls[1].name = data_tools::SEARCH_MEMORIES.into(),
+            7 => {
+                session.conversation[1].tool_calls[1].name = crate::tool_names::MEMORY_SEARCH.into()
+            }
             8 => {
                 session.conversation[1].tool_calls[1].id =
                     session.conversation[1].tool_calls[0].id.clone()

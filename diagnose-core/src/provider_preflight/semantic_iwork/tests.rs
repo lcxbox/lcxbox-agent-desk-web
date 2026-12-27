@@ -48,7 +48,7 @@ fn add_directory_source(
     .unwrap();
     let mut envelope = envelope("metadata", directory);
     envelope.provenance.source_provider_id = crate::ai_agent::FILE_WORKSPACE_PROVIDER_ID.into();
-    envelope.provenance.source_tool_name = "inspect_files".into();
+    envelope.provenance.source_tool_name = "file_list".into();
     if let ContentRef::EphemeralObservation { size_bytes, .. }
     | ContentRef::ImmutableBlob { size_bytes, .. } = &mut envelope.content
     {
@@ -62,7 +62,7 @@ fn add_directory_source(
             "",
             vec![ToolCallRef {
                 id: "listing".into(),
-                name: "inspect_files".into(),
+                name: "file_list".into(),
                 arguments_json: r#"{"directory_request_id":"output"}"#.into(),
             }],
         ),
@@ -110,7 +110,7 @@ fn selected_live_mutation_uses_the_original_target_on_each_device() {
     let a = reference(ObjectKind::Document);
     let mut b = a.clone();
     b.token = "other-device-document".into();
-    let mut original = original("inspect_live_document", a.clone());
+    let mut original = original("document_inspect_live", a.clone());
     let mut other = original.live_targets[0].clone();
     other.device_id = "other-device".into();
     other.object_ref = b.clone();
@@ -139,7 +139,7 @@ fn selected_live_mutation_uses_the_original_target_on_each_device() {
         for (device, target, wrong) in [("device", &a, &b), ("other-device", &b, &a)] {
             let call = ToolCall {
                 id: "write-live".into(),
-                name: "replace_live_document_body".into(),
+                name: "document_replace_live_body".into(),
                 arguments_json: serde_json::json!({"target":target,"text":"replacement"})
                     .to_string(),
             };
@@ -215,7 +215,7 @@ fn envelope(id: &str, _reference: &ObjectRef) -> DataEnvelope {
         },
         provenance: DataProvenance {
             source_provider_id: "file.workspace".into(),
-            source_tool_name: "inspect_files".into(),
+            source_tool_name: "file_list".into(),
             source_object_id: Some(id.into()),
             source_envelope_ids: vec![],
         },
@@ -232,33 +232,33 @@ fn envelope(id: &str, _reference: &ObjectRef) -> DataEnvelope {
 fn live_iwork_calls_bind_exact_original_objects_and_authority() {
     let cases = [
         (
-            "patch_live_spreadsheet_cell",
-            "inspect_live_spreadsheet",
+            "spreadsheet_update_live",
+            "spreadsheet_inspect_live",
             ObjectKind::Range,
             serde_json::json!({"kind":"set_cell_value","params":{"value":"42"}}),
-            Capability::SpreadsheetLivePatchConfirmed,
+            Capability::SpreadsheetUpdateLiveConfirmed,
             ComputerUseAdapterKind::IworkNumbers,
         ),
         (
-            "replace_live_document_body",
-            "inspect_live_document",
+            "document_replace_live_body",
+            "document_inspect_live",
             ObjectKind::Document,
             serde_json::json!("replacement"),
-            Capability::DocumentLivePatchConfirmed,
+            Capability::DocumentReplaceLiveBodyConfirmed,
             ComputerUseAdapterKind::IworkPages,
         ),
         (
-            "patch_live_presentation_slide",
-            "inspect_live_presentation",
+            "presentation_update_live",
+            "presentation_inspect_live",
             ObjectKind::Slide,
             serde_json::json!({"kind":"replace_slide_title","params":{"text":"Title"}}),
-            Capability::PresentationLivePatchConfirmed,
+            Capability::PresentationUpdateLiveConfirmed,
             ComputerUseAdapterKind::IworkKeynote,
         ),
     ];
     for (tool, read_tool, kind, value, capability, adapter) in cases {
         let target = reference(kind);
-        let arguments = if tool == "replace_live_document_body" {
+        let arguments = if tool == "document_replace_live_body" {
             serde_json::json!({"target":target,"text":value})
         } else {
             serde_json::json!({"target":target,"action":value})
@@ -302,7 +302,7 @@ fn changed_or_missing_original_live_target_fails_closed() {
     let target = reference(ObjectKind::Document);
     let call = ToolCall {
         id: "call-pages".into(),
-        name: "replace_live_document_body".into(),
+        name: "document_replace_live_body".into(),
         arguments_json: serde_json::json!({"target":target,"text":"replacement"}).to_string(),
     };
     let mut changed = target.clone();
@@ -312,7 +312,7 @@ fn changed_or_missing_original_live_target_fails_closed() {
             &ai_agent_provider_registry(),
             ProductSurface::ManagerPersonalOwner,
             &call,
-            &original("inspect_live_document", changed),
+            &original("document_inspect_live", changed),
             &[],
             NOW,
         )
@@ -326,7 +326,7 @@ fn changed_or_missing_original_live_target_fails_closed() {
             &ReadContextSelection {
                 external_issues: Vec::new(),
                 external_issue_sources: Vec::new(),
-                tool_names: vec!["inspect_live_document".into()],
+                tool_names: vec!["document_inspect_live".into()],
                 expires_at: None,
                 terminal_outputs: Vec::new(),
                 object_attachments: vec![],
@@ -345,7 +345,7 @@ fn live_iwork_calls_accept_fresh_read_target_from_same_worker_incarnation() {
     let derived = derived_reference(ObjectKind::Slide);
     let call = ToolCall {
         id: "call-keynote-derived".into(),
-        name: "patch_live_presentation_slide".into(),
+        name: "presentation_update_live".into(),
         arguments_json: serde_json::json!({
             "target": derived,
             "action": {"kind":"replace_slide_title","params":{"text":"E2E"}}
@@ -356,7 +356,7 @@ fn live_iwork_calls_accept_fresh_read_target_from_same_worker_incarnation() {
         &ai_agent_provider_registry(),
         ProductSurface::ManagerPersonalOwner,
         &call,
-        &original("inspect_live_presentation", frozen),
+        &original("presentation_inspect_live", frozen),
         &[],
         NOW,
     )
@@ -373,10 +373,10 @@ fn live_iwork_calls_accept_fresh_read_target_from_same_worker_incarnation() {
 fn fresh_read_target_outlives_original_short_readiness_lease() {
     let frozen = reference(ObjectKind::Slide);
     let derived = derived_reference(ObjectKind::Slide);
-    let selection = original("inspect_live_presentation", frozen);
+    let selection = original("presentation_inspect_live", frozen);
     let call = ToolCall {
         id: "call-keynote-after-approval-delay".into(),
-        name: "patch_live_presentation_slide".into(),
+        name: "presentation_update_live".into(),
         arguments_json: serde_json::json!({
             "target": derived,
             "action": {"kind":"replace_slide_title","params":{"text":"E2E"}}
@@ -401,11 +401,11 @@ fn fresh_read_target_outlives_original_short_readiness_lease() {
 #[test]
 fn original_live_target_expires_with_selection_deadline() {
     let frozen = reference(ObjectKind::Slide);
-    let mut selection = original("inspect_live_presentation", frozen.clone());
+    let mut selection = original("presentation_inspect_live", frozen.clone());
     selection.expires_at = Some("2026-08-31T00:00:00Z".into());
     let call = ToolCall {
         id: "call-keynote-stale-original".into(),
-        name: "patch_live_presentation_slide".into(),
+        name: "presentation_update_live".into(),
         arguments_json: serde_json::json!({
             "target": frozen,
             "action": {"kind":"replace_slide_title","params":{"text":"E2E"}}
@@ -442,7 +442,7 @@ fn live_iwork_calls_reject_untrusted_derived_targets() {
         }
         let call = ToolCall {
             id: format!("call-keynote-invalid-{changed}"),
-            name: "patch_live_presentation_slide".into(),
+            name: "presentation_update_live".into(),
             arguments_json: serde_json::json!({
                 "target": target,
                 "action": {"kind":"replace_slide_title","params":{"text":"E2E"}}
@@ -454,7 +454,7 @@ fn live_iwork_calls_reject_untrusted_derived_targets() {
                 &ai_agent_provider_registry(),
                 ProductSurface::ManagerPersonalOwner,
                 &call,
-                &original("inspect_live_presentation", frozen.clone()),
+                &original("presentation_inspect_live", frozen.clone()),
                 &[],
                 NOW,
             )
@@ -471,11 +471,11 @@ fn file_copy_calls_require_the_exact_selected_file_and_directory() {
     let mut directory = reference(ObjectKind::Directory);
     directory.token = "selected-directory".into();
     let cases = [(
-        "patch_presentation_copy",
-        "inspect_presentation_file",
+        "presentation_update_copy",
+        "presentation_inspect_file",
         "copy.pptx",
         serde_json::json!({"action":{"kind":"replace_slide_title","params":{"text":"Title"}}}),
-        Capability::PresentationCopyPatchConfirmed,
+        Capability::PresentationUpdateCopyConfirmed,
     )];
     for (tool, read_tool, file_name, extra, capability) in cases {
         use super::super::batch_document::PresentationReadBinding;
@@ -484,7 +484,7 @@ fn file_copy_calls_require_the_exact_selected_file_and_directory() {
             LiveDocumentProjection,
         };
         let slide = derived_reference(ObjectKind::Slide);
-        let binding = if matches!(tool, "patch_presentation_copy") {
+        let binding = if matches!(tool, "presentation_update_copy") {
             let mut presentation = derived_reference(ObjectKind::Presentation);
             presentation.token = "presentation".into();
             Some(
@@ -494,8 +494,8 @@ fn file_copy_calls_require_the_exact_selected_file_and_directory() {
                     &LiveDocumentInspectOutput {
                         snapshot_id: slide.snapshot_id.clone(),
                         adapter: ComputerUseAdapterRef {
-                            kind: if tool == "patch_presentation_copy" { ComputerUseAdapterKind::OfficePowerPoint } else { ComputerUseAdapterKind::IworkKeynote },
-                            version: if tool == "patch_presentation_copy" { desk_agent_protocol::computer_use::office_batch::PPTX_ADAPTER_VERSION } else { crate::ai_agent::IWORK_ADAPTER_VERSION }.into(),
+                            kind: if tool == "presentation_update_copy" { ComputerUseAdapterKind::OfficePowerPoint } else { ComputerUseAdapterKind::IworkKeynote },
+                            version: if tool == "presentation_update_copy" { desk_agent_protocol::computer_use::office_batch::PPTX_ADAPTER_VERSION } else { crate::ai_agent::IWORK_ADAPTER_VERSION }.into(),
                         },
                         projection: LiveDocumentProjection::Presentation {
                             presentation,
@@ -737,11 +737,11 @@ fn file_copy_calls_require_the_exact_selected_file_and_directory() {
 
 #[test]
 fn observed_slide_survives_a_long_wait_but_never_extends_input_scope() {
-    let mut selection = original("inspect_live_presentation", reference(ObjectKind::Slide));
+    let mut selection = original("presentation_inspect_live", reference(ObjectKind::Slide));
     let target = derived_reference(ObjectKind::Slide);
     let call = ToolCall {
         id: "observed-slide".into(),
-        name: "patch_live_presentation_slide".into(),
+        name: "presentation_update_live".into(),
         arguments_json: serde_json::json!({
             "target": target,
             "action": {"kind":"replace_slide_title","params":{"text":"New title"}}

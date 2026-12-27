@@ -22,7 +22,7 @@ pub fn ui_action_from_call(call: &ToolCall) -> Result<(ObjectRef, UiSemanticActi
         #[serde(default, rename = "remaining_steps")]
         _remaining_steps: Option<Vec<serde_json::Value>>,
     }
-    if call.name != crate::ai_agent::EXECUTE_CONFIRMED_UI_ACTION_TOOL
+    if call.name != crate::tool_names::DESKTOP_RUN_UI_ACTIONS
         || call.arguments_json.len() > 64 * 1024
     {
         return Err(unavailable());
@@ -114,7 +114,7 @@ impl UiCallPreflight {
             surface,
             ProductSurface::OssPersonalOwner | ProductSurface::ManagerPersonalOwner
         ) || !capability.wire.surfaces.contains(&surface)
-            || capability.required_capability != Capability::DesktopUiActionConfirmed
+            || capability.required_capability != Capability::DesktopRunUiActionsConfirmed
             || capability.wire.authorization_hint.resources
                 != [AuthorizationResourceKind::FreshObjectReference]
             || call.arguments_json.len() > capability.wire.limits.max_input_bytes as usize

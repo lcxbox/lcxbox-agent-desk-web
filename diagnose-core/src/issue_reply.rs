@@ -9,8 +9,6 @@ use desk_agent_protocol::{AgentError, data_lineage::DataEnvelope};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub const PREPARE_TOOL_NAME: &str = "prepare_issue_reply";
-
 mod model_call;
 pub use model_call::ReplyModelCall;
 mod tools;

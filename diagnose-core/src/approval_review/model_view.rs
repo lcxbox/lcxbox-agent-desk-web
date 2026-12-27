@@ -406,9 +406,9 @@ mod tests {
     fn reviewer_view_projects_skill_materialize_confirmation_without_file_bytes() {
         let mut candidate = crate::approval_review::tests::candidate();
         candidate.risk = CapabilityRiskTier::R2;
-        candidate.tool_name = crate::tool_names::MATERIALIZE_SKILL_BUNDLE.into();
+        candidate.tool_name = crate::tool_names::SKILL_MATERIALIZE_BUNDLE.into();
         candidate.descriptor_json = json!({
-            "tool_name": crate::tool_names::MATERIALIZE_SKILL_BUNDLE,
+            "tool_name": crate::tool_names::SKILL_MATERIALIZE_BUNDLE,
             "description": "Materialize skill bundle",
             "effect": "write_artifact",
             "risk_tier": "r2",

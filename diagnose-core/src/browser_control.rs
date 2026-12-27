@@ -101,7 +101,7 @@ mod tests {
     fn connected_browser_is_callable_only_for_short_lived_revision() {
         let report = browser_readiness_report(
             "browser.extension",
-            "browser.page.snapshot",
+            "browser.snapshot.page",
             &readiness(true),
             30_100,
             9,
@@ -120,7 +120,7 @@ mod tests {
     fn disconnected_extension_is_discoverable_but_not_callable() {
         let report = browser_readiness_report(
             "browser.extension",
-            "browser.page.snapshot",
+            "browser.snapshot.page",
             &readiness(false),
             30_100,
             9,
@@ -139,7 +139,7 @@ mod tests {
         assert!(
             browser_readiness_report(
                 "browser.extension",
-                "browser.page.snapshot",
+                "browser.snapshot.page",
                 &readiness(true),
                 30_101,
                 9,

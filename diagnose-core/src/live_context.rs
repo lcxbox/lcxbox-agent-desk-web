@@ -195,8 +195,8 @@ pub fn build_live_context(
         // and the observed document are each checked against their own bounds.
         let expires_at_unix_ms = if matches!(
             capability.required_capability,
-            desk_agent_protocol::Capability::DesktopSessionInspect
-                | desk_agent_protocol::Capability::DesktopUiInspect
+            desk_agent_protocol::Capability::DesktopInspectSession
+                | desk_agent_protocol::Capability::DesktopInspectUi
         ) {
             u64::MAX
         } else {

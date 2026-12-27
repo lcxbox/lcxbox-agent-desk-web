@@ -131,7 +131,7 @@ pub(super) async fn close_untracked_on(
                 && match tool.effect {
                     ToolEffect::CapabilityDiscovery | ToolEffect::ScheduleQuery => true,
                     ToolEffect::SchedulePlanning => {
-                        call.name == desk_diagnose_core::schedule::management_tools::CANCEL
+                        call.name == desk_agent_protocol::tool_names::SCHEDULE_CANCEL
                     }
                     _ => false,
                 }
@@ -265,9 +265,9 @@ mod tests {
             "step",
             "",
             vec![
-                call("write", "create_text_file"),
-                call("held", "read_text_file"),
-                call("next", "read_text_file"),
+                call("write", "file_create_text"),
+                call("held", "file_read_text"),
+                call("next", "file_read_text"),
             ],
             desk_diagnose_core::replay::ReplayDisposition::legacy_unknown(),
         );

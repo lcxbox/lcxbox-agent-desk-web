@@ -8,19 +8,19 @@ import { capabilityDescriptionKey } from './agent-capability-copy';
 describe('capability inventory copy', () => {
     it('uses an explicit fallback for unknown key namespaces', () => {
         expect(capabilityDescriptionKey('future.capability')).toBe('pages.aiAgent.workspace.descriptionUnavailable');
-        expect(capabilityDescriptionKey('agent.capability.systemCommandExecute'))
-            .toBe('agent.capabilityDescription.systemCommandExecute');
+        expect(capabilityDescriptionKey('agent.capability.command_run'))
+            .toBe('agent.capabilityDescription.command_run');
     });
     it('provides a name and description in both languages for every registered capability', () => {
         const moduleRoot = '../diagnose-core/src/ai_agent';
         const source = [readFileSync('../diagnose-core/src/ai_agent.rs', 'utf8'),
             ...readdirSync(moduleRoot, { recursive: true }).filter(name => name.endsWith('.rs'))
                 .map(name => readFileSync(join(moduleRoot, name), 'utf8'))].join('\n');
-        const keys = [...new Set([...source.matchAll(/"(agent\.capability\.[A-Za-z]+)"/g)].map((match) => match[1]))];
+        const keys = [...new Set([...source.matchAll(/"(agent\.capability\.[a-z0-9_]+)"/g)].map((match) => match[1]))];
         expect(keys.length).toBeGreaterThan(0);
-        expect(keys).toContain('agent.capability.documentCopyInspect');
-        expect(keys).toContain('agent.capability.documentCopyPatch');
-        expect(keys).toContain('agent.capability.presentationCopyInspect');
+        expect(keys).toContain('agent.capability.document_inspect_file');
+        expect(keys).toContain('agent.capability.document_replace_copy_body');
+        expect(keys).toContain('agent.capability.presentation_inspect_file');
         for (const key of keys) {
             for (const locale of [zh, en]) {
                 const copy = locale as Record<string, string>;

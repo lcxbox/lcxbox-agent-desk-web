@@ -274,7 +274,7 @@ impl SignalAgentExecStore {
                 .ok_or_else(|| internal("command origin is missing"))?;
             if payload.call_id != task.exec_request_id
                 || payload.dispatch_id != task.execution_generation
-                || origin.tool_name != desk_diagnose_core::command_confirmation::COMMAND_TOOL
+                || origin.tool_name != desk_agent_protocol::tool_names::COMMAND_RUN
                 || origin.tool_call_id != task.tool_call_id
                 || origin.turn_fence.conversation_id != task.conversation_id
             {

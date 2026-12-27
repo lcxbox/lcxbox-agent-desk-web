@@ -66,7 +66,7 @@ import {
     type SessionTargetDescriptor,
 } from './session-target-selection';
 
-const PREVIEW_TOOL = 'preview_computer_action';
+const PREVIEW_TOOL = 'desktop_preview_action';
 
 const SNAPSHOT_TIMEOUT_MS = 30_000;
 /** Earlier pages a source jump may load before giving up. */
@@ -550,7 +550,7 @@ export function projectPersistedSnapshot(snapshot: Pick<PersistedSnapshot, 'mess
                 // receives the decision when the server resumes the turn.
                 const submitted = native && typeof native === 'object' ? decisionRequestOf(existing?.name, native) : null;
                 if (submitted) decision = resolveDecision(submitted.kind, submitted.requestId);
-                nativeFileResult = ['file_artifact', 'text_file_mutation', 'text_create', 'restore_changes'].includes(native.output?.kind);
+                nativeFileResult = ['file_artifact', 'text_file_mutation', 'text_create', 'file_restore_changes'].includes(native.output?.kind);
             } catch { /* Non-native results have no work binding. */ }
             tools = upsertTool(tools, {
                 callId: message.toolCallId,
@@ -567,7 +567,7 @@ export function projectPersistedSnapshot(snapshot: Pick<PersistedSnapshot, 'mess
                 modelOutput: message.modelOutput ?? null,
                 modelOutputStage: message.modelOutputStage ?? null,
             });
-            if (status !== 'running' && message.text && (existing?.name === 'exec_command' || nativeFileResult || message.backgroundTaskId || (status === 'failed' && permissionReason))) {
+            if (status !== 'running' && message.text && (existing?.name === 'command_run' || nativeFileResult || message.backgroundTaskId || (status === 'failed' && permissionReason))) {
                 messages.push({
                     id: message.id,
                     role: 'tool_result',

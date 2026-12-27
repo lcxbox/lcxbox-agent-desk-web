@@ -77,7 +77,7 @@ impl Exact {
         let context = self.context_lines.unwrap_or_default();
         let mut chunks = Vec::new();
         match (tool, field) {
-            ("read_text_file", "body") => {
+            ("file_read_text", "body") => {
                 if let Some(segments) = find(&value, "segments").and_then(Value::as_array) {
                     for s in segments {
                         if let Some(start) = s["lines"][0].as_u64() {
@@ -95,7 +95,7 @@ impl Exact {
                     ));
                 }
             }
-            ("exec_command", "stdout" | "stderr" | "terminal") if !range => {
+            ("command_run", "stdout" | "stderr" | "terminal") if !range => {
                 chunks.push((
                     1,
                     find(&value, field)
@@ -103,9 +103,9 @@ impl Exact {
                         .ok_or_else(unavailable)?,
                 ));
             }
-            ("read_text_file" | "search_text_files", "matches")
-            | ("inspect_files", "entries")
-            | ("inspect_desktop_ui", "nodes")
+            ("file_read_text" | "file_search_text", "matches")
+            | ("file_list", "entries")
+            | ("desktop_inspect_ui", "nodes")
                 if !range && context == 0 =>
             {
                 let accepts = |item: &Value, attrs: &[&str]| {
@@ -117,7 +117,7 @@ impl Exact {
                     })
                 };
                 let mut selected = Vec::new();
-                if tool == "search_text_files" {
+                if tool == "file_search_text" {
                     for file in value["files"].as_array().ok_or_else(unavailable)? {
                         for hit in file["matches"].as_array().ok_or_else(unavailable)? {
                             if accepts(hit, &["text"]) {
@@ -415,7 +415,7 @@ pub(crate) fn load(
                 );
             }
             find(&v, "truncated").and_then(Value::as_bool).or_else(|| {
-                (a.source_tool_name == "list_applications")
+                (a.source_tool_name == "app_list")
                     .then(|| {
                         find(&v, "enumeration_complete")
                             .and_then(Value::as_bool)
@@ -499,7 +499,7 @@ mod tests {
             {"element_id":"save-field","name":"Wrong","role":"AXButton"}
         ]}}});
         let result = select
-            .select("inspect_desktop_ui", &source.to_string(), None)
+            .select("desktop_inspect_ui", &source.to_string(), None)
             .unwrap();
         assert!(
             result.contains("n=1") && result.contains("Match"),
@@ -568,7 +568,7 @@ mod tests {
             max_bytes: Some(18),
             ..Default::default()
         };
-        let text = window.select("read_text_file", &raw, None).unwrap();
+        let text = window.select("file_read_text", &raw, None).unwrap();
         assert_eq!(text, "3:start\n4:body\n9:last\n10:cut\n");
         let complete = [
             TextLineRange {
@@ -597,7 +597,7 @@ mod tests {
         assert!(second.get("shown_lines").is_none());
         window.start_line = Some(5);
         window.max_lines = Some(4);
-        assert!(window.select("read_text_file", &raw, None).is_err());
+        assert!(window.select("file_read_text", &raw, None).is_err());
     }
 
     #[test]
@@ -607,7 +607,7 @@ mod tests {
             field: Some("terminal".into()),
             ..Default::default()
         };
-        let out = select.select("exec_command", &pty, None).unwrap();
+        let out = select.select("command_run", &pty, None).unwrap();
         assert_eq!(out, "hello pty\nline 2\n");
     }
 }

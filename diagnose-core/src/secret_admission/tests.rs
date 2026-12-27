@@ -18,7 +18,7 @@ fn exec(shell: &str, command: &str) -> Value {
 }
 
 fn admit_exec(shell: &str, command: &str) -> Result<(), SecretAdmissionError> {
-    admit("exec_command", &exec(shell, command), &known())
+    admit("command_run", &exec(shell, command), &known())
 }
 
 #[test]
@@ -44,7 +44,7 @@ fn only_the_command_field_of_a_non_interactive_command_may_carry_a_secret() {
         let mut arguments = exec("bash", &format!("echo \"{p}\""));
         arguments[field] = value;
         assert_eq!(
-            admit("exec_command", &arguments, &known()),
+            admit("command_run", &arguments, &known()),
             Err(SecretAdmissionError::NotAllowedHere),
             "{field}"
         );
@@ -52,18 +52,18 @@ fn only_the_command_field_of_a_non_interactive_command_may_carry_a_secret() {
     let mut pty = exec("bash", &format!("echo \"{p}\""));
     pty["io_mode"] = json!({"type": "pty", "initial_rows": 24, "initial_cols": 80});
     assert_eq!(
-        admit("exec_command", &pty, &known()),
+        admit("command_run", &pty, &known()),
         Err(SecretAdmissionError::Interactive)
     );
     // The conversation tool's string form, omitted or explicit.
     let mut conversation = exec("bash", &format!("echo \"{p}\""));
     conversation.as_object_mut().unwrap().remove("io_mode");
-    assert_eq!(admit("exec_command", &conversation, &known()), Ok(()));
+    assert_eq!(admit("command_run", &conversation, &known()), Ok(()));
     conversation["io_mode"] = json!("non_interactive");
-    assert_eq!(admit("exec_command", &conversation, &known()), Ok(()));
+    assert_eq!(admit("command_run", &conversation, &known()), Ok(()));
     conversation["io_mode"] = json!("pty");
     assert_eq!(
-        admit("exec_command", &conversation, &known()),
+        admit("command_run", &conversation, &known()),
         Err(SecretAdmissionError::Interactive)
     );
     assert_eq!(
@@ -139,21 +139,45 @@ fn powershell_accepts_double_quotes_or_a_whole_argument() {
 #[test]
 fn delegation_and_question_tools_pass_placeholders_through() {
     let p = placeholder();
-    for tool in [
-        "assign_subagent_task",
-        "message_subagent",
-        "message_main",
-        "ask_user",
+    for (tool, args) in [
+        (
+            "subagent_manage_task",
+            json!({"operation": "assign", "text": format!("use {p}")}),
+        ),
+        (
+            "subagent_manage_task",
+            json!({"operation": "message", "text": format!("use {p}")}),
+        ),
+        (
+            "subagent_report",
+            json!({"operation": "message_main", "text": format!("use {p}")}),
+        ),
+        ("ask_user", json!({"text": format!("use {p}")})),
+    ] {
+        assert_eq!(admit(tool, &args, &known()), Ok(()), "{tool} {args}");
+    }
+    for (tool, args) in [
+        (
+            "subagent_manage_task",
+            json!({"operation": "cancel", "text": format!("use {p}")}),
+        ),
+        ("subagent_manage_task", json!({"text": format!("use {p}")})),
+        (
+            "subagent_report",
+            json!({"operation": "update_task", "text": format!("use {p}")}),
+        ),
+        ("subagent_report", json!({"text": format!("use {p}")})),
     ] {
         assert_eq!(
-            admit(tool, &json!({"text": format!("use {p}")}), &known()),
-            Ok(())
+            admit(tool, &args, &known()),
+            Err(SecretAdmissionError::NotAllowedHere),
+            "{tool} {args}"
         );
     }
     for tool in [
-        "create_text_file",
-        "update_text_file",
-        "fetch_public_web_page",
+        "file_create_text",
+        "file_update_text",
+        "web_fetch_page",
         "remember",
         "manage_schedule",
         "type_text",
@@ -170,23 +194,19 @@ fn delegation_and_question_tools_pass_placeholders_through() {
 fn a_permission_request_admits_only_a_command_item_script() {
     let p = placeholder();
     let request = |tool: &str, exact_input: Value, reason: &str| json!({"items": [{"item_id": "a", "tool_name": tool, "exact_input": exact_input, "reason": reason}]});
-    let good = request(
-        "exec_command",
-        exec("bash", &format!("echo \"{p}\"")),
-        "why",
-    );
+    let good = request("command_run", exec("bash", &format!("echo \"{p}\"")), "why");
     assert_eq!(admit("request_permissions", &good, &known()), Ok(()));
-    let unsafe_script = request("exec_command", exec("bash", &format!("echo {p}")), "why");
+    let unsafe_script = request("command_run", exec("bash", &format!("echo {p}")), "why");
     assert_eq!(
         admit("request_permissions", &unsafe_script, &known()),
         Err(SecretAdmissionError::UnsafeShellSyntax)
     );
-    let in_reason = request("exec_command", exec("bash", "echo ok"), &format!("use {p}"));
+    let in_reason = request("command_run", exec("bash", "echo ok"), &format!("use {p}"));
     assert_eq!(
         admit("request_permissions", &in_reason, &known()),
         Err(SecretAdmissionError::NotAllowedHere)
     );
-    let other_tool = request("create_text_file", json!({"content": p}), "why");
+    let other_tool = request("file_create_text", json!({"content": p}), "why");
     assert_eq!(
         admit("request_permissions", &other_tool, &known()),
         Err(SecretAdmissionError::NotAllowedHere)
@@ -201,13 +221,13 @@ fn raw_call_arguments_are_parsed_once() {
         arguments_json: arguments,
     };
     assert_eq!(
-        admit_call(&call("exec_command", "{not json".into()), &known()),
+        admit_call(&call("command_run", "{not json".into()), &known()),
         Ok(())
     );
     assert_eq!(
         admit_call(
             &call(
-                "exec_command",
+                "command_run",
                 exec("bash", &format!("echo {}", placeholder())).to_string()
             ),
             &known()
@@ -217,7 +237,7 @@ fn raw_call_arguments_are_parsed_once() {
     assert_eq!(
         admit_call(
             &call(
-                "exec_command",
+                "command_run",
                 exec("bash", &format!("echo \"{}\"", placeholder())).to_string()
             ),
             &KnownSecrets::default()

@@ -179,7 +179,7 @@ pub(super) async fn handle_confirm_exec_inbound(
         authz
             .scope
             .granted
-            .contains(&desk_agent_protocol::Capability::ShellExecConfirmed)
+            .contains(&desk_agent_protocol::Capability::CommandRunConfirmed)
     });
     let commands_allowed = local_enabled && central_allows_commands;
 

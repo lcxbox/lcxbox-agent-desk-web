@@ -950,7 +950,7 @@ describe('useAiAgentChat', () => {
         const paused = { ...snapshotFields, sessionId: 'paused-conversation', seq: 10, active: false,
             decisionPause: { kind: 'skill', requestId: 'p1', toolCallId: 'call-1', awaitingOwner: true },
             messages: [{ id: 'user-1', role: 'user', text: 'save this as a skill' },
-                { id: 'agent-1', role: 'assistant', text: '', toolCalls: [{ id: 'call-1', name: 'propose_skill', argumentsJson: '{}' }] },
+                { id: 'agent-1', role: 'assistant', text: '', toolCalls: [{ id: 'call-1', name: 'skill_propose', argumentsJson: '{}' }] },
                 receipt] };
         let snapshot: Record<string, unknown> = paused;
         vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ data: snapshot }) })));
@@ -1326,7 +1326,7 @@ describe('useAiAgentChat', () => {
                 ...snapshotFields,
                 sessionId: 'session-1', seq: 34, active: false,
                 messages: [
-                    { id: 'call', role: 'assistant', text: '', toolCalls: [{ id: 'command-1', name: 'exec_command', argumentsJson: '{}' }] },
+                    { id: 'call', role: 'assistant', text: '', toolCalls: [{ id: 'command-1', name: 'command_run', argumentsJson: '{}' }] },
                     { id: 'running', role: 'tool', toolCallId: 'command-1', backgroundTaskId: 'exec-1', toolStatus: 'running', text: '{"status":"background_running"}' },
                     { id: 'waiting', role: 'assistant', text: 'Waiting for the background command.' },
                     { id: 'finished', role: 'untrusted_output', toolCallId: 'command-1', backgroundTaskId: 'exec-1', toolStatus, text: output },
@@ -1347,15 +1347,15 @@ describe('useAiAgentChat', () => {
     });
 
     it.each([
-        ['update_text_file', 'text_file_mutation'], ['delete_text_file', 'text_file_mutation'],
-        ['create_text_file', 'text_create'], ['restore_changes', 'restore_changes'],
+        ['file_update_text', 'text_file_mutation'], ['file_delete_text', 'text_file_mutation'],
+        ['file_create_text', 'text_create'], ['file_restore_changes', 'file_restore_changes'],
     ])('renders a successful %s recovery receipt outside the folded tool payload', async (name, kind) => {
         const recovery = { recovery_id: 'b'.repeat(64), created_at_unix_ms: 1000, expires_at_unix_ms: 2000, cleanup_pending: false };
         const values = {
-            text_file_mutation: { operation: name === 'update_text_file' ? 'update' : 'delete', verified: true,
+            text_file_mutation: { operation: name === 'file_update_text' ? 'update' : 'delete', verified: true,
                 original_file_name: 'notes.txt', original_size_bytes: 3, original_sha256: 'a'.repeat(64), updated_file: null, recovery },
             text_create: { artifact: { file_name: 'notes.txt', size_bytes: 3, digest_sha256: 'a'.repeat(64) }, recovery },
-            restore_changes: { results: [{ root: { kind: 'cwd', path: '/project' }, authorization_source: 'command_policy',
+            file_restore_changes: { results: [{ root: { kind: 'cwd', path: '/project' }, authorization_source: 'command_policy',
                 rel_path: 'notes.txt', outcome: 'conflict' }], file_changes: { snapshot: { state: 'skipped', reason: 'storage_unavailable' },
                 recovery_id: null, started_at_unix_ms: 1, finished_at_unix_ms: 2, roots: [], changes: [], truncated: false } },
         };
@@ -1626,7 +1626,7 @@ describe('useAiAgentChat', () => {
                             callId: 'call-1',
                             providerId: 'browser.control',
                             capabilityId: 'browser.control.semantic',
-                            toolName: 'browser_take_snapshot',
+                            toolName: 'browser_snapshot_page',
                             effect: 'read_device',
                             state: 'succeeded',
                             progressSequence: 12,
@@ -1659,7 +1659,7 @@ describe('useAiAgentChat', () => {
                             callId: 'call-1',
                             providerId: 'browser.control',
                             capabilityId: 'browser.control.semantic',
-                            toolName: 'browser_take_snapshot',
+                            toolName: 'browser_snapshot_page',
                             effect: 'read_device',
                             state: 'running',
                             progressSequence: 11,
@@ -1719,7 +1719,7 @@ describe('useAiAgentChat', () => {
                             callId: 'call-1',
                             providerId: 'browser.control',
                             capabilityId: 'browser.control.semantic',
-                            toolName: 'browser_take_snapshot',
+                            toolName: 'browser_snapshot_page',
                             effect: 'read_device',
                             state: 'succeeded',
                             progressSequence: 12,
@@ -1753,7 +1753,7 @@ describe('useAiAgentChat', () => {
                             callId: 'call-1',
                             providerId: 'browser.control',
                             capabilityId: 'browser.control.semantic',
-                            toolName: 'browser_take_snapshot',
+                            toolName: 'browser_snapshot_page',
                             effect: 'read_device',
                             state: 'running',
                             progressSequence: 11,
@@ -2272,7 +2272,7 @@ describe('useAiAgentChat', () => {
             messages: [
                 { id: input.client_message_id, role: 'user', text: 'Inspect Word and prepare a focus preview.' },
                 { id: 'reasoning', role: 'assistant', text: '', reasoning: 'Preview the change first.', toolCalls: [
-                    { id: 'draft-1', name: 'preview_computer_action', argumentsJson: JSON.stringify(draft) },
+                    { id: 'draft-1', name: 'desktop_preview_action', argumentsJson: JSON.stringify(draft) },
                 ] },
                 { id: 'preview-output', role: 'tool', text: JSON.stringify(draft), toolCallId: 'draft-1', toolOk: true },
                 { id: 'saved-answer', role: 'assistant', text: 'I prepared a focus preview. Nothing was executed.' },
@@ -2296,7 +2296,7 @@ describe('useAiAgentChat', () => {
                     request_id: 'agent-request-1',
                     seq: 1,
                     kind: 'tool_started',
-                    tool_name: 'preview_computer_action',
+                    tool_name: 'desktop_preview_action',
                     tool_call_id: 'draft-1',
                     tool_arguments_json: JSON.stringify(draft),
                 },
@@ -2329,7 +2329,7 @@ describe('useAiAgentChat', () => {
             input.client_message_id, 'reasoning', 'tool-call-draft-1', 'saved-answer',
         ]);
         expect(result.current.tools.find(tool => tool.callId === 'draft-1')).toMatchObject({
-            name: 'preview_computer_action', argumentsJson: JSON.stringify(draft), output: JSON.stringify(draft), status: 'ok',
+            name: 'desktop_preview_action', argumentsJson: JSON.stringify(draft), output: JSON.stringify(draft), status: 'ok',
         });
         expect(result.current.draft?.actions).toHaveLength(1);
         expect(result.current.messages.at(-1)?.text).toContain('Nothing was executed');
@@ -2429,7 +2429,7 @@ describe('useAiAgentChat', () => {
             sessionId: 'saved-conversation', seq: 3, active: false, messages: [
                 { id: 'user', role: 'user', text: 'check' },
                 { id: 'calls', role: 'assistant', text: '', toolCalls: [
-                    { id: 'a', name: 'inspect_desktop_ui', argumentsJson: '{"query":{"name":"Calendar"}}' },
+                    { id: 'a', name: 'desktop_inspect_ui', argumentsJson: '{"query":{"name":"Calendar"}}' },
                     { id: 'b', name: 'load_tool_details', argumentsJson: '{}' },
                 ] },
                 { id: 'result', role: 'tool', toolCallId: 'a', toolStatus: 'failed', text: 'tool error: permission required' },
@@ -2440,7 +2440,7 @@ describe('useAiAgentChat', () => {
             subscribe: () => () => undefined, sendMessage: () => 'unused' }));
         await waitFor(() => expect(result.current.messages).toHaveLength(4));
         expect(result.current.messages.map(message => message.id)).toEqual(['user', 'tool-call-a', 'tool-call-b', 'answer']);
-        expect(result.current.tools[0]).toMatchObject({ name: 'inspect_desktop_ui', status: 'failed', output: 'tool error: permission required' });
+        expect(result.current.tools[0]).toMatchObject({ name: 'desktop_inspect_ui', status: 'failed', output: 'tool error: permission required' });
         expect(result.current.tools[1].output).toBeNull();
         unmount();
     });
@@ -2676,10 +2676,10 @@ describe('useAiAgentChat', () => {
         const user = { id: 'input', role: 'user', text: 'Check disk space' };
         // The model calls the command directly; the call waits for approval.
         const proposal = { id: 'proposal', role: 'assistant', text: '', reasoning: 'Run the command.', toolCalls: [
-            { id: 'review', name: 'exec_command', argumentsJson: '{"command":"df -h"}' },
+            { id: 'review', name: 'command_run', argumentsJson: '{"command":"df -h"}' },
         ] };
         const exec = { id: 'exec', role: 'assistant', text: '', reasoning: 'Run the approved command.', toolCalls: [
-            { id: 'disk', name: 'exec_command', argumentsJson: '{"command":"df -h"}' },
+            { id: 'disk', name: 'command_run', argumentsJson: '{"command":"df -h"}' },
         ] };
         const resultMessage = { id: 'output', role: 'tool', toolCallId: 'disk', toolOk: true, text: 'exit_code=0\nFree space: 41 GB' };
         const approved = { ...permission, state: 'approved', decision: { source: 'ai_approval', items: [] } };
@@ -2708,7 +2708,7 @@ describe('useAiAgentChat', () => {
             await poll();
             act(() => deliver('parent', 1, { kind: 'partial', partial_summary: 'Checking' }));
             expect(original.result.current.partial).toBe('Checking');
-            await act(async () => deliver('parent', 2, { kind: 'tool_started', tool_name: 'exec_command', tool_call_id: 'review' }));
+            await act(async () => deliver('parent', 2, { kind: 'tool_started', tool_name: 'command_run', tool_call_id: 'review' }));
             expectSameTimeline(['input']);
 
             snapshot = { ...snapshot, seq: 2, active: false, handledInputSeq: 1,
@@ -2839,7 +2839,7 @@ describe('useAiAgentChat', () => {
             items: [{
                 itemId: 'inspect',
                 providerId: 'desktop.session',
-                toolName: 'inspect_desktop_session',
+                toolName: 'desktop_inspect_session',
                 expectedEffect: 'read_device',
                 resourceScope: ['target:device-1'],
                 operationScope: ['observe'],
@@ -2849,7 +2849,7 @@ describe('useAiAgentChat', () => {
             }, {
                 itemId: 'inspect-ui',
                 providerId: 'desktop.ui',
-                toolName: 'inspect_desktop_ui',
+                toolName: 'desktop_inspect_ui',
                 expectedEffect: 'read_device',
                 resourceScope: ['target:device-1'],
                 operationScope: ['observe-ui'],
@@ -2947,7 +2947,7 @@ describe('useAiAgentChat', () => {
             grantId: 'grant-1',
             providerId: 'desktop.session',
             capabilityId: 'desktop.session.inspect',
-            toolName: 'inspect_desktop_session',
+            toolName: 'desktop_inspect_session',
             riskTier: 'r0',
             resourceScope: ['target:device-1'],
             operationScope: ['observe'],
@@ -3030,9 +3030,9 @@ describe('useAiAgentChat', () => {
 });
 
 it.each([
-    ['file_artifact', 'patch_presentation_copy', 'copy.pptx'],
-    ['file_artifact', 'patch_spreadsheet_copy', 'copy.xlsx'],
-    ['file_artifact', 'replace_document_copy_body', `${'a'.repeat(250)}.DOCX`],
+    ['file_artifact', 'presentation_update_copy', 'copy.pptx'],
+    ['file_artifact', 'spreadsheet_update_copy', 'copy.xlsx'],
+    ['file_artifact', 'document_replace_copy_body', `${'a'.repeat(250)}.DOCX`],
 ])('restores %s from %s as a visible file result after refresh', async (kind, tool, fileName) => {
     localStorage.setItem('ai-agent-conversation:copy-device', 'copy-conversation');
     const value = { file_name: fileName, size_bytes: 123, digest_sha256: 'a'.repeat(64) };
@@ -3063,7 +3063,7 @@ it('projects a failed native action with the reason bound to its work record', a
         ...snapshotFields,
         sessionId: 'server-session', seq: 1, active: false, actionPermissionReasons: { '44': 'Create the approved calendar event', '45': 'Unrelated reason' },
         messages: [
-            { id: 'assistant', role: 'assistant', text: '', toolCalls: [{ id: 'call', name: 'execute_ui_actions', argumentsJson: '{}' }] },
+            { id: 'assistant', role: 'assistant', text: '', toolCalls: [{ id: 'call', name: 'desktop_run_ui_actions', argumentsJson: '{}' }] },
             { id: 'result', role: 'tool', toolCallId: 'call', toolStatus: 'failed', text: JSON.stringify({ work_id: '44', result: 'definitely_not_started', message: 'target missing' }) },
         ],
     } }) })));
@@ -3078,10 +3078,10 @@ it('projects a failed native action with the reason bound to its work record', a
 it('distinguishes returned historical results from explicit tool errors', async () => {
     localStorage.setItem('ai-agent-conversation:tool-status-device', 'tool-status-conversation');
     const calls = [
-        { id: 'read', name: 'inspect_desktop_ui', text: '{"ReadContext":{"DesktopUiInspect":{}}}' },
-        { id: 'confirmed', name: 'inspect_desktop_ui', text: '{"ReadContext":{}}', toolOk: true },
-        { id: 'rejected', name: 'inspect_desktop_ui', text: '{"message":"request rejected"}', toolOk: false },
-        { id: 'error', name: 'inspect_desktop_ui', text: '{"status":"error","message":"device unavailable"}' },
+        { id: 'read', name: 'desktop_inspect_ui', text: '{"ReadContext":{"DesktopUiInspect":{}}}' },
+        { id: 'confirmed', name: 'desktop_inspect_ui', text: '{"ReadContext":{}}', toolOk: true },
+        { id: 'rejected', name: 'desktop_inspect_ui', text: '{"message":"request rejected"}', toolOk: false },
+        { id: 'error', name: 'desktop_inspect_ui', text: '{"status":"error","message":"device unavailable"}' },
         { id: 'wait-error', name: 'wait_for_command', text: 'wait error: device disconnected' },
     ];
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ data: {
@@ -3119,7 +3119,7 @@ it('upgrades a returned tool result when a newer snapshot carries its durable ou
         ...snapshotFields,
         sessionId: 'server-session', seq, active: false,
         messages: [
-            { id: 'assistant', role: 'assistant', text: '', toolCalls: [{ id: 'call', name: 'inspect_desktop_ui', argumentsJson: '{}' }] },
+            { id: 'assistant', role: 'assistant', text: '', toolCalls: [{ id: 'call', name: 'desktop_inspect_ui', argumentsJson: '{}' }] },
             { id: 'result', role: 'tool', toolCallId: 'call', text: '{"ReadContext":{}}', toolOk },
         ],
     } }) })));
@@ -3142,7 +3142,7 @@ it('upgrades a returned tool result when a newer snapshot carries its durable ou
 });
 
 it('shows a direct call waiting for approval as pending, then its real result', () => {
-    const call = { id: 'paused', name: 'inspect_desktop_session', argumentsJson: '{}' };
+    const call = { id: 'paused', name: 'desktop_inspect_session', argumentsJson: '{}' };
     const request = { requestId: 'request', inputRevision: 1, state: 'pending', items: [{ itemId: 'paused' }] };
     const waiting = projectPersistedSnapshot({
         messages: [{ id: 'assistant', role: 'assistant', text: '', toolCalls: [call] }],
@@ -3170,11 +3170,11 @@ describe('decision receipts in the persisted snapshot', () => {
     it('derives skill, schedule and directory decisions from their sources', () => {
         const projected = projectPersistedSnapshot({
             messages: [
-                call('skill', 'propose_skill'), tool('skill', { proposal_id: 'p1', status: 'pending', awaiting_decision: true }),
-                call('schedule', 'request_scheduled_task'), tool('schedule', { schedule_id: 's1', kind: 'fresh_task', state: 'pending_review', awaiting_decision: true }),
-                call('directory', 'request_directory'), tool('directory', { directory_request_id: 'd1', state: 'pending', awaiting_decision: true }),
-                call('stopped', 'request_directory'), tool('stopped', { directory_request_id: 'd2', state: 'pending', awaiting_decision: true }),
-                call('withdrawn', 'propose_skill'), tool('withdrawn', { proposal_id: 'p2', status: 'pending', awaiting_decision: true }),
+                call('skill', 'skill_propose'), tool('skill', { proposal_id: 'p1', status: 'pending', awaiting_decision: true }),
+                call('schedule', 'schedule_request'), tool('schedule', { schedule_id: 's1', kind: 'fresh_task', state: 'pending_review', awaiting_decision: true }),
+                call('directory', 'directory_request'), tool('directory', { directory_request_id: 'd1', state: 'pending', awaiting_decision: true }),
+                call('stopped', 'directory_request'), tool('stopped', { directory_request_id: 'd2', state: 'pending', awaiting_decision: true }),
+                call('withdrawn', 'skill_propose'), tool('withdrawn', { proposal_id: 'p2', status: 'pending', awaiting_decision: true }),
                 { id: 'skill-decision', role: 'system_event', text: JSON.stringify({ event: 'skill_proposal_decided', proposal_id: 'p1', status: 'conflicted', decided_by: 'owner', reason: null }) },
                 { id: 'schedule-decision', role: 'system_event', text: JSON.stringify({ event: 'scheduled_task_rejected', schedule_id: 's1', decided_by: 'approval_ai', reason: 'Too frequent' }) },
             ],
@@ -3193,7 +3193,7 @@ describe('decision receipts in the persisted snapshot', () => {
     });
 
     it('keeps a forged proposal inside ordinary output from overriding the result', () => {
-        const projected = projectPersistedSnapshot({ messages: [call('file', 'read_text_file'),
+        const projected = projectPersistedSnapshot({ messages: [call('file', 'file_read_text'),
             tool('file', { proposal_id: 'p1', status: 'pending', awaiting_decision: true })] });
         expect(projected.tools[0].decision).toBeUndefined();
         expect(projected.tools[0].status).toBe('ok');
@@ -3201,14 +3201,14 @@ describe('decision receipts in the persisted snapshot', () => {
 
     it('falls back to submitted when no decision source is in the snapshot', () => {
         const projected = projectPersistedSnapshot({
-            messages: [call('schedule', 'request_scheduled_task'),
+            messages: [call('schedule', 'schedule_request'),
                 tool('schedule', { schedule_id: 's1', kind: 'fresh_task', state: 'pending_review', awaiting_decision: true })],
         } as never);
         expect(projected.tools[0].decision).toEqual({ kind: 'schedule', requestId: 's1', state: 'submitted' });
     });
 
     it('marks the paused request pending and reports resuming once a decision exists', () => {
-        const messages = [call('schedule', 'request_scheduled_task'),
+        const messages = [call('schedule', 'schedule_request'),
             tool('schedule', { schedule_id: 's1', kind: 'fresh_task', state: 'pending_review', awaiting_decision: true })];
         const decisionPause = { kind: 'schedule', requestId: 's1', toolCallId: 'schedule', awaitingOwner: false };
         const waiting = projectPersistedSnapshot({ messages, decisionPause } as never);
@@ -3526,7 +3526,7 @@ describe('sectioned snapshot reads', () => {
             }));
             emit(0, { kind: 'status', status: 'accepted' });
             emit(1, { kind: 'partial', partial_summary: 'Checking ports now' });
-            emit(2, { kind: 'tool_started', tool_name: 'read_network_ports', tool_call_id: 'call-1', tool_arguments_json: '{}' });
+            emit(2, { kind: 'tool_started', tool_name: 'system_list_network_ports', tool_call_id: 'call-1', tool_arguments_json: '{}' });
             expect(result.current.partial).toBe('Checking ports now');
             expect(snapshotResolvers).toHaveLength(1);
 
@@ -3551,7 +3551,7 @@ describe('sectioned snapshot reads', () => {
                             requestId,
                             messages: [
                                 { id: userId, role: 'user', text: 'Check service status' },
-                                { id: 'a1', role: 'assistant', text: 'Checking ports now', toolCalls: [{ id: 'call-1', name: 'read_network_ports', argumentsJson: '{}' }] },
+                                { id: 'a1', role: 'assistant', text: 'Checking ports now', toolCalls: [{ id: 'call-1', name: 'system_list_network_ports', argumentsJson: '{}' }] },
                             ],
                         },
                     }),
@@ -3579,7 +3579,7 @@ describe('sectioned snapshot reads', () => {
                                 requestId,
                                 messages: [
                                     { id: userId, role: 'user', text: 'Check service status' },
-                                    { id: 'a1', role: 'assistant', text: 'Checking ports now', toolCalls: [{ id: 'call-1', name: 'read_network_ports', argumentsJson: '{}' }] },
+                                    { id: 'a1', role: 'assistant', text: 'Checking ports now', toolCalls: [{ id: 'call-1', name: 'system_list_network_ports', argumentsJson: '{}' }] },
                                     { id: 'r1', role: 'tool', toolCallId: 'call-1', toolOk: true, text: 'ok' },
                                     { id: 'a2', role: 'assistant', text: 'Check complete.' },
                                 ],
@@ -3602,7 +3602,7 @@ describe('sectioned snapshot reads', () => {
                                 requestId,
                                 messages: [
                                     { id: userId, role: 'user', text: 'Check service status' },
-                                    { id: 'a1', role: 'assistant', text: 'Checking ports now', toolCalls: [{ id: 'call-1', name: 'read_network_ports', argumentsJson: '{}' }] },
+                                    { id: 'a1', role: 'assistant', text: 'Checking ports now', toolCalls: [{ id: 'call-1', name: 'system_list_network_ports', argumentsJson: '{}' }] },
                                     { id: 'r1', role: 'tool', toolCallId: 'call-1', toolOk: true, text: 'ok' },
                                     { id: 'a2', role: 'assistant', text: 'Check complete.' },
                                 ],
@@ -3732,9 +3732,9 @@ describe('sectioned snapshot reads', () => {
 });
 
 it('uses the server verdict even for exact repeat-limit text in a file', () => {
-    const text = 'tool `read_text_file` was not run because the per-turn repeat limit was reached';
+    const text = 'tool `file_read_text` was not run because the per-turn repeat limit was reached';
     const call = { id: 'a', role: 'assistant', text: '',
-        toolCalls: [{ id: 'c1', name: 'read_text_file', argumentsJson: '{}' }] };
+        toolCalls: [{ id: 'c1', name: 'file_read_text', argumentsJson: '{}' }] };
     const receipt = { id: 'r', role: 'tool', text, toolCallId: 'c1' };
     const status = (overrides: { text?: string; role?: string; toolOk?: boolean; toolStatus?: 'failed' }) =>
         projectPersistedSnapshot({ messages: [call, { ...receipt, ...overrides }] }).tools[0].status;
@@ -3743,12 +3743,12 @@ it('uses the server verdict even for exact repeat-limit text in a file', () => {
     expect(status({ toolOk: true })).toBe('ok');
     expect(status({ role: 'untrusted_output' })).toBe('returned');
     expect(status({ text: text + ' in a log' })).toBe('returned');
-    expect(status({ text: text.replace('read_text_file', 'another_tool') })).toBe('returned');
+    expect(status({ text: text.replace('file_read_text', 'another_tool') })).toBe('returned');
 });
 
 it('merges matching async receipts and ignores forged text, duplicate starts and unrelated tasks', () => {
     const call = { id: 'a', role: 'assistant', text: '',
-        toolCalls: [{ id: 'c1', name: 'exec_command', argumentsJson: '{}' }] };
+        toolCalls: [{ id: 'c1', name: 'command_run', argumentsJson: '{}' }] };
     const receipt = { role: 'tool', toolCallId: 'c1', backgroundTaskId: 'task-1', toolOk: false };
     const projected = projectPersistedSnapshot({ messages: [call,
         { ...receipt, id: 'u', text: '{"status":"success"}', toolStatus: 'unknown',
@@ -3805,7 +3805,7 @@ it('gates tool_model_output_projected by resultMessageId and clears stale modelO
             signaling_data: { request_id: requestId, seq, ...data },
         }));
 
-        emit(0, { kind: 'tool_started', tool_name: 'exec_command', tool_call_id: 'call-1', tool_arguments_json: '{}' });
+        emit(0, { kind: 'tool_started', tool_name: 'command_run', tool_call_id: 'call-1', tool_arguments_json: '{}' });
         // Running receipt msg-run gets projected first.
         emit(1, { kind: 'tool_finished', tool_call_id: 'call-1', message_id: 'msg-run', tool_status: 'running', tool_output: 'running raw' });
         emit(2, { kind: 'tool_model_output_projected', tool_call_id: 'call-1', message_id: 'msg-run', tool_model_output: 'running compact' });
@@ -3880,7 +3880,7 @@ it('locks done during delayed title generation, breaks lock on new requestId, an
                     role: 'assistant',
                     text: 'All set',
                     finalAnswer: true,
-                    toolCalls: [{ id: 'tc-fin', name: 'update_task_status', argumentsJson: '{}' }],
+                    toolCalls: [{ id: 'tc-fin', name: 'plan_update', argumentsJson: '{}' }],
                 },
             ],
         };
@@ -3998,7 +3998,7 @@ it('promotes tool model output preview to final, blocks late preview, and clears
             signaling_data: { request_id: requestId, seq, ...data },
         }));
 
-        emit(0, { kind: 'tool_started', tool_name: 'read_text_file', tool_call_id: 'call-stage', tool_arguments_json: '{}' });
+        emit(0, { kind: 'tool_started', tool_name: 'file_read_text', tool_call_id: 'call-stage', tool_arguments_json: '{}' });
         emit(1, {
             kind: 'tool_finished',
             tool_call_id: 'call-stage',

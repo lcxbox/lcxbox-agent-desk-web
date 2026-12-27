@@ -15,7 +15,7 @@ fn grouped_request(
         "request_id": request_id, "input_revision": 1, "state": "pending",
         "created_at": desk_utils::datetime::rfc3339(jiff::Timestamp::now()), "items": [{
             "item_id": format!("call-{request_id}"), "provider_id": "desktop.session",
-            "tool_name": "inspect_desktop_session", "expected_effect": "read_device",
+            "tool_name": "desktop_inspect_session", "expected_effect": "read_device",
             "resource_scope": ["target:current_device"], "operation_scope": ["observe"],
             "suggested_max_uses": 1, "reason": "Inspect"
         }],

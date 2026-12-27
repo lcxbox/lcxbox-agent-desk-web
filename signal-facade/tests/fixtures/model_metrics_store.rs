@@ -968,7 +968,7 @@ async fn confirmed_command_reuses_original_input_and_pre_worker_denial_is_not_an
     store.persist(&events, NOW + 2_001).await.unwrap();
     assert_eq!(store.aggregate(NOW + 2_001).await.unwrap().discarded, 0);
     let mut selected = query(NOW - HOUR, NOW + HOUR);
-    selected.tool = Some("exec_command".into());
+    selected.tool = Some("command_run".into());
     let summary = store.overview(&selected, NOW + HOUR).await.unwrap().summary;
     assert_eq!(count(&summary, Count::Tools), Some("1"));
     assert_eq!(count(&summary, Count::InputAccepted), Some("1"));
@@ -1806,9 +1806,9 @@ async fn goal_and_directory_receipts_resolve_production_sized_aliases_after_late
             panic!("original input required")
         };
         tool.tool_key = if is_goal {
-            "request_goal"
+            "goal_request"
         } else {
-            "request_directory"
+            "directory_request"
         }
         .into();
         tool.conclusion = InputConclusion::Accepted;

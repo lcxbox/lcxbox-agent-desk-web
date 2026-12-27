@@ -19,7 +19,7 @@ pub(in crate::capability_grant_store) fn close(
             .map_err(json_error)?;
     let text = match (completion.outcome, work.status.as_str()) {
         (CapabilityDispatchOutcome::Succeeded, CAPABILITY_WORK_SUCCEEDED)
-            if payload.tool_name == "browser_take_snapshot"
+            if payload.tool_name == "browser_snapshot_page"
                 && outbox.computer_binding_json.is_none() =>
         {
             "The browser observation completed, but its contents are unavailable. Do not repeat automatically."

@@ -526,7 +526,7 @@ mod tests {
         let mut source = readiness(7, "worker-a");
         source.capabilities = vec![
             desk_agent_protocol::computer_use::ComputerUseCapabilityReadiness {
-                capability: Capability::DesktopUiInspect,
+                capability: Capability::DesktopInspectUi,
                 adapter: desk_agent_protocol::computer_use::ComputerUseAdapterRef {
                     kind: desk_agent_protocol::computer_use::ComputerUseAdapterKind::WindowsUia,
                     version: "a4-windows-uia-read/v1".into(),

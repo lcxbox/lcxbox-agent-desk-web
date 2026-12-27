@@ -113,7 +113,7 @@ mod tests {
             "device",
             1,
             desk_agent_protocol::AgentScope {
-                granted: vec![desk_agent_protocol::Capability::SystemInfo],
+                granted: vec![desk_agent_protocol::Capability::SystemReadInfo],
                 expires_at: None,
                 policy_name: None,
             },
@@ -212,9 +212,9 @@ mod tests {
         session.conversation.push(response);
         let mut registry = vec![read_tool(
             "inspect",
-            desk_agent_protocol::Capability::SystemInfo,
+            desk_agent_protocol::Capability::SystemReadInfo,
         )];
-        let mut launch = read_tool("launch", desk_agent_protocol::Capability::SystemInfo);
+        let mut launch = read_tool("launch", desk_agent_protocol::Capability::SystemReadInfo);
         launch.effect = ToolEffect::Mutating;
         registry.push(launch);
         let inputs = session

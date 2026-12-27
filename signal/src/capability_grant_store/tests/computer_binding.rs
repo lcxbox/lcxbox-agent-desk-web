@@ -103,7 +103,7 @@ impl Fixture {
     ) -> Self {
         let call = custom_call.unwrap_or_else(|| ToolCall {
             id: "model-call-original".into(),
-            name: "browser_open_page".into(),
+            name: "browser_navigate".into(),
             arguments_json: r#"{ "target": { "url": "https://example.test/approved", "origin": { "kind": "https", "host_ascii": "example.test", "port": 443 } } }"#.into(),
         });
         let (user, policy) = original_input.unzip();

@@ -2204,7 +2204,7 @@ fn build_compression_input_for_range(
             );
             let layout = crate::file_handles::search_view::Layout::capture(message);
             let ui =
-                super::tool_history::name(message) == Some(crate::tool_names::INSPECT_DESKTOP_UI);
+                super::tool_history::name(message) == Some(crate::tool_names::DESKTOP_INSPECT_UI);
             if let Some(request) = template
                 && (layout.is_some() || ui)
             {
@@ -3655,7 +3655,7 @@ mod tests {
                 "",
                 vec![ToolCallRef {
                     id: "c1".into(),
-                    name: "exec_command".into(),
+                    name: "command_run".into(),
                     arguments_json: "{}".into(),
                 }],
             ),
@@ -3756,7 +3756,7 @@ mod tests {
         let calls = (1..=10)
             .map(|i| crate::chat::ToolCallRef {
                 id: format!("c{i}"),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: "{}".into(),
             })
             .collect::<Vec<_>>();
@@ -4003,7 +4003,7 @@ mod tests {
             }
         });
         let mut tool_msg = crate::result_model_ids::test_fixtures::evidence(
-            crate::tool_names::INSPECT_DESKTOP_UI,
+            crate::tool_names::DESKTOP_INSPECT_UI,
             "call-ui",
             serde_json::json!({}),
             ui_result,
@@ -4019,7 +4019,7 @@ mod tests {
                 "",
                 vec![ToolCallRef {
                     id: "call-ui".into(),
-                    name: crate::tool_names::INSPECT_DESKTOP_UI.into(),
+                    name: crate::tool_names::DESKTOP_INSPECT_UI.into(),
                     arguments_json: "{}".into(),
                 }],
             ),

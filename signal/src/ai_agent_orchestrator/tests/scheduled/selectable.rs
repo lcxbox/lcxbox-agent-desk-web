@@ -67,7 +67,7 @@ async fn selectable_timer_runs_on_original_device_after_owner_clears_selection()
                 local_ceiling_revision: 1,
                 unattended_command_execution: false,
                 capabilities: vec![ComputerUseCapabilityReadiness {
-                    capability: desk_agent_protocol::Capability::SystemInfo,
+                    capability: desk_agent_protocol::Capability::SystemReadInfo,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::SystemDiagnostics,
                         version: "1".into(),
@@ -239,13 +239,13 @@ async fn selectable_timer_runs_on_original_device_after_owner_clears_selection()
     let gateway = actix_web::rt::spawn(async move {
         let read = super::super::original_input::memory_sse(
             json!({"tool_calls":[{
-                "index":0,"id":"timer-read","type":"function","function":{"name":"read_system_info","arguments":"{}"}
+                "index":0,"id":"timer-read","type":"function","function":{"name":"system_read_info","arguments":"{}"}
             }]}),
             "tool_calls",
         );
         super::super::original_input::capture_request_with_tool_or_describe(
             capture.as_ref(),
-            "read_system_info",
+            "system_read_info",
             |_| read.clone(),
         )
         .await;
@@ -399,7 +399,7 @@ async fn ai_proposed_timer_runs_on_the_selected_device() {
                 local_ceiling_revision: 1,
                 unattended_command_execution: false,
                 capabilities: vec![ComputerUseCapabilityReadiness {
-                    capability: desk_agent_protocol::Capability::SystemInfo,
+                    capability: desk_agent_protocol::Capability::SystemReadInfo,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::SystemDiagnostics,
                         version: "1".into(),
@@ -436,13 +436,13 @@ async fn ai_proposed_timer_runs_on_the_selected_device() {
         let propose = super::super::original_input::memory_sse(
             json!({"tool_calls":[{
                 "index":0,"id":"timer-propose","type":"function",
-                "function":{"name":"request_scheduled_task","arguments":arguments}
+                "function":{"name":"schedule_request","arguments":arguments}
             }]}),
             "tool_calls",
         );
         super::super::original_input::capture_request_with_tool_or_describe(
             captured.as_ref(),
-            "request_scheduled_task",
+            "schedule_request",
             |_| propose.clone(),
         )
         .await;
@@ -510,13 +510,13 @@ async fn ai_proposed_timer_runs_on_the_selected_device() {
     let gateway = actix_web::rt::spawn(async move {
         let read = super::super::original_input::memory_sse(
             json!({"tool_calls":[{
-                "index":0,"id":"timer-read","type":"function","function":{"name":"read_system_info","arguments":"{}"}
+                "index":0,"id":"timer-read","type":"function","function":{"name":"system_read_info","arguments":"{}"}
             }]}),
             "tool_calls",
         );
         super::super::original_input::capture_request_with_tool_or_describe(
             capture.as_ref(),
-            "read_system_info",
+            "system_read_info",
             |_| read.clone(),
         )
         .await;

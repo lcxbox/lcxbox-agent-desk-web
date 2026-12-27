@@ -32,7 +32,7 @@ impl ToolSeam for AliasAndReadTools {
     ) -> Result<Vec<crate::request_devices::RequestDevice>, AgentError> {
         let providers = crate::ai_agent::ai_agent_provider_registry();
         let read_file_provider = providers
-            .capability_for_tool("read_text_file")
+            .capability_for_tool("file_read_text")
             .and_then(|cap| providers.provider_for_capability(&cap.wire.capability_id))
             .map(|p| p.wire.provider_id.clone())
             .unwrap_or_default();
@@ -43,15 +43,15 @@ impl ToolSeam for AliasAndReadTools {
                 crate::ai_agent::SYSTEM_INFO_CAPABILITY_ID.into(),
                 read_file_provider,
             ],
-            approved_read_tools: vec!["read_system_info".into(), "read_text_file".into()],
+            approved_read_tools: vec!["system_read_info".into(), "file_read_text".into()],
             target_ref: "device".into(),
             name: Some("Workstation Mac".into()),
             platform: Some("macos"),
             online: true,
             ready_capabilities: vec![
-                Capability::SystemInfo,
-                Capability::FileMetadataRead,
-                Capability::FileContentRead,
+                Capability::SystemReadInfo,
+                Capability::FileList,
+                Capability::FileReadText,
             ],
         }])
     }
@@ -178,9 +178,9 @@ fn p1_alias_candidates_and_zero_write_root_sandbox_fit_small_stacks() {
                         };
                         let mut params = claim();
                         params.current_pdp_scope.granted = vec![
-                            Capability::SystemInfo,
-                            Capability::FileMetadataRead,
-                            Capability::FileContentRead,
+                            Capability::SystemReadInfo,
+                            Capability::FileList,
+                            Capability::FileReadText,
                         ];
                         let mut session = PersistedAgentSession::new(
                             &params.conversation_id,
@@ -243,7 +243,7 @@ fn p1_alias_candidates_and_zero_write_root_sandbox_fit_small_stacks() {
                             .unwrap();
                         crate::file_handles::tests::observed(
                             &mut session,
-                            "inspect_files",
+                            "file_list",
                             "list-home",
                             serde_json::json!({"target_ref": "device"}),
                             serde_json::json!({
@@ -303,7 +303,7 @@ fn p1_alias_candidates_and_zero_write_root_sandbox_fit_small_stacks() {
                                         tool_calls: vec![
                                             ToolCall {
                                                 id: "call-alias".into(),
-                                                name: "read_system_info".into(),
+                                                name: "system_read_info".into(),
                                                 arguments_json: serde_json::json!({
                                                     "target_ref": "dev1"
                                                 })
@@ -311,7 +311,7 @@ fn p1_alias_candidates_and_zero_write_root_sandbox_fit_small_stacks() {
                                             },
                                             ToolCall {
                                                 id: "call-bad-file".into(),
-                                                name: "read_text_file".into(),
+                                                name: "file_read_text".into(),
                                                 arguments_json: serde_json::json!({
                                                     "target_ref": "dev1",
                                                     "file": "null"
@@ -335,10 +335,10 @@ fn p1_alias_candidates_and_zero_write_root_sandbox_fit_small_stacks() {
                         };
                         let mut registry = crate::read_tools::read_tool_registry()
                             .into_iter()
-                            .filter(|tool| tool.name() == "read_system_info")
+                            .filter(|tool| tool.name() == "system_read_info")
                             .collect::<Vec<_>>();
                         let read_text_file = crate::ai_agent::ai_agent_provider_registry()
-                            .capability_for_tool("read_text_file")
+                            .capability_for_tool("file_read_text")
                             .unwrap()
                             .registered_tool();
                         registry.push(read_text_file);
@@ -366,7 +366,7 @@ fn p1_alias_candidates_and_zero_write_root_sandbox_fit_small_stacks() {
                         // 1. DisplaySink formatted live ToolStarted with display name.
                         assert!(
                             sink.started.iter().any(|(name, args)| {
-                                name == "read_system_info" && args.contains("Workstation Mac")
+                                name == "system_read_info" && args.contains("Workstation Mac")
                             }),
                             "DisplaySink must format target_ref as display name: {:?} (reqs: {:?})",
                             sink.started,
@@ -375,7 +375,7 @@ fn p1_alias_candidates_and_zero_write_root_sandbox_fit_small_stacks() {
 
                         // 2. Lenient normalization resolved dev1 -> real device ref for dispatch.
                         assert!(calls.borrow().iter().any(|(name, target)| {
-                            name == "read_system_info" && target == "device"
+                            name == "system_read_info" && target == "device"
                         }));
 
                         // 3. Invalid "null" file handle returned candidate guidance with f1.
@@ -486,7 +486,7 @@ fn p1_alias_candidates_and_zero_write_root_sandbox_fit_small_stacks() {
                             "",
                             vec![ToolCallRef {
                                 id: "call-cmd".into(),
-                                name: crate::exec_tools::EXEC_TOOL_NAME.into(),
+                                name: crate::tool_names::COMMAND_RUN.into(),
                                 arguments_json: canonical.clone(),
                             }],
                         );
@@ -501,10 +501,10 @@ fn p1_alias_candidates_and_zero_write_root_sandbox_fit_small_stacks() {
                             items: vec![GrantRequestItem {
                                 item_id: "call-cmd".into(),
                                 provider_id: "manager.exec".into(),
-                                tool_name: crate::exec_tools::EXEC_TOOL_NAME.into(),
-                                expected_effect: CapabilityEffect::ExecuteCommand,
+                                tool_name: crate::tool_names::COMMAND_RUN.into(),
+                                expected_effect: CapabilityEffect::RunCommand,
                                 resource_scope: confirmation.resource_scope().unwrap(),
-                                operation_scope: vec!["exec_command".into()],
+                                operation_scope: vec!["command_run".into()],
                                 export_destinations: vec![],
                                 canonical_input_json: Some(canonical.clone()),
                                 canonical_input_digest_sha256: Some(format!(
@@ -525,7 +525,7 @@ fn p1_alias_candidates_and_zero_write_root_sandbox_fit_small_stacks() {
                             .add_permission_request(request.clone())
                             .unwrap();
                         let descriptor = serde_json::json!({
-                            "tool_name": "exec_command",
+                            "tool_name": "command_run",
                             "provider_id": "manager.exec",
                             "description": "exec",
                             "effect": "mutating",

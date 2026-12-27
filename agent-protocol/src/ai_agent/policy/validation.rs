@@ -203,8 +203,8 @@ pub(crate) fn limits_errors(p: &AgentDataLimits) -> Vec<PolicyIssue> {
             u64::from(p.retrieval.read_messages),
         ),
         (
-            "limits.retrieval.search_conversations",
-            u64::from(p.retrieval.search_conversations),
+            "limits.retrieval.max_search_conversations",
+            u64::from(p.retrieval.max_search_conversations),
         ),
         (
             "limits.retrieval.query_candidates",

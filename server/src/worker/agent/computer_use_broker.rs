@@ -2022,42 +2022,42 @@ impl ComputerUseBroker {
             exec_identity: crate::worker::exec_sandbox::execution_identity(),
             capabilities: vec![
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::SystemInfo,
+                    capability: Capability::SystemReadInfo,
                     adapter: diagnostic_adapter.clone(),
                     supported: core_diagnostics_supported,
                     ready: core_diagnostics_supported,
                     reason: diagnostic_reason,
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::ProcessList,
+                    capability: Capability::SystemListProcesses,
                     adapter: diagnostic_adapter.clone(),
                     supported: core_diagnostics_supported,
                     ready: core_diagnostics_supported,
                     reason: diagnostic_reason,
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::NetworkPorts,
+                    capability: Capability::SystemListNetworkPorts,
                     adapter: diagnostic_adapter.clone(),
                     supported: core_diagnostics_supported,
                     ready: core_diagnostics_supported,
                     reason: diagnostic_reason,
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::ServiceStatus,
+                    capability: Capability::SystemListServices,
                     adapter: diagnostic_adapter.clone(),
                     supported: core_diagnostics_supported,
                     ready: service_status_ready,
                     reason: service_status_reason,
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::ContainerList,
+                    capability: Capability::SystemListContainers,
                     adapter: diagnostic_adapter,
                     supported: core_diagnostics_supported,
                     ready: core_diagnostics_supported,
                     reason: diagnostic_reason,
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::ShellExecConfirmed,
+                    capability: Capability::CommandRunConfirmed,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::Terminal,
                         version: system_command_adapter_version,
@@ -2067,14 +2067,14 @@ impl ComputerUseBroker {
                     reason: command_reason,
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::DesktopSessionInspect,
+                    capability: Capability::DesktopInspectSession,
                     adapter: adapter.clone(),
                     supported: desktop_provider_supported,
                     ready: session_ready,
                     reason: session_reason,
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::ApplicationLaunchConfirmed,
+                    capability: Capability::AppLaunchConfirmed,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::NativeApplication,
                         version: desk_diagnose_core::application_launch::ADAPTER_VERSION.into(),
@@ -2090,7 +2090,7 @@ impl ComputerUseBroker {
                     },
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::ApplicationList,
+                    capability: Capability::AppList,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::NativeApplication,
                         version: desk_diagnose_core::ai_agent::APPLICATION_CATALOG_ADAPTER_VERSION
@@ -2107,7 +2107,7 @@ impl ComputerUseBroker {
                     },
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::DesktopUiInspect,
+                    capability: Capability::DesktopInspectUi,
                     adapter: ComputerUseAdapterRef {
                         kind: adapter.kind,
                         version: ui_adapter_version.clone(),
@@ -2125,7 +2125,7 @@ impl ComputerUseBroker {
                     }),
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::DesktopUiActionConfirmed,
+                    capability: Capability::DesktopRunUiActionsConfirmed,
                     adapter: ComputerUseAdapterRef {
                         kind: adapter.kind,
                         version: ui_adapter_version,
@@ -2156,7 +2156,7 @@ impl ComputerUseBroker {
                         }),
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::DesktopBackgroundInputConfirmed,
+                    capability: Capability::DesktopSendBackgroundInputConfirmed,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::MacosBackgroundInput,
                         version: "macos-background-input/v1".into(),
@@ -2180,7 +2180,7 @@ impl ComputerUseBroker {
                     },
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::DesktopOutputInputConfirmed,
+                    capability: Capability::DesktopSendOutputInputConfirmed,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::LinuxWaylandOutput,
                         version: desk_diagnose_core::ai_agent::linux::OUTPUT_ADAPTER_VERSION.into(),
@@ -2198,7 +2198,7 @@ impl ComputerUseBroker {
                     }),
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::DesktopInputFallbackConfirmed,
+                    capability: Capability::DesktopSendRawInputConfirmed,
                     adapter: ComputerUseAdapterRef {
                         kind: raw_input_adapter_kind,
                         version: raw_input_adapter_version,
@@ -2244,7 +2244,7 @@ impl ComputerUseBroker {
                 xlsx::readiness(ceiling, session_ready, session_reason),
                 #[cfg(target_os = "macos")]
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::SpreadsheetLiveInspect,
+                    capability: Capability::SpreadsheetInspectLive,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::IworkNumbers,
                         version: IWORK_ADAPTER_VERSION.into(),
@@ -2257,7 +2257,7 @@ impl ComputerUseBroker {
                 xlsx::mutation_readiness(ceiling, session_ready, session_reason),
                 #[cfg(target_os = "macos")]
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::SpreadsheetLivePatchConfirmed,
+                    capability: Capability::SpreadsheetUpdateLiveConfirmed,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::IworkNumbers,
                         version: IWORK_ADAPTER_VERSION.into(),
@@ -2270,7 +2270,7 @@ impl ComputerUseBroker {
                 docx::readiness(ceiling, session_ready, session_reason),
                 #[cfg(target_os = "macos")]
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::DocumentLiveInspect,
+                    capability: Capability::DocumentInspectLive,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::IworkPages,
                         version: IWORK_ADAPTER_VERSION.into(),
@@ -2283,7 +2283,7 @@ impl ComputerUseBroker {
                 docx::mutation_readiness(ceiling, session_ready, session_reason),
                 #[cfg(target_os = "macos")]
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::DocumentLivePatchConfirmed,
+                    capability: Capability::DocumentReplaceLiveBodyConfirmed,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::IworkPages,
                         version: IWORK_ADAPTER_VERSION.into(),
@@ -2296,7 +2296,7 @@ impl ComputerUseBroker {
                 pptx::readiness(ceiling, session_ready, session_reason),
                 #[cfg(target_os = "macos")]
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::PresentationLiveInspect,
+                    capability: Capability::PresentationInspectLive,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::IworkKeynote,
                         version: IWORK_ADAPTER_VERSION.into(),
@@ -2309,7 +2309,7 @@ impl ComputerUseBroker {
                 pptx::mutation_readiness(ceiling, session_ready, session_reason),
                 #[cfg(target_os = "macos")]
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::PresentationLivePatchConfirmed,
+                    capability: Capability::PresentationUpdateLiveConfirmed,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::IworkKeynote,
                         version: IWORK_ADAPTER_VERSION.into(),
@@ -2319,7 +2319,7 @@ impl ComputerUseBroker {
                     reason: iwork_reason(keynote_ref.is_some(), keynote_error),
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::FileMetadataRead,
+                    capability: Capability::FileList,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::FileSystem,
                         version: file_adapter_version.clone(),
@@ -2330,7 +2330,7 @@ impl ComputerUseBroker {
                         .then_some(ComputerUseReadinessReason::UnsupportedPlatform),
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::FileContentRead,
+                    capability: Capability::FileReadText,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::FileSystem,
                         version: file_adapter_version,
@@ -2364,7 +2364,7 @@ impl ComputerUseBroker {
                     reason: artifact_reason,
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::SpreadsheetFileInspect,
+                    capability: Capability::SpreadsheetInspectFiles,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::FileSystem,
                         version: spreadsheet_file_adapter_version.clone(),
@@ -2375,7 +2375,7 @@ impl ComputerUseBroker {
                         .then_some(ComputerUseReadinessReason::UnsupportedPlatform),
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::SpreadsheetMergePreview,
+                    capability: Capability::SpreadsheetPreviewMerge,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::FileSystem,
                         version: spreadsheet_file_adapter_version.clone(),
@@ -2386,7 +2386,7 @@ impl ComputerUseBroker {
                         .then_some(ComputerUseReadinessReason::UnsupportedPlatform),
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::SpreadsheetWorkbookCreateConfirmed,
+                    capability: Capability::SpreadsheetCreateFileConfirmed,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::FileSystem,
                         version: spreadsheet_file_adapter_version.clone(),
@@ -2396,17 +2396,7 @@ impl ComputerUseBroker {
                     reason: artifact_reason,
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::SpreadsheetFormulaWorkbookCreateConfirmed,
-                    adapter: ComputerUseAdapterRef {
-                        kind: ComputerUseAdapterKind::FileSystem,
-                        version: spreadsheet_file_adapter_version.clone(),
-                    },
-                    supported: file_provider_supported,
-                    ready: file_provider_supported,
-                    reason: artifact_reason,
-                },
-                ComputerUseCapabilityReadiness {
-                    capability: Capability::WordDocumentCreateConfirmed,
+                    capability: Capability::DocumentCreateReportConfirmed,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::FileSystem,
                         version: spreadsheet_file_adapter_version,
@@ -2416,7 +2406,7 @@ impl ComputerUseBroker {
                     reason: artifact_reason,
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::FilePatchConfirmed,
+                    capability: Capability::FileUpdateTextConfirmed,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::FileSystem,
                         version: desk_diagnose_core::ai_agent::TEXT_FILE_ADAPTER_VERSION.into(),
@@ -2432,7 +2422,7 @@ impl ComputerUseBroker {
                     },
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::FileDeleteConfirmed,
+                    capability: Capability::FileDeleteTextConfirmed,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::FileSystem,
                         version: desk_diagnose_core::ai_agent::TEXT_FILE_ADAPTER_VERSION.into(),
@@ -2448,7 +2438,7 @@ impl ComputerUseBroker {
                     },
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::FileArtifactCreateConfirmed,
+                    capability: Capability::FileCreateTextConfirmed,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::FileSystem,
                         version: file_artifact_adapter_version.clone(),
@@ -2458,7 +2448,7 @@ impl ComputerUseBroker {
                     reason: artifact_reason,
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::WorkDirectoryCreateConfirmed,
+                    capability: Capability::DirectoryCreateConfirmed,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::FileSystem,
                         version: file_artifact_adapter_version.clone(),
@@ -2470,7 +2460,7 @@ impl ComputerUseBroker {
                     reason: artifact_reason,
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::SkillBundleMaterializeConfirmed,
+                    capability: Capability::SkillMaterializeBundleConfirmed,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::FileSystem,
                         version: file_artifact_adapter_version.clone(),
@@ -2480,7 +2470,7 @@ impl ComputerUseBroker {
                     reason: artifact_reason,
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::CommunicationLocalDraftCreateConfirmed,
+                    capability: Capability::DraftCreateLocalConfirmed,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::FileSystem,
                         version: file_artifact_adapter_version,
@@ -2490,14 +2480,14 @@ impl ComputerUseBroker {
                     reason: artifact_reason,
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::CommunicationOutlookNewHandoffConfirmed,
+                    capability: Capability::DraftPrepareEmailConfirmed,
                     adapter: outlook_adapter,
                     supported: outlook_provider_supported,
                     ready: outlook_ready,
                     reason: outlook_reason,
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::TerminalOutputRead,
+                    capability: Capability::TerminalReadOutput,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::Terminal,
                         version: terminal_adapter_version,
@@ -2508,7 +2498,7 @@ impl ComputerUseBroker {
                         .then_some(ComputerUseReadinessReason::UnsupportedPlatform),
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::ScreenCaptureCurrent,
+                    capability: Capability::DesktopCaptureScreen,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::ScreenCapture,
                         version: screen_adapter_version,
@@ -2518,21 +2508,21 @@ impl ComputerUseBroker {
                     reason: screen_reason,
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::BrowserPageObserve,
+                    capability: Capability::BrowserObserve,
                     adapter: browser_adapter.clone(),
                     supported: browser_provider_supported,
                     ready: browser_ready,
                     reason: browser_reason,
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::BrowserPageNavigateConfirmed,
+                    capability: Capability::BrowserNavigateConfirmed,
                     adapter: browser_adapter.clone(),
                     supported: browser_provider_supported,
                     ready: browser_ready,
                     reason: browser_reason,
                 },
                 ComputerUseCapabilityReadiness {
-                    capability: Capability::BrowserInputFallbackConfirmed,
+                    capability: Capability::BrowserInputConfirmed,
                     adapter: browser_adapter.clone(),
                     supported: browser_provider_supported,
                     ready: browser_ready,
@@ -2542,13 +2532,13 @@ impl ComputerUseBroker {
             context_references: ui_session
                 .into_iter()
                 .map(|object_ref| ComputerUseContextReference {
-                    capability: Capability::DesktopUiInspect,
+                    capability: Capability::DesktopInspectUi,
                     object_ref,
                 })
                 .chain(numbers_ref.into_iter().flat_map(|object_ref| {
                     [
-                        Capability::SpreadsheetLiveInspect,
-                        Capability::SpreadsheetLivePatchConfirmed,
+                        Capability::SpreadsheetInspectLive,
+                        Capability::SpreadsheetUpdateLiveConfirmed,
                     ]
                     .into_iter()
                     .map(move |capability| ComputerUseContextReference {
@@ -2558,8 +2548,8 @@ impl ComputerUseBroker {
                 }))
                 .chain(pages_ref.into_iter().flat_map(|object_ref| {
                     [
-                        Capability::DocumentLiveInspect,
-                        Capability::DocumentLivePatchConfirmed,
+                        Capability::DocumentInspectLive,
+                        Capability::DocumentReplaceLiveBodyConfirmed,
                     ]
                     .into_iter()
                     .map(move |capability| ComputerUseContextReference {
@@ -2569,8 +2559,8 @@ impl ComputerUseBroker {
                 }))
                 .chain(keynote_ref.into_iter().flat_map(|object_ref| {
                     [
-                        Capability::PresentationLiveInspect,
-                        Capability::PresentationLivePatchConfirmed,
+                        Capability::PresentationInspectLive,
+                        Capability::PresentationUpdateLiveConfirmed,
                     ]
                     .into_iter()
                     .map(move |capability| ComputerUseContextReference {
@@ -2580,9 +2570,9 @@ impl ComputerUseBroker {
                 }))
                 .chain(browser_surface.into_iter().flat_map(|object_ref| {
                     [
-                        Capability::BrowserPageObserve,
-                        Capability::BrowserPageNavigateConfirmed,
-                        Capability::BrowserInputFallbackConfirmed,
+                        Capability::BrowserObserve,
+                        Capability::BrowserNavigateConfirmed,
+                        Capability::BrowserInputConfirmed,
                     ]
                     .into_iter()
                     .map(move |capability| ComputerUseContextReference {
@@ -2592,7 +2582,7 @@ impl ComputerUseBroker {
                 }))
                 .chain(outlook_application_ref.into_iter().map(|object_ref| {
                     ComputerUseContextReference {
-                        capability: Capability::CommunicationOutlookNewHandoffConfirmed,
+                        capability: Capability::DraftPrepareEmailConfirmed,
                         object_ref,
                     }
                 }))
@@ -6102,12 +6092,12 @@ mod tests {
         ceiling.iwork_semantic = true;
         let readiness = broker.readiness(&ceiling, false, false);
         for capability in [
-            Capability::SpreadsheetLiveInspect,
-            Capability::SpreadsheetLivePatchConfirmed,
-            Capability::DocumentLiveInspect,
-            Capability::DocumentLivePatchConfirmed,
-            Capability::PresentationLiveInspect,
-            Capability::PresentationLivePatchConfirmed,
+            Capability::SpreadsheetInspectLive,
+            Capability::SpreadsheetUpdateLiveConfirmed,
+            Capability::DocumentInspectLive,
+            Capability::DocumentReplaceLiveBodyConfirmed,
+            Capability::PresentationInspectLive,
+            Capability::PresentationUpdateLiveConfirmed,
         ] {
             let item = readiness
                 .capabilities
@@ -6123,9 +6113,9 @@ mod tests {
                 .filter(|reference| {
                     matches!(
                         reference.capability,
-                        Capability::SpreadsheetLiveInspect
-                            | Capability::DocumentLiveInspect
-                            | Capability::PresentationLiveInspect
+                        Capability::SpreadsheetInspectLive
+                            | Capability::DocumentInspectLive
+                            | Capability::PresentationInspectLive
                     )
                 })
                 .count(),
@@ -6174,39 +6164,38 @@ mod tests {
         assert!(readiness.capabilities.iter().all(|entry| {
             if matches!(
                 entry.capability,
-                Capability::SystemInfo
-                    | Capability::ProcessList
-                    | Capability::NetworkPorts
-                    | Capability::ContainerList
-                    | Capability::FileMetadataRead
-                    | Capability::FileContentRead
-                    | Capability::SpreadsheetFileInspect
-                    | Capability::SpreadsheetMergePreview
+                Capability::SystemReadInfo
+                    | Capability::SystemListProcesses
+                    | Capability::SystemListNetworkPorts
+                    | Capability::SystemListContainers
+                    | Capability::FileList
+                    | Capability::FileReadText
+                    | Capability::SpreadsheetInspectFiles
+                    | Capability::SpreadsheetPreviewMerge
                     | Capability::DocumentPreview
-                    | Capability::TerminalOutputRead
+                    | Capability::TerminalReadOutput
                     // The file workspace is not Computer Use.
-                    | Capability::SpreadsheetWorkbookCreateConfirmed
-                    | Capability::SpreadsheetFormulaWorkbookCreateConfirmed
-                    | Capability::WordDocumentCreateConfirmed
-                    | Capability::WorkDirectoryCreateConfirmed
-                    | Capability::FileArtifactCreateConfirmed
-                    | Capability::SkillBundleMaterializeConfirmed
-                    | Capability::CommunicationLocalDraftCreateConfirmed
+                    | Capability::SpreadsheetCreateFileConfirmed
+                    | Capability::DocumentCreateReportConfirmed
+                    | Capability::DirectoryCreateConfirmed
+                    | Capability::FileCreateTextConfirmed
+                    | Capability::SkillMaterializeBundleConfirmed
+                    | Capability::DraftCreateLocalConfirmed
                     | Capability::DocumentConvertConfirmed
             ) {
                 entry.ready == cfg!(any(windows, target_os = "linux", target_os = "macos"))
             } else if matches!(
                 entry.capability,
-                Capability::FilePatchConfirmed | Capability::FileDeleteConfirmed
+                Capability::FileUpdateTextConfirmed | Capability::FileDeleteTextConfirmed
             ) {
                 // Needs only the recovery storage, which macOS always has
                 // and the other platforms report once it opens.
                 entry.ready == cfg!(target_os = "macos")
-            } else if entry.capability == Capability::ServiceStatus {
+            } else if entry.capability == Capability::SystemListServices {
                 entry.ready
                     == (cfg!(any(windows, target_os = "linux", target_os = "macos"))
                         && crate::worker::agent::collectors::service_status::ready())
-            } else if entry.capability == Capability::ShellExecConfirmed {
+            } else if entry.capability == Capability::CommandRunConfirmed {
                 entry.ready
                     == (cfg!(any(windows, target_os = "linux", target_os = "macos"))
                         && !crate::exec_shells::available_exec_shells().is_empty())
@@ -6215,63 +6204,62 @@ mod tests {
             }
         }));
         let expected = std::collections::HashSet::from([
-            Capability::SystemInfo,
-            Capability::ProcessList,
-            Capability::NetworkPorts,
-            Capability::ServiceStatus,
-            Capability::ContainerList,
-            Capability::DesktopSessionInspect,
-            Capability::DesktopUiInspect,
-            Capability::DesktopUiActionConfirmed,
-            Capability::DesktopBackgroundInputConfirmed,
-            Capability::DesktopInputFallbackConfirmed,
-            Capability::DesktopOutputInputConfirmed,
+            Capability::SystemReadInfo,
+            Capability::SystemListProcesses,
+            Capability::SystemListNetworkPorts,
+            Capability::SystemListServices,
+            Capability::SystemListContainers,
+            Capability::DesktopInspectSession,
+            Capability::DesktopInspectUi,
+            Capability::DesktopRunUiActionsConfirmed,
+            Capability::DesktopSendBackgroundInputConfirmed,
+            Capability::DesktopSendRawInputConfirmed,
+            Capability::DesktopSendOutputInputConfirmed,
             #[cfg(target_os = "macos")]
-            Capability::SpreadsheetLiveInspect,
+            Capability::SpreadsheetInspectLive,
             #[cfg(target_os = "macos")]
-            Capability::SpreadsheetLivePatchConfirmed,
+            Capability::SpreadsheetUpdateLiveConfirmed,
             #[cfg(target_os = "macos")]
-            Capability::DocumentLiveInspect,
+            Capability::DocumentInspectLive,
             #[cfg(target_os = "macos")]
-            Capability::DocumentLivePatchConfirmed,
+            Capability::DocumentReplaceLiveBodyConfirmed,
             #[cfg(target_os = "macos")]
-            Capability::PresentationLiveInspect,
+            Capability::PresentationInspectLive,
             #[cfg(target_os = "macos")]
-            Capability::PresentationLivePatchConfirmed,
+            Capability::PresentationUpdateLiveConfirmed,
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-            Capability::SpreadsheetCopyInspect,
+            Capability::SpreadsheetInspectCell,
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-            Capability::SpreadsheetCopyPatchConfirmed,
+            Capability::SpreadsheetUpdateCopyConfirmed,
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-            Capability::DocumentCopyInspect,
+            Capability::DocumentInspectFile,
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-            Capability::DocumentCopyPatchConfirmed,
+            Capability::DocumentReplaceCopyBodyConfirmed,
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-            Capability::PresentationCopyInspect,
+            Capability::PresentationInspectFile,
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-            Capability::PresentationCopyPatchConfirmed,
-            Capability::FileMetadataRead,
-            Capability::FileContentRead,
-            Capability::SpreadsheetFileInspect,
-            Capability::SpreadsheetMergePreview,
-            Capability::SpreadsheetWorkbookCreateConfirmed,
-            Capability::SpreadsheetFormulaWorkbookCreateConfirmed,
-            Capability::WordDocumentCreateConfirmed,
-            Capability::WorkDirectoryCreateConfirmed,
-            Capability::FileArtifactCreateConfirmed,
-            Capability::SkillBundleMaterializeConfirmed,
-            Capability::FilePatchConfirmed,
-            Capability::FileDeleteConfirmed,
-            Capability::CommunicationLocalDraftCreateConfirmed,
-            Capability::CommunicationOutlookNewHandoffConfirmed,
-            Capability::TerminalOutputRead,
-            Capability::ScreenCaptureCurrent,
-            Capability::ShellExecConfirmed,
-            Capability::BrowserPageObserve,
-            Capability::BrowserPageNavigateConfirmed,
-            Capability::BrowserInputFallbackConfirmed,
-            Capability::ApplicationList,
-            Capability::ApplicationLaunchConfirmed,
+            Capability::PresentationUpdateCopyConfirmed,
+            Capability::FileList,
+            Capability::FileReadText,
+            Capability::SpreadsheetInspectFiles,
+            Capability::SpreadsheetPreviewMerge,
+            Capability::SpreadsheetCreateFileConfirmed,
+            Capability::DocumentCreateReportConfirmed,
+            Capability::DirectoryCreateConfirmed,
+            Capability::FileCreateTextConfirmed,
+            Capability::SkillMaterializeBundleConfirmed,
+            Capability::FileUpdateTextConfirmed,
+            Capability::FileDeleteTextConfirmed,
+            Capability::DraftCreateLocalConfirmed,
+            Capability::DraftPrepareEmailConfirmed,
+            Capability::TerminalReadOutput,
+            Capability::DesktopCaptureScreen,
+            Capability::CommandRunConfirmed,
+            Capability::BrowserObserve,
+            Capability::BrowserNavigateConfirmed,
+            Capability::BrowserInputConfirmed,
+            Capability::AppList,
+            Capability::AppLaunchConfirmed,
             Capability::DocumentPreview,
             Capability::DocumentConvertConfirmed,
         ]);
@@ -6295,10 +6283,10 @@ mod tests {
                 .any(|entry| entry.capability == capability && entry.ready)
         };
         let supported = cfg!(any(windows, target_os = "linux", target_os = "macos"));
-        assert_eq!(ready(Capability::FilePatchConfirmed), supported);
-        assert_eq!(ready(Capability::FileDeleteConfirmed), supported);
-        assert!(!ready(Capability::ApplicationLaunchConfirmed));
-        assert!(!ready(Capability::DesktopUiActionConfirmed));
+        assert_eq!(ready(Capability::FileUpdateTextConfirmed), supported);
+        assert_eq!(ready(Capability::FileDeleteTextConfirmed), supported);
+        assert!(!ready(Capability::AppLaunchConfirmed));
+        assert!(!ready(Capability::DesktopRunUiActionsConfirmed));
     }
 
     #[test]
@@ -6326,8 +6314,8 @@ mod tests {
                 };
                 let report = broker.readiness(&settings, false, false);
                 for capability in [
-                    Capability::FilePatchConfirmed,
-                    Capability::FileDeleteConfirmed,
+                    Capability::FileUpdateTextConfirmed,
+                    Capability::FileDeleteTextConfirmed,
                 ] {
                     let entry = report
                         .capabilities
@@ -6488,7 +6476,7 @@ mod tests {
             let entry = readiness
                 .capabilities
                 .iter()
-                .find(|entry| entry.capability == Capability::FileArtifactCreateConfirmed)
+                .find(|entry| entry.capability == Capability::FileCreateTextConfirmed)
                 .unwrap();
             assert!(entry.supported);
             assert!(entry.ready);

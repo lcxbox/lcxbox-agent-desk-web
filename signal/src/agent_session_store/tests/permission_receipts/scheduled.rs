@@ -90,7 +90,7 @@ async fn scheduled_approval_claim_consumes_original_receipt_and_preserves_occurr
             "",
             vec![desk_diagnose_core::chat::ToolCallRef {
                 id: "first".into(),
-                name: "inspect_desktop_session".into(),
+                name: "desktop_inspect_session".into(),
                 arguments_json: "{}".into(),
             }],
         ));

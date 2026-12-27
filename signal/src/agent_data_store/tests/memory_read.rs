@@ -71,8 +71,8 @@ async fn batch_read_memories_dedupes_returns_bodies_updates_last_accessed_and_re
                 seed_at_generation(store, 1, "batch-second", "Use Rust tests").await;
             vec![ToolCall {
                 id: "memory-read-call".into(),
-                name: data_tools::READ_MEMORIES.into(),
-                arguments_json: serde_json::json!({
+                name: desk_agent_protocol::tool_names::MEMORY_READ.into(),
+                arguments_json: serde_json::json!({"target": "current",
                     "memory_ids": [first, second, first]
                 })
                 .to_string(),
@@ -93,7 +93,7 @@ async fn batch_read_memories_dedupes_returns_bodies_updates_last_accessed_and_re
         .count(&frame.store.db)
         .await
         .unwrap();
-    let first = port.read_memories(frame.context(), &req).await.unwrap();
+    let first = port.memory_read(frame.context(), &req).await.unwrap();
     assert_eq!(first.result.memories.len(), 2);
     assert_eq!(first.result.memories[0].memory_id, req.memory_ids[0]);
     assert_eq!(first.result.memories[1].memory_id, req.memory_ids[1]);
@@ -134,7 +134,7 @@ async fn batch_read_memories_dedupes_returns_bodies_updates_last_accessed_and_re
         .await
         .unwrap()
         .unwrap();
-    let replay = port.read_memories(frame.context(), &req).await.unwrap();
+    let replay = port.memory_read(frame.context(), &req).await.unwrap();
     assert_eq!(replay.result, first.result);
     assert_eq!(replay.projection, first.projection);
     assert_eq!(
@@ -202,8 +202,8 @@ async fn read_memories_reports_missing_and_omitted_ids_without_touching_omitted_
             forgotten_id = forgotten.clone();
             vec![ToolCall {
                 id: "memory-read-partial-call".into(),
-                name: data_tools::READ_MEMORIES.into(),
-                arguments_json: serde_json::json!({
+                name: desk_agent_protocol::tool_names::MEMORY_READ.into(),
+                arguments_json: serde_json::json!({"target": "current",
                     "memory_ids": [fit, omit, forgotten, unknown_id]
                 })
                 .to_string(),
@@ -276,8 +276,9 @@ async fn read_memories_rejects_oversized_first_item_with_model_safe_reply_budget
                 };
                 vec![ToolCall {
                     id: "memory-read-overflow-call".into(),
-                    name: data_tools::READ_MEMORIES.into(),
-                    arguments_json: serde_json::json!({ "memory_ids": ids }).to_string(),
+                    name: desk_agent_protocol::tool_names::MEMORY_READ.into(),
+                    arguments_json: serde_json::json!({"target": "current", "memory_ids": ids })
+                        .to_string(),
                 }]
             },
         )
@@ -302,7 +303,7 @@ async fn read_memories_rejects_oversized_first_item_with_model_safe_reply_budget
             .with_client_metadata(None, AgentSessionSurface::AiAgent);
         let err = SessionSeam::memory(&host)
             .unwrap()
-            .read_memories(frame.context(), &req)
+            .memory_read(frame.context(), &req)
             .await
             .err()
             .expect("oversized first item must return model-safe reply budget error");
@@ -362,8 +363,8 @@ async fn read_memories_allows_cross_device_owner_memory_excluded_from_summary_in
             other_device_memory = other_mem.clone();
             vec![ToolCall {
                 id: "read-other-device-mem".into(),
-                name: data_tools::READ_MEMORIES.into(),
-                arguments_json: serde_json::json!({ "memory_ids": [other_mem] }).to_string(),
+                name: desk_agent_protocol::tool_names::MEMORY_READ.into(),
+                arguments_json: serde_json::json!({"target": "current", "memory_ids": [other_mem] }).to_string(),
             }]
         })
         .await;
@@ -404,7 +405,7 @@ async fn forget_memories_rejects_summary_only_target_as_unobserved_and_commits_a
         let seen = &session.agent_data.as_ref().unwrap().current_memories[0];
         vec![ToolCall {
             id: "forget-summary-only-call".into(),
-            name: data_tools::MANAGE_MEMORIES.into(),
+            name: desk_agent_protocol::tool_names::MEMORY_MANAGE.into(),
             arguments_json: serde_json::json!({
                 "operation": "forget",
                 "memory_id": seen.memory_id,
@@ -483,8 +484,10 @@ async fn forget_memories_rejects_summary_only_target_as_unobserved_and_commits_a
             let seen = &session.agent_data.as_ref().unwrap().current_memories[0];
             vec![ToolCall {
                 id: "read-before-forget".into(),
-                name: data_tools::READ_MEMORIES.into(),
-                arguments_json: serde_json::json!({ "memory_ids": [seen.memory_id] }).to_string(),
+                name: desk_agent_protocol::tool_names::MEMORY_READ.into(),
+                arguments_json:
+                    serde_json::json!({"target": "current", "memory_ids": [seen.memory_id] })
+                        .to_string(),
             }]
         },
     )
@@ -503,7 +506,7 @@ async fn forget_memories_rejects_summary_only_target_as_unobserved_and_commits_a
             let seen = &session.agent_data.as_ref().unwrap().current_memories[0];
             vec![ToolCall {
                 id: "forget-observed-call".into(),
-                name: data_tools::MANAGE_MEMORIES.into(),
+                name: desk_agent_protocol::tool_names::MEMORY_MANAGE.into(),
                 arguments_json: serde_json::json!({
                     "operation": "forget",
                     "memory_id": seen.memory_id,

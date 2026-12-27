@@ -693,7 +693,7 @@ fn tool_binding_uses_the_admitted_session_scope() {
         .device_rule = AgentDeviceScope::CurrentDevice;
     let call = ToolCall {
         id: "tool-call".into(),
-        name: super::super::data_tools::SEARCH_MEMORIES.into(),
+        name: crate::tool_names::MEMORY_SEARCH.into(),
         arguments_json: "{\"queries\":[\"environment\"]}".into(),
     };
     let data = session.agent_data.as_mut().unwrap();

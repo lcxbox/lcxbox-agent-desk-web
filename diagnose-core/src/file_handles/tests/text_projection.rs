@@ -1,9 +1,6 @@
 use super::*;
 use crate::{
-    conversation_history::{
-        HistoryLoadContext, HistoryPage, LOAD_CONVERSATION_HISTORY_TOOL_NAME,
-        load_history_page_bounded,
-    },
+    conversation_history::{HistoryLoadContext, HistoryPage, load_history_page_bounded},
     model_profile::ModelUseCase,
     prompt::ResponseFormatSpec,
     seam::ModelRequest,
@@ -27,7 +24,7 @@ fn add(s: &mut PersistedAgentSession, id: &str, args: Value, read: Value) -> Cha
     args["relative_path"] = json!("notes.txt");
     observed(
         s,
-        "read_text_file",
+        "file_read_text",
         id,
         args,
         json!({"directory_request_id":"root","relative_path":"notes.txt"}),
@@ -37,7 +34,7 @@ fn add(s: &mut PersistedAgentSession, id: &str, args: Value, read: Value) -> Cha
 
 fn project(args: Value, read: Value) -> Value {
     let messages = crate::result_model_ids::tests::evidence(
-        "read_text_file",
+        "file_read_text",
         "read",
         args,
         json!({"ReadContext":{"FileContentRead":read}}),
@@ -167,7 +164,7 @@ fn dense_search_compacts_the_same_windows_without_losing_hits() {
         .collect();
     let raw = receipt("", rows.join("\n").len(), 64, 0, 0, json!(hits));
     let mut unknown = crate::result_model_ids::tests::evidence(
-        "read_text_file",
+        "file_read_text",
         "read",
         json!({}),
         json!({"ReadContext":{"FileContentRead":raw}}),
@@ -246,7 +243,7 @@ fn replay_and_numbered_approval_evidence_use_each_original_window() {
     let history = load_history_page_bounded(
         &ToolCall {
             id: "history".into(),
-            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
             arguments_json: r#"{"include_tool_results":true}"#.into(),
         },
         &restored.conversation,
@@ -284,7 +281,7 @@ fn replay_and_numbered_approval_evidence_use_each_original_window() {
         .zip(&pairs)
         .map(|(m, (id, _))| json!({"event_id":id,"trust":"untrusted_content","text":m.text}))
         .collect();
-    let candidate = json!({"tool_name":"exec_command","context":{"evidence":evidence}});
+    let candidate = json!({"tool_name":"command_run","context":{"evidence":evidence}});
     let message = ChatMessage::text(
         "review",
         ChatRole::System,

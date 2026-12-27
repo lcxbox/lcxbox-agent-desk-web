@@ -47,7 +47,7 @@ fn fixture() -> (
         "I propose a daily check",
         vec![ToolCallRef {
             id: "call-private-id".into(),
-            name: super::super::proposal::REQUEST_SCHEDULE.into(),
+            name: crate::tool_names::SCHEDULE_REQUEST.into(),
             arguments_json: json!({"kind":"fresh_task","title":"Disk check"}).to_string(),
         }],
     );

@@ -148,7 +148,7 @@ pub fn build_messages(
     for entry in &snapshot.contexts {
         // A screenshot is attached as a vision image (from the edge-produced
         // data URL), never as JSON.
-        if entry.capability == "screen.capture.current" {
+        if entry.capability == "desktop.capture.screen" {
             if screen_data_url.is_none() {
                 screen_data_url = entry.image_data_url.clone();
             }
@@ -302,7 +302,7 @@ mod tests {
     /// the user message is the structured payload with constraints.
     #[test]
     fn messages_carry_system_contract_and_user_payload() {
-        let snap = snapshot(vec![(Capability::SystemInfo, read(system_info()))]);
+        let snap = snapshot(vec![(Capability::SystemReadInfo, read(system_info()))]);
         let msgs = build_messages("why slow?", &snap, 128_000, None, &[]);
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[0].role, ChatRole::System);
@@ -322,9 +322,9 @@ mod tests {
         assert_eq!(user["user_question"], "why slow?");
         assert_eq!(user["constraints"]["suggest_commands_only"], true);
         assert_eq!(user["constraints"]["cite_evidence"], true);
-        // system.info becomes the device summary and is also under evidence.
+        // system.read.info becomes the device summary and is also under evidence.
         assert_eq!(user["device_summary"]["cpu"]["logical_cores"], 8);
-        assert!(user["evidence"]["system.info"].is_object());
+        assert!(user["evidence"]["system.read.info"].is_object());
         assert_eq!(user["screen"]["available"], false);
     }
 
@@ -332,7 +332,7 @@ mod tests {
     /// BCP-47 tag) while leaving the output contract intact.
     #[test]
     fn locale_appends_language_directive() {
-        let snap = snapshot(vec![(Capability::SystemInfo, read(system_info()))]);
+        let snap = snapshot(vec![(Capability::SystemReadInfo, read(system_info()))]);
         let msgs = build_messages("why slow?", &snap, 128_000, Some("zh-CN"), &[]);
         let system = &msgs[0].text;
         assert!(system.contains("untrusted DATA"), "contract retained");
@@ -348,7 +348,7 @@ mod tests {
     /// COMMANDS section so the model can prefer runnable forms.
     #[test]
     fn executable_catalog_is_advertised() {
-        let snap = snapshot(vec![(Capability::SystemInfo, read(system_info()))]);
+        let snap = snapshot(vec![(Capability::SystemReadInfo, read(system_info()))]);
         let forms = vec![
             "`Get-Service -Name <service>` — Read the status of a Windows service".to_string(),
         ];
@@ -405,16 +405,16 @@ mod tests {
             truncated: false,
         }));
         let snap = snapshot(vec![
-            (Capability::SystemInfo, read(system_info())),
-            (Capability::ContainerLogs, big_logs),
+            (Capability::SystemReadInfo, read(system_info())),
+            (Capability::SystemReadContainerLogs, big_logs),
         ]);
         // Budget admits system.info but not the large logs.
         let msgs = build_messages("why?", &snap, 400, None, &[]);
         let user: Value = serde_json::from_str(&msgs[1].text).unwrap();
-        assert!(user["evidence"]["system.info"].is_object());
-        assert!(user["evidence"]["container.logs"].is_null());
+        assert!(user["evidence"]["system.read.info"].is_object());
+        assert!(user["evidence"]["system.read.container_logs"].is_null());
         let omitted = user["omitted_evidence"].as_array().unwrap();
-        assert!(omitted.iter().any(|v| v == "container.logs"));
+        assert!(omitted.iter().any(|v| v == "system.read.container_logs"));
     }
 
     /// A screenshot entry carrying an edge-produced data URL is attached as a
@@ -424,7 +424,7 @@ mod tests {
     fn screenshot_data_url_becomes_vision_image() {
         let mut snap = snapshot(vec![]);
         snap.contexts.push(EvidenceEntry {
-            capability: "screen.capture.current".into(),
+            capability: "desktop.capture.screen".into(),
             outcome: AgentOutcome::Ok(OperationOutput::ReadContext(
                 ReadContextOutput::ScreenCaptureCurrent(desk_agent_protocol::ScreenCaptureOutput {
                     frame_observation: None,
@@ -454,7 +454,7 @@ mod tests {
         assert_eq!(user["screen"]["coordinate_space"]["width"], 32);
         assert_eq!(user["screen"]["coordinate_space"]["dpi_x"], 96);
         // No screen bytes in the evidence JSON.
-        assert!(user["evidence"].get("screen.capture.current").is_none());
+        assert!(user["evidence"].get("desktop.capture.screen").is_none());
         // The image rides on the user message as the edge-produced data URL.
         assert_eq!(
             msgs[1].image_data_urls.first().map(String::as_str),
@@ -468,7 +468,7 @@ mod tests {
     fn screenshot_without_data_url_attaches_nothing() {
         let mut snap = snapshot(vec![]);
         snap.contexts.push(EvidenceEntry {
-            capability: "screen.capture.current".into(),
+            capability: "desktop.capture.screen".into(),
             outcome: AgentOutcome::Ok(OperationOutput::ReadContext(
                 ReadContextOutput::ScreenCaptureCurrent(desk_agent_protocol::ScreenCaptureOutput {
                     frame_observation: None,

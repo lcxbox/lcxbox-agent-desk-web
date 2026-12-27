@@ -19,7 +19,7 @@ impl ToolSeam for GrantTools {
     ) -> Result<ExecOutcome, AgentError> {
         assert!(matches!(
             call.name.as_str(),
-            "launch_application" | "exec_command" | "create_text_file"
+            "app_launch" | "command_run" | "file_create_text"
         ));
         self.reads.set(self.reads.get() + 1);
         self.snapshot
@@ -65,7 +65,7 @@ async fn approval_exposes_without_load_and_last_use_refreshes_next_request() {
     initial.focus_epoch.input_revision = 1;
     let scope = initial.scope_snapshot.clone();
     let target = providers
-        .capability_for_tool("inspect_desktop_session")
+        .capability_for_tool("desktop_inspect_session")
         .unwrap()
         .registered_tool();
     let inventory = vec![crate::capability_availability::CapabilityAvailability {
@@ -132,7 +132,7 @@ async fn approval_exposes_without_load_and_last_use_refreshes_next_request() {
             .unwrap()
             .capability_disclosure
             .used_tool_names
-            .contains("inspect_desktop_session")
+            .contains("desktop_inspect_session")
     );
     let requests = requests.borrow();
     assert_eq!(requests[0].messages[0].text, requests[1].messages[0].text);
@@ -165,13 +165,13 @@ async fn approval_exposes_without_load_and_last_use_refreshes_next_request() {
         requests[0]
             .tools
             .iter()
-            .any(|t| t.name == "inspect_desktop_session")
+            .any(|t| t.name == "desktop_inspect_session")
     );
     assert!(
         requests[1]
             .tools
             .iter()
-            .any(|t| t.name == "inspect_desktop_session")
+            .any(|t| t.name == "desktop_inspect_session")
     );
     assert!(
         requests[1]
@@ -192,7 +192,7 @@ async fn callable_tools_beyond_the_definition_budget_do_not_fail_the_turn() {
         initial.focus_epoch.input_revision = 1;
         let scope = initial.scope_snapshot.clone();
         let target = providers
-            .capability_for_tool("inspect_desktop_session")
+            .capability_for_tool("desktop_inspect_session")
             .unwrap()
             .registered_tool();
         let inventory = vec![crate::capability_availability::CapabilityAvailability {
@@ -254,11 +254,11 @@ async fn callable_tools_beyond_the_definition_budget_do_not_fail_the_turn() {
             !requests[0]
                 .tools
                 .iter()
-                .any(|tool| tool.name == "inspect_desktop_session")
+                .any(|tool| tool.name == "desktop_inspect_session")
         );
         assert!(requests[0].messages.iter().any(|message| {
             message.text.contains("callable_when_loaded_now")
-                && message.text.contains("inspect_desktop_session")
+                && message.text.contains("desktop_inspect_session")
         }));
 
         let expected = used && !compacted;
@@ -347,9 +347,9 @@ async fn permission_resume_keeps_scoped_prerequisites_and_validates_exact_grants
     ] {
         let (mut initial, providers, mut snapshot) = crate::grant_disclosure::tests::fixture();
         let action_name = if blocked == "mixed" {
-            "exec_command"
+            "command_run"
         } else {
-            "launch_application"
+            "app_launch"
         };
         let descriptor = providers.capability_for_tool(action_name).unwrap();
         let mut registry = vec![descriptor.registered_tool()];
@@ -398,7 +398,7 @@ async fn permission_resume_keeps_scoped_prerequisites_and_validates_exact_grants
         grant.use_policy = CapabilityGrantUsePolicy::OneShotExact;
         grant.canonical_input_digest_sha256 = Some(digest.clone());
         grant.resource_scope = vec![format!("application_input:sha256:{}", "a".repeat(64))];
-        grant.operation_scope = vec!["launch_application".into()];
+        grant.operation_scope = vec!["app_launch".into()];
         grant.validate().unwrap();
         initial.permission_requests.push(PermissionRequest {
             input_source: None,
@@ -447,7 +447,7 @@ async fn permission_resume_keeps_scoped_prerequisites_and_validates_exact_grants
         }
         if blocked == "mixed" {
             crate::file_model_input::tests::approve_directory(&mut initial, "test-directory");
-            let create = providers.capability_for_tool("create_text_file").unwrap();
+            let create = providers.capability_for_tool("file_create_text").unwrap();
             registry.push(create.registered_tool());
             scope.granted.push(create.required_capability);
             initial.scope_snapshot = scope.clone();
@@ -476,7 +476,7 @@ async fn permission_resume_keeps_scoped_prerequisites_and_validates_exact_grants
                 .grants
                 .first()
                 .map(|g| g.provider_id.clone())
-                .unwrap_or_else(|| "application.launch".into()),
+                .unwrap_or_else(|| "app.launch".into()),
             capability_id: descriptor.wire.capability_id.clone(),
             tool_name: action_name.into(),
             compiled: true,
@@ -486,11 +486,11 @@ async fn permission_resume_keeps_scoped_prerequisites_and_validates_exact_grants
             reason: None,
         }];
         if blocked == "mixed" {
-            let create = providers.capability_for_tool("create_text_file").unwrap();
+            let create = providers.capability_for_tool("file_create_text").unwrap();
             let mut available = inventory[0].clone();
             available.provider_id = snapshot.grants[1].provider_id.clone();
             available.capability_id = create.wire.capability_id.clone();
-            available.tool_name = "create_text_file".into();
+            available.tool_name = "file_create_text".into();
             inventory.push(available);
         }
         let session = MemSession {
@@ -502,7 +502,7 @@ async fn permission_resume_keeps_scoped_prerequisites_and_validates_exact_grants
             vec![
                 tool_use_args(
                     "create",
-                    "create_text_file",
+                    "file_create_text",
                     r#"{"file_name":"hello.py","content_utf8":"print('hello world')"}"#,
                 ),
                 tool_use_args("launch", action_name, exact),
@@ -556,13 +556,13 @@ async fn permission_resume_keeps_scoped_prerequisites_and_validates_exact_grants
                 requests[0]
                     .tools
                     .iter()
-                    .any(|t| t.name == "create_text_file")
+                    .any(|t| t.name == "file_create_text")
             );
             assert!(
                 requests[1]
                     .tools
                     .iter()
-                    .any(|t| t.name == "create_text_file")
+                    .any(|t| t.name == "file_create_text")
             );
             assert!(requests[1].tools.iter().any(|t| t.name == action_name));
             assert!(requests[2].tools.iter().any(|t| t.name == action_name));
@@ -598,7 +598,10 @@ async fn workbench_coordinator_uses_reads_and_rejects_forged_writes_and_permissi
                 name: None,
                 platform: Some("macOS"),
                 online: true,
-                ready_capabilities: vec![Capability::SystemInfo, Capability::ShellExecConfirmed],
+                ready_capabilities: vec![
+                    Capability::SystemReadInfo,
+                    Capability::CommandRunConfirmed,
+                ],
             }])
         }
 
@@ -629,7 +632,7 @@ async fn workbench_coordinator_uses_reads_and_rejects_forged_writes_and_permissi
     }
 
     let providers = crate::ai_agent::ai_agent_provider_registry();
-    let write = providers.capability_for_tool("browser_open_page").unwrap();
+    let write = providers.capability_for_tool("browser_navigate").unwrap();
     let write_provider = providers
         .provider_for_capability(&write.wire.capability_id)
         .unwrap();
@@ -655,7 +658,7 @@ async fn workbench_coordinator_uses_reads_and_rejects_forged_writes_and_permissi
     initial.focus_epoch.input_revision = 1;
     initial.capability_disclosure.reset_for_input(1);
     initial.capability_disclosure.loaded_tool_names =
-        vec![crate::request_devices::SYSTEM_INFO_TOOL.into()];
+        vec![crate::tool_names::SYSTEM_READ_INFO.into()];
     initial
         .bind_agent_request_targets(vec!["device".into()])
         .unwrap();
@@ -675,7 +678,7 @@ async fn workbench_coordinator_uses_reads_and_rejects_forged_writes_and_permissi
         name: crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),
         arguments_json: serde_json::json!({"items":[{
             "item_id": "open",
-            "tool_name": "browser_open_page",
+            "tool_name": "browser_navigate",
             "exact_input": {"target": {
                 "origin": {"kind":"https","host_ascii":"app.slack.com","port":443},
                 "url": "https://app.slack.com/"
@@ -738,13 +741,13 @@ async fn workbench_coordinator_uses_reads_and_rejects_forged_writes_and_permissi
                     tool_calls: vec![
                         ToolCall {
                             id: "write".into(),
-                            name: "browser_open_page".into(),
+                            name: "browser_navigate".into(),
                             arguments_json: "{}".into(),
                         },
                         proposal,
                         ToolCall {
                             id: "read".into(),
-                            name: crate::request_devices::SYSTEM_INFO_TOOL.into(),
+                            name: crate::tool_names::SYSTEM_READ_INFO.into(),
                             arguments_json: r#"{"target_ref":"device"}"#.into(),
                         },
                     ],
@@ -796,19 +799,19 @@ async fn workbench_coordinator_uses_reads_and_rejects_forged_writes_and_permissi
         requests[0]
             .tools
             .iter()
-            .any(|tool| tool.name == crate::request_devices::SYSTEM_INFO_TOOL)
+            .any(|tool| tool.name == crate::tool_names::SYSTEM_READ_INFO)
     );
     assert!(
         !requests[0]
             .tools
             .iter()
-            .any(|tool| tool.name == "browser_open_page")
+            .any(|tool| tool.name == "browser_navigate")
     );
     assert!(
         !requests[0]
             .messages
             .iter()
-            .any(|message| message.text.contains("browser_open_page"))
+            .any(|message| message.text.contains("browser_navigate"))
     );
 }
 
@@ -863,7 +866,7 @@ fn call_time_case(
     }
 
     let target = providers
-        .capability_for_tool("inspect_desktop_session")
+        .capability_for_tool("desktop_inspect_session")
         .unwrap()
         .registered_tool();
     let inventory = vec![crate::capability_availability::CapabilityAvailability {
@@ -887,7 +890,7 @@ fn direct_read(id: &str) -> ModelTurn {
     ModelTurn {
         tool_calls: vec![ToolCall {
             id: id.into(),
-            name: "inspect_desktop_session".into(),
+            name: "desktop_inspect_session".into(),
             arguments_json: "{}".into(),
         }],
         stop_reason: StopReason::ToolUse,
@@ -901,8 +904,8 @@ fn load_read() -> ModelTurn {
     ModelTurn {
         tool_calls: vec![ToolCall {
             id: "load".into(),
-            name: crate::capability_disclosure::LOAD_CAPABILITY_DETAILS_TOOL_NAME.into(),
-            arguments_json: serde_json::json!({"tool_names":["inspect_desktop_session"]})
+            name: crate::tool_names::DESCRIBE_TOOLS.into(),
+            arguments_json: serde_json::json!({"tool_names":["desktop_inspect_session"]})
                 .to_string(),
         }],
         stop_reason: StopReason::ToolUse,
@@ -930,7 +933,7 @@ fn seed_prior_read(
     let stored = stored.as_mut().unwrap();
     let call = ToolCall {
         id: "prior".into(),
-        name: "inspect_desktop_session".into(),
+        name: "desktop_inspect_session".into(),
         arguments_json: "{}".into(),
     };
     let proposal = crate::permission_tools::synthesize_request_call(
@@ -1052,13 +1055,13 @@ async fn a_new_owner_reply_allows_review_of_missing_facts_but_never_grants_acces
         let mut call = direct_read("prior").tool_calls.remove(0);
         let bundled = case.starts_with("partial");
         if bundled {
-            call.name = "send_raw_input".into();
+            call.name = "desktop_send_raw_input".into();
             call.arguments_json = serde_json::json!({
                 "target":{"token":"app","snapshot_id":"snapshot-1","object_kind":"application"},
                 "action":{"screen":{"display":"primary","width":1920,"height":1080,"dpi_x":96,"dpi_y":96},
                           "step":{"kind":"click","params":{"x":100,"y":200,"button":"primary"}}}
             }).to_string();
-            for name in ["inspect_desktop_ui", "send_raw_input"] {
+            for name in ["desktop_inspect_ui", "desktop_send_raw_input"] {
                 let cap = providers.capability_for_tool(name).unwrap();
                 registry.push(cap.registered_tool());
                 inventory.push(crate::capability_availability::CapabilityAvailability {
@@ -1415,7 +1418,7 @@ async fn decided_direct_call(approved: bool) {
                 omitted
             );
             assert_eq!(request.items[0].item_id, "read");
-            assert_eq!(request.items[0].tool_name, "inspect_desktop_session");
+            assert_eq!(request.items[0].tool_name, "desktop_inspect_session");
             // The paused call keeps no result and is not reported as running.
             assert!(
                 !stored
@@ -1523,7 +1526,7 @@ impl ToolSeam for StopThenGrant {
     async fn run_read(&self, call: &ToolCall) -> Result<ToolRunOutput, AgentError> {
         self.grants.run_read(call).await
     }
-    async fn stop_task(
+    async fn command_stop(
         &self,
         _: &crate::session::PersistedAgentSession,
         task_id: &str,
@@ -1582,7 +1585,7 @@ async fn stop_beside_a_decided_call(approved: bool) {
         0,
         ToolCall {
             id: "stop".into(),
-            name: "stop_task".into(),
+            name: "command_stop".into(),
             arguments_json: r#"{"background_task_id":"exec_service"}"#.into(),
         },
     );
@@ -1875,7 +1878,7 @@ async fn a_capability_loading_error_registers_under_the_issuing_output() {
     .unwrap();
     let mut load = load_read();
     load.tool_calls[0].arguments_json =
-        serde_json::json!({"tool_names":[crate::skills::authoring::REMOVE_TOOL]}).to_string();
+        serde_json::json!({"tool_names":[crate::tool_names::SKILL_PROPOSE_REMOVAL]}).to_string();
     load.provider_meta.data_envelope = Some(issuing.clone());
     let model = ScriptModel {
         turns: RefCell::new([load, answer("done")].into()),
@@ -2067,7 +2070,7 @@ fn group_case(
 ) {
     let (session, providers, mut snapshot, mut inventory, target, mut scope) = call_time_case(true);
     let screen = providers
-        .capability_for_tool("read_current_screen")
+        .capability_for_tool("desktop_capture_screen")
         .unwrap();
     snapshot.ready_capabilities.push(screen.required_capability);
     scope.granted.push(screen.required_capability);
@@ -2091,7 +2094,7 @@ fn group_case(
             .provider_id
             .clone(),
         capability_id: screen.wire.capability_id.clone(),
-        tool_name: "read_current_screen".into(),
+        tool_name: "desktop_capture_screen".into(),
         compiled: true,
         enabled: true,
         connected: true,
@@ -2111,9 +2114,9 @@ fn load_reads() -> ModelTurn {
     ModelTurn {
         tool_calls: vec![ToolCall {
             id: "load".into(),
-            name: crate::capability_disclosure::LOAD_CAPABILITY_DETAILS_TOOL_NAME.into(),
+            name: crate::tool_names::DESCRIBE_TOOLS.into(),
             arguments_json: serde_json::json!({
-                "tool_names": ["inspect_desktop_session", "read_current_screen"]
+                "tool_names": ["desktop_inspect_session", "desktop_capture_screen"]
             })
             .to_string(),
         }],
@@ -2132,18 +2135,18 @@ fn grouped_step() -> ModelTurn {
         tool_calls: vec![
             ToolCall {
                 id: "a".into(),
-                name: "read_current_screen".into(),
+                name: "desktop_capture_screen".into(),
                 arguments_json: "{}".into(),
             },
             ToolCall {
                 id: "b".into(),
-                name: "inspect_desktop_session".into(),
+                name: "desktop_inspect_session".into(),
                 arguments_json: "{}".into(),
             },
             ToolCall {
                 id: "c".into(),
-                name: crate::capability_disclosure::LOAD_CAPABILITY_DETAILS_TOOL_NAME.into(),
-                arguments_json: serde_json::json!({"tool_names": ["inspect_desktop_session"]})
+                name: crate::tool_names::DESCRIBE_TOOLS.into(),
+                arguments_json: serde_json::json!({"tool_names": ["desktop_inspect_session"]})
                     .to_string(),
             },
         ],
@@ -2317,7 +2320,7 @@ async fn two_determinable_calls_get_one_group_and_both_run() {
             .unwrap()
             .capability_disclosure
             .used_tool_names
-            .contains("inspect_desktop_session")
+            .contains("desktop_inspect_session")
     );
     for id in ["a", "b"] {
         let state = session.inner.borrow();
@@ -2637,7 +2640,6 @@ fn every_tool_effect_is_classified_for_continuation() {
         ToolEffect::DirectoryPlanning,
         ToolEffect::GoalOpenPlanning,
         ToolEffect::GoalControl,
-        ToolEffect::SubAgentPlanning,
         ToolEffect::SubAgentControl,
         ToolEffect::SubAgentQuery,
         ToolEffect::SubAgentWait,
@@ -2678,7 +2680,7 @@ fn the_model_guard_records_step_result_missing() {
         "",
         vec![crate::chat::ToolCallRef {
             id: "lost".into(),
-            name: "inspect_desktop_session".into(),
+            name: "desktop_inspect_session".into(),
             arguments_json: "{}".into(),
         }],
     ));
@@ -2702,7 +2704,7 @@ async fn an_equivalent_call_waits_on_an_unsettled_group_and_runs_once_it_settles
     let later = ModelTurn {
         tool_calls: vec![ToolCall {
             id: "b2".into(),
-            name: "inspect_desktop_session".into(),
+            name: "desktop_inspect_session".into(),
             arguments_json: "{}".into(),
         }],
         stop_reason: StopReason::ToolUse,
@@ -2828,8 +2830,8 @@ fn step_of(calls: &[(&str, &str, &str)]) -> ModelTurn {
 
 const LOAD_INSPECT: (&str, &str, &str) = (
     "c",
-    crate::capability_disclosure::LOAD_CAPABILITY_DETAILS_TOOL_NAME,
-    r#"{"tool_names":["inspect_desktop_session"]}"#,
+    crate::tool_names::DESCRIBE_TOOLS,
+    r#"{"tool_names":["desktop_inspect_session"]}"#,
 );
 
 #[tokio::test]
@@ -2964,8 +2966,8 @@ async fn a_dependent_call_gets_its_card_during_the_continuation() {
             [
                 load_reads(),
                 step_of(&[
-                    ("b", "inspect_desktop_session", "{}"),
-                    ("a", "read_current_screen", "{}"),
+                    ("b", "desktop_inspect_session", "{}"),
+                    ("a", "desktop_capture_screen", "{}"),
                 ]),
                 answer("done"),
             ]
@@ -3035,7 +3037,7 @@ async fn a_call_whose_card_does_not_fit_gets_a_result_and_the_step_continues() {
                     name: crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),
                     arguments_json: serde_json::json!({"items":[{
                         "item_id": "info",
-                        "tool_name": "read_system_info",
+                        "tool_name": "system_read_info",
                         "suggested_max_uses": 1,
                         "reason": "filler"
                     }]})
@@ -3054,7 +3056,7 @@ async fn a_call_whose_card_does_not_fit_gets_a_result_and_the_step_continues() {
         turns: RefCell::new(
             [
                 load_reads(),
-                step_of(&[("a", "read_current_screen", "{}"), LOAD_INSPECT]),
+                step_of(&[("a", "desktop_capture_screen", "{}"), LOAD_INSPECT]),
                 answer("done"),
             ]
             .into(),
@@ -3105,7 +3107,7 @@ async fn a_dangling_call_is_closed_and_reported_before_the_model_request() {
             "",
             vec![crate::chat::ToolCallRef {
                 id: "lost".into(),
-                name: "inspect_desktop_session".into(),
+                name: "desktop_inspect_session".into(),
                 arguments_json: "{}".into(),
             }],
             tool_meta().replay.unwrap(),
@@ -3203,12 +3205,10 @@ async fn plan_screen_then_command(
     policy.target_session_id = "connection-a:session-1".into();
     let providers = crate::ai_agent::ai_agent_provider_registry();
     let screen = providers
-        .capability_for_tool("read_current_screen")
+        .capability_for_tool("desktop_capture_screen")
         .unwrap();
     let command_registry = providers.clone().with_command_policy(policy.clone());
-    let exec = command_registry
-        .capability_for_tool("exec_command")
-        .unwrap();
+    let exec = command_registry.capability_for_tool("command_run").unwrap();
     let device = crate::request_devices::RequestDevice {
         native_readiness: None,
         read_target: Some(crate::request_devices::SelectedDeviceTarget {
@@ -3223,7 +3223,7 @@ async fn plan_screen_then_command(
         name: None,
         platform: Some("Windows"),
         online: true,
-        ready_capabilities: vec![screen.required_capability, Capability::ShellExecConfirmed],
+        ready_capabilities: vec![screen.required_capability, Capability::CommandRunConfirmed],
     };
     let devices = vec![device];
     assert!(session.uses_request_device_tools());
@@ -3233,7 +3233,7 @@ async fn plan_screen_then_command(
     assert!(!approved, "no command is approved yet");
     let screen_tool = reads
         .iter()
-        .find(|(tool, _)| tool.name() == "read_current_screen")
+        .find(|(tool, _)| tool.name() == "desktop_capture_screen")
         .map(|(tool, _)| tool.clone())
         .unwrap();
     let owned_exposed = vec![screen_tool.clone(), command_tool.clone()];
@@ -3269,12 +3269,12 @@ async fn plan_screen_then_command(
     let calls = vec![
         ToolCall {
             id: "screen".into(),
-            name: "read_current_screen".into(),
+            name: "desktop_capture_screen".into(),
             arguments_json: serde_json::json!({"target_ref": "a"}).to_string(),
         },
         ToolCall {
             id: "command".into(),
-            name: "exec_command".into(),
+            name: "command_run".into(),
             arguments_json: serde_json::json!({
                 "target_ref": "a", "shell": "bash", "command": command, "timeout_ms": 1000
             })
@@ -3412,7 +3412,7 @@ async fn a_later_template_command_gets_no_group_card() {
 async fn a_scheduled_continuation_refuses_an_approved_background_command() {
     let (session, providers, mut snapshot, mut inventory, mut registry, mut scope) =
         group_case(None);
-    let exec = providers.capability_for_tool("exec_command").unwrap();
+    let exec = providers.capability_for_tool("command_run").unwrap();
     registry.push(exec.registered_tool());
     snapshot.ready_capabilities.push(exec.required_capability);
     inventory.push(crate::capability_availability::CapabilityAvailability {
@@ -3423,19 +3423,19 @@ async fn a_scheduled_continuation_refuses_an_approved_background_command() {
             .provider_id
             .clone(),
         capability_id: exec.wire.capability_id.clone(),
-        tool_name: "exec_command".into(),
+        tool_name: "command_run".into(),
         compiled: true,
         enabled: true,
         connected: true,
         ready: true,
         reason: None,
     });
-    scope.granted.push(Capability::ShellExecConfirmed);
+    scope.granted.push(Capability::CommandRunConfirmed);
     {
         let mut stored = session.inner.borrow_mut();
         let stored = stored.as_mut().unwrap();
         for scope in [&mut stored.scope_snapshot, &mut stored.turn_start_scope] {
-            scope.granted.push(Capability::ShellExecConfirmed);
+            scope.granted.push(Capability::CommandRunConfirmed);
         }
     }
     let model = ScriptModel {
@@ -3443,10 +3443,10 @@ async fn a_scheduled_continuation_refuses_an_approved_background_command() {
             [
                 step_of(&[(
                     "load",
-                    crate::capability_disclosure::LOAD_CAPABILITY_DETAILS_TOOL_NAME,
-                    r#"{"tool_names":["read_current_screen","exec_command"]}"#,
+                    crate::tool_names::DESCRIBE_TOOLS,
+                    r#"{"tool_names":["desktop_capture_screen","command_run"]}"#,
                 )]),
-                step_of(&[("a", "read_current_screen", "{}")]),
+                step_of(&[("a", "desktop_capture_screen", "{}")]),
                 answer("done"),
             ]
             .into(),
@@ -3491,7 +3491,7 @@ async fn a_scheduled_continuation_refuses_an_approved_background_command() {
             .flat_map(|message| message.tool_calls.iter_mut())
             .find(|call| call.id == "a")
             .unwrap();
-        held.name = "exec_command".into();
+        held.name = "command_run".into();
         held.arguments_json =
             r#"{"shell":"bash","command":"npm run dev","run_in_background":true}"#.into();
         decide(stored, &request_id, "a", true);
@@ -3533,7 +3533,7 @@ async fn a_scheduled_service_is_never_put_on_an_approval_card() {
             policy.policy_revision = stored.policy_revision;
             providers.with_command_policy(policy)
         };
-        let exec = providers.capability_for_tool("exec_command").unwrap();
+        let exec = providers.capability_for_tool("command_run").unwrap();
         registry.push(exec.registered_tool());
         snapshot.ready_capabilities.push(exec.required_capability);
         inventory.push(crate::capability_availability::CapabilityAvailability {
@@ -3544,28 +3544,28 @@ async fn a_scheduled_service_is_never_put_on_an_approval_card() {
                 .provider_id
                 .clone(),
             capability_id: exec.wire.capability_id.clone(),
-            tool_name: "exec_command".into(),
+            tool_name: "command_run".into(),
             compiled: true,
             enabled: true,
             connected: true,
             ready: true,
             reason: None,
         });
-        scope.granted.push(Capability::ShellExecConfirmed);
+        scope.granted.push(Capability::CommandRunConfirmed);
         {
             let mut stored = session.inner.borrow_mut();
             let stored = stored.as_mut().unwrap();
             for scope in [&mut stored.scope_snapshot, &mut stored.turn_start_scope] {
-                scope.granted.push(Capability::ShellExecConfirmed);
+                scope.granted.push(Capability::CommandRunConfirmed);
             }
         }
         const SERVICE: (&str, &str, &str) = (
             "b",
-            "exec_command",
+            "command_run",
             r#"{"shell":"bash","command":"npm run dev","run_in_background":true}"#,
         );
         let step = if grouped {
-            step_of(&[("a", "read_current_screen", "{}"), SERVICE])
+            step_of(&[("a", "desktop_capture_screen", "{}"), SERVICE])
         } else {
             step_of(&[SERVICE])
         };
@@ -3574,8 +3574,8 @@ async fn a_scheduled_service_is_never_put_on_an_approval_card() {
                 [
                     step_of(&[(
                         "load",
-                        crate::capability_disclosure::LOAD_CAPABILITY_DETAILS_TOOL_NAME,
-                        r#"{"tool_names":["read_current_screen","exec_command"]}"#,
+                        crate::tool_names::DESCRIBE_TOOLS,
+                        r#"{"tool_names":["desktop_capture_screen","command_run"]}"#,
                     )]),
                     step,
                     answer("done"),
@@ -3618,7 +3618,7 @@ async fn a_scheduled_service_is_never_put_on_an_approval_card() {
                     stored.permission_requests[0]
                         .items
                         .iter()
-                        .all(|item| item.tool_name == "read_current_screen")
+                        .all(|item| item.tool_name == "desktop_capture_screen")
                 );
                 decide(stored, &request_id, "a", true);
                 assert!(stored.release_awaiting_permission(&request_id).unwrap().0);
@@ -3652,10 +3652,10 @@ async fn pending_unadvertised_call_is_not_promoted_by_a_load_before_approval_res
         (
             "load-screen",
             "describe_tools",
-            r#"{"tool_names":["read_current_screen"]}"#,
+            r#"{"tool_names":["desktop_capture_screen"]}"#,
         ),
-        ("a", "inspect_desktop_session", "{}"),
-        ("b", "read_current_screen", "{}"),
+        ("a", "desktop_inspect_session", "{}"),
+        ("b", "desktop_capture_screen", "{}"),
     ]);
     let model = native_loading::LoadingModel {
         protocol: WireProtocol::OpenAiResponses,
@@ -3678,7 +3678,7 @@ async fn pending_unadvertised_call_is_not_promoted_by_a_load_before_approval_res
         !requests.borrow()[1]
             .tools
             .iter()
-            .any(|tool| tool.name == "read_current_screen")
+            .any(|tool| tool.name == "desktop_capture_screen")
     );
     {
         let mut slot = session.inner.borrow_mut();
@@ -3688,7 +3688,7 @@ async fn pending_unadvertised_call_is_not_promoted_by_a_load_before_approval_res
                 .capability_disclosure
                 .loaded_tool_names
                 .iter()
-                .any(|name| name == "read_current_screen")
+                .any(|name| name == "desktop_capture_screen")
         );
         assert_eq!(stored.permission_requests.len(), 1);
         assert_eq!(
@@ -3718,6 +3718,6 @@ async fn pending_unadvertised_call_is_not_promoted_by_a_load_before_approval_res
         requests.borrow()[2]
             .tools
             .iter()
-            .any(|tool| tool.name == "read_current_screen")
+            .any(|tool| tool.name == "desktop_capture_screen")
     );
 }

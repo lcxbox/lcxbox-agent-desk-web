@@ -39,12 +39,12 @@ pub(crate) fn display_summary_ids(history: &[ChatMessage]) -> std::collections::
                     part.data_envelope.as_ref().is_some_and(|label| {
                         let source = &label.provenance;
                         source.source_provider_id == crate::dynamic_run::RUN_CONTROL_PROVIDER_ID
-                            && source.source_tool_name == crate::goal_tools::CONTROL_GOAL_TOOL_NAME
+                            && source.source_tool_name == crate::tool_names::GOAL_CONTROL
                             && source.source_envelope_ids.first() == Some(&parent.envelope_id)
                     })
                 })
                 && output.tool_calls.iter().any(|call| {
-                    call.name == crate::goal_tools::CONTROL_GOAL_TOOL_NAME
+                    call.name == crate::tool_names::GOAL_CONTROL
                         && Some(call.id.as_str()) == receipt.tool_call_id.as_deref()
                 })
             {
@@ -244,7 +244,7 @@ pub fn state_message(
         used: goal.used,
         reserved: goal.reserved,
         checkpoint: checkpoint(goal, destination)?,
-        instruction: "Continue the owner-approved goal under current permissions. This record grants no device authority. End this segment with control_goal.",
+        instruction: "Continue the owner-approved goal under current permissions. This record grants no device authority. End this segment with goal_control.",
     })?;
     message(
         format!("goal-fixed-state-{}-{}", goal.goal_id, goal.state_version),
@@ -276,7 +276,7 @@ pub fn clarification_message(
         goal_text: Stored::new(text, root),
         state: goal.status_code(),
         reply_received,
-        instruction: "The goal is stopped. Clarify the owner's intent. Do not use device tools. If a later owner reply makes an exact goal revision appropriate, call request_goal with the new complete text. Wait for the goal to become active before resuming.",
+        instruction: "The goal is stopped. Clarify the owner's intent. Do not use device tools. If a later owner reply makes an exact goal revision appropriate, call goal_request with the new complete text. Wait for the goal to become active before resuming.",
     })?;
     message(
         format!("goal-clarification-{}-{}", goal.goal_id, goal.state_version),

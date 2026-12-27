@@ -202,7 +202,7 @@ impl ReviewProvenance {
         let mut verifiable = candidate.context.secret_sources.is_empty()
             && action["launch_confirmation"].is_null()
             && action["skill_materialize_confirmation"].is_null()
-            && action["restore_changes"].is_null()
+            && action["file_restore_changes"].is_null()
             && action["text_change"].is_null();
         match command_confirmation_directory_roots(&action) {
             Ok(roots) => {
@@ -695,7 +695,7 @@ pub(crate) mod tests {
             "",
             vec![crate::chat::ToolCallRef {
                 id: "call".into(),
-                name: "propose_skill".into(),
+                name: "skill_propose".into(),
                 arguments_json: "{}".into(),
             }],
         );
@@ -1088,7 +1088,7 @@ pub(crate) mod tests {
                 "",
                 vec![crate::chat::ToolCallRef {
                     id: "screen-call".into(),
-                    name: "read_current_screen".into(),
+                    name: "desktop_capture_screen".into(),
                     arguments_json: "{}".into(),
                 }],
             );
@@ -1098,7 +1098,7 @@ pub(crate) mod tests {
             screen_label.allowed_destinations.clear();
             screen_label.sensitivity = Sensitivity::Sensitive;
             screen_label.retention.delete_with_run = true;
-            screen_label.provenance.source_tool_name = "read_current_screen".into();
+            screen_label.provenance.source_tool_name = "desktop_capture_screen".into();
             screen.data_envelope = Some(screen_label);
             session.conversation.insert(1, reader);
             session.conversation.insert(2, screen);
@@ -1111,7 +1111,7 @@ pub(crate) mod tests {
         let screen = parents
             .labels
             .iter()
-            .find(|label| label.provenance.source_tool_name == "read_current_screen")
+            .find(|label| label.provenance.source_tool_name == "desktop_capture_screen")
             .unwrap();
         // Delivered to the proposing model only, as sensitive as it was.
         assert_eq!(screen.allowed_destinations, proposing.allowed_destinations);

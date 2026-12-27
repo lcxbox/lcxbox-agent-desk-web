@@ -10,9 +10,9 @@ mod storage {
     include!("cache_storage.rs");
 }
 
-const LIST: &str = "list_scheduled_tasks";
-const CREATE: &str = "request_scheduled_task";
-const SKILL: &str = "propose_skill";
+const LIST: &str = "schedule_list";
+const CREATE: &str = "schedule_request";
+const SKILL: &str = "skill_propose";
 const LARGE: usize = 1_048_576;
 const WIRE: WireProtocol = WireProtocol::OpenAiResponses;
 
@@ -271,7 +271,7 @@ impl Task {
         registry.push(os_tool());
         registry.push(
             providers
-                .capability_for_tool("read_system_info")
+                .capability_for_tool("system_read_info")
                 .unwrap()
                 .registered_tool(),
         );

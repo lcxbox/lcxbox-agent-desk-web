@@ -249,7 +249,7 @@ pub(super) fn validate_binding(
     {
         return Err(invalid());
     }
-    if payload.tool_name == desk_diagnose_core::application_launch::TOOL_NAME {
+    if payload.tool_name == desk_agent_protocol::tool_names::APP_LAUNCH {
         let [step] = plan.actions.as_slice() else {
             return Err(invalid());
         };
@@ -270,7 +270,7 @@ pub(super) fn validate_binding(
             return Err(invalid());
         }
     }
-    if payload.tool_name == desk_diagnose_core::tool_names::MATERIALIZE_SKILL_BUNDLE {
+    if payload.tool_name == desk_diagnose_core::tool_names::SKILL_MATERIALIZE_BUNDLE {
         let [step] = plan.actions.as_slice() else {
             return Err(invalid());
         };
@@ -554,7 +554,7 @@ impl SignalCapabilityGrantStore {
                 // without changing its read-only effect.
                 if !matches!(
                     payload.tool_name.as_str(),
-                    "browser_take_snapshot" | "browser_wait_for"
+                    "browser_snapshot_page" | "browser_wait"
                 ) || work.id.to_string() != started.work_id
                     || payload.call_id != started.action_request_id
                     || work.target_device_id != audience

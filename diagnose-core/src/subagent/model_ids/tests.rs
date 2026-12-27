@@ -13,7 +13,7 @@ fn observed(references: &mut UiReferenceState, result: Value) -> ChatMessage {
             "",
             vec![ToolCallRef {
                 id: "call".into(),
-                name: tools::CREATE.into(),
+                name: crate::tool_names::SUBAGENT_MANAGE.into(),
                 arguments_json: "{}".into(),
             }],
         ),
@@ -39,17 +39,17 @@ fn subagent_and_task_ids_are_presented_and_accepted_as_aliases() {
     assert_eq!(value["tasks"][0]["task_id"], "task1");
     for (tool, aliased, native) in [
         (
-            tools::ASSIGN,
+            crate::tool_names::SUBAGENT_MANAGE_TASK,
             json!({"subagent_id":"ag1","title":"Check"}),
             json!({"subagent_id":subagent,"title":"Check"}),
         ),
         (
-            tools::CANCEL_TASK,
+            crate::tool_names::SUBAGENT_MANAGE_TASK,
             json!({"task_id":"task1","expected_revision":1}),
             json!({"task_id":task,"expected_revision":1}),
         ),
         (
-            tools::WAIT_UPDATES,
+            crate::tool_names::SUBAGENT_WAIT,
             json!({"task_ids":["task1"]}),
             json!({"task_ids":[task]}),
         ),
@@ -74,7 +74,7 @@ fn subagent_and_task_ids_are_presented_and_accepted_as_aliases() {
     // An alias this conversation never issued is rejected.
     let call = ToolCall {
         id: "control".into(),
-        name: tools::CANCEL_TASK.into(),
+        name: crate::tool_names::SUBAGENT_MANAGE_TASK.into(),
         arguments_json: json!({"task_id":"task9","expected_revision":1}).to_string(),
     };
     assert!(references.expand_call(&call).is_err());
@@ -120,7 +120,13 @@ fn only_server_labelled_subagent_results_are_receipts() {
     let mut message = ChatMessage::tool_result("result", "call", "{}");
     assert!(!is_receipt(&message));
     message.set_label(Some(
-        crate::subagent::projection::envelope("result", "{}", tools::LIST, inputs).unwrap(),
+        crate::subagent::projection::envelope(
+            "result",
+            "{}",
+            crate::tool_names::SUBAGENT_LIST,
+            inputs,
+        )
+        .unwrap(),
     ));
     assert!(is_receipt(&message));
     message.tool_ok = Some(false);

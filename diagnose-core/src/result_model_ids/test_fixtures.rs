@@ -77,7 +77,7 @@ pub(crate) fn read_receipt(
         .take(end - start + 1)
         .collect::<String>();
     let mut history = evidence(
-        "read_text_file",
+        "file_read_text",
         &id,
         args,
         json!({"ReadContext":{"FileContentRead":{
@@ -96,7 +96,7 @@ pub(crate) fn read_receipt(
         .source_object_id = Some(format!("device:{id}"));
     let original = ToolCall {
         id: id.clone(),
-        name: "read_text_file".into(),
+        name: "file_read_text".into(),
         arguments_json: history.last().unwrap().tool_calls[0].arguments_json.clone(),
     };
     let resolved = ToolCall {
@@ -177,7 +177,7 @@ pub fn ui_latest() -> ModelRequest {
     for id in ["prior", "current"] {
         let token = format!("native-opaque-{id}");
         let mut batch = evidence(
-            "inspect_desktop_ui",
+            "desktop_inspect_ui",
             id,
             json!({}),
             json!({"ReadContext":{"DesktopUiInspect":{

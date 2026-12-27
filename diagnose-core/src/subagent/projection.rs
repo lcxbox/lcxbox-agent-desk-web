@@ -227,7 +227,7 @@ mod tests {
             "Run the check",
             vec![ToolCallRef {
                 id: "original-call".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: "{}".into(),
             }],
         );
@@ -248,7 +248,7 @@ mod tests {
                 .build(),
             Some(&input),
             "receipt",
-            "exec_command",
+            "command_run",
             false,
         )
         .unwrap();
@@ -340,7 +340,7 @@ mod tests {
             "Run the check",
             vec![ToolCallRef {
                 id: "original-call".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: "{}".into(),
             }],
         );
@@ -361,7 +361,7 @@ mod tests {
                 .build(),
             Some(&input),
             "receipt",
-            "exec_command",
+            "command_run",
             false,
         )
         .unwrap();

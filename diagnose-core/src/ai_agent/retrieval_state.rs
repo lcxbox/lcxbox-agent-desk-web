@@ -58,10 +58,10 @@ impl RetrievalQueryBinding {
         let (history_scope, memory_device_rule, deadline) = match purpose {
             SourceReadPurpose::ModelMemory
                 if matches!(
-                    call.tool_call.name.as_str(),
-                    super::data_tools::SEARCH_MEMORIES
-                        | super::data_tools::READ_MEMORIES
-                        | super::data_tools::READ_MEMORY_HISTORY
+                    call.arguments,
+                    super::data_tools::ParsedDataCall::SearchMemories(_)
+                        | super::data_tools::ParsedDataCall::ReadMemories(_)
+                        | super::data_tools::ParsedDataCall::ReadMemoryHistory(_)
                 ) =>
             {
                 let scope =
@@ -71,8 +71,9 @@ impl RetrievalQueryBinding {
             }
             SourceReadPurpose::ModelHistory
                 if matches!(
-                    call.tool_call.name.as_str(),
-                    super::data_tools::SEARCH_CONVERSATIONS | super::data_tools::READ_CONVERSATION
+                    call.arguments,
+                    super::data_tools::ParsedDataCall::SearchConversations(_)
+                        | super::data_tools::ParsedDataCall::ReadConversation(_)
                 ) =>
             {
                 let scope =

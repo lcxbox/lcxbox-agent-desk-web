@@ -164,7 +164,7 @@ async fn scenario(desktop: Desktop) {
         cache_selected_device_readiness(
             device,
             vec![ComputerUseCapabilityReadiness {
-                capability: Capability::DesktopSessionInspect,
+                capability: Capability::DesktopInspectSession,
                 adapter: ComputerUseAdapterRef {
                     kind: ComputerUseAdapterKind::MacosAccessibility,
                     version: desk_diagnose_core::ai_agent::MACOS_ACCESSIBILITY_ADAPTER_VERSION
@@ -199,7 +199,7 @@ async fn scenario(desktop: Desktop) {
                 device.into(),
                 AiAgentAsk {
                     selected_capability_ids: selected
-                        .then(|| "desktop.session.inspect".to_owned())
+                        .then(|| "desktop.inspect.session".to_owned())
                         .into_iter()
                         .collect(),
                     client_timezone: "UTC".into(),
@@ -217,7 +217,7 @@ async fn scenario(desktop: Desktop) {
     let first = next_model_request(&listener, |_| {
         tool_call(
             ASK,
-            desk_diagnose_core::owner_question::TOOL,
+            desk_agent_protocol::tool_names::ASK_USER,
             json!({"questions":[{"question":"How long until the check?"}]}),
         )
     })
@@ -227,7 +227,7 @@ async fn scenario(desktop: Desktop) {
     assert!(
         first["messages"].as_array().unwrap().iter().any(|message| {
             message["content"].as_str().is_some_and(|prompt| {
-                prompt.contains("<capability_index>") && prompt.contains("request_scheduled_task")
+                prompt.contains("<capability_index>") && prompt.contains("schedule_request")
             })
         }),
         "request_scheduled_task should remain discoverable in the system index"
@@ -252,7 +252,7 @@ async fn scenario(desktop: Desktop) {
             frozen
                 .tool_names
                 .iter()
-                .any(|name| name == "inspect_desktop_session"),
+                .any(|name| name == "desktop_inspect_session"),
             "{:?}",
             frozen.tool_names
         );
@@ -260,7 +260,7 @@ async fn scenario(desktop: Desktop) {
             paused
                 .scope_snapshot
                 .granted
-                .contains(&Capability::DesktopSessionInspect)
+                .contains(&Capability::DesktopInspectSession)
         );
     }
     if desktop == Desktop::Disconnected {
@@ -305,11 +305,11 @@ async fn scenario(desktop: Desktop) {
     };
     let resumed = next_model_request_with_tools(
         &listener,
-        &["request_scheduled_task", "list_scheduled_tasks"],
+        &["schedule_request", "schedule_list"],
         |_| {
             tool_call(
                 TIMER,
-                "request_scheduled_task",
+                "schedule_request",
                 json!({"kind":"conversation_resume","title":"Backup check","prompt":"Check the backups again","rule":{"kind":"after_confirmation","delay_seconds":600}}),
             )
         },
@@ -317,7 +317,7 @@ async fn scenario(desktop: Desktop) {
     .await;
     assert!(tool_result(&resumed, ASK).contains("Ten minutes"));
     let resumed_tools = tool_names(&resumed);
-    for name in ["request_scheduled_task", "list_scheduled_tasks"] {
+    for name in ["schedule_request", "schedule_list"] {
         assert!(
             resumed_tools.iter().any(|tool| tool == name),
             "{name} {resumed_tools:?}"
@@ -352,7 +352,7 @@ async fn scenario(desktop: Desktop) {
             .iter()
             .find(|a| {
                 a.device_id == device
-                    && a.object_ref.source_capability_id == "desktop.session.inspect"
+                    && a.object_ref.source_capability_id == "desktop.inspect.session"
             })
             .unwrap();
         assert_eq!(
@@ -363,7 +363,7 @@ async fn scenario(desktop: Desktop) {
             session
                 .scope_snapshot
                 .granted
-                .contains(&Capability::DesktopSessionInspect),
+                .contains(&Capability::DesktopInspectSession),
             desktop == Desktop::Online
         );
     }

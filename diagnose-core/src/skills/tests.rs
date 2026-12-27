@@ -19,7 +19,7 @@ fn load(skill_ref: &str, resource: Option<&str>) -> ToolCall {
     };
     ToolCall {
         id: format!("load-{skill_ref}-{}", resource.unwrap_or("body")),
-        name: LOAD_TOOL.into(),
+        name: crate::tool_names::SKILL_LOAD.into(),
         arguments_json: args.to_string(),
     }
 }
@@ -422,7 +422,12 @@ fn loading_a_skill_cannot_expand_a_coordinator_or_worker_tool_authority() {
     };
     let tool = session.skills.tool(1, &bundled());
     assert!(
-        registry::lookup_for_session(std::slice::from_ref(&tool), LOAD_TOOL, &session).is_some()
+        registry::lookup_for_session(
+            std::slice::from_ref(&tool),
+            crate::tool_names::SKILL_LOAD,
+            &session
+        )
+        .is_some()
     );
     session.skills.apply(1, &call(None), &bundled()).unwrap();
     assert!(!session.agent_role.allows_effect(ToolEffect::Mutating));
@@ -487,7 +492,7 @@ fn publication_uses_the_native_skill_snapshot_and_rejects_replacement_instructio
     selected.external_issues.push(access.clone());
     let read = ToolCall {
         id: "read".into(),
-        name: TOOL_NAME.into(),
+        name: crate::tool_names::ISSUE_READ.into(),
         arguments_json: json!({"tool_ref":access.tool_ref(),"args":{"method":"get"}}).to_string(),
     };
     let text = "Authorized issue workset";
@@ -1205,13 +1210,13 @@ fn fork_moves_only_selected_bodies_and_preserves_version_and_argument_lineage() 
 fn recommendations_need_one_viable_device_and_do_not_revoke_explicit_use() {
     let registry = crate::ai_agent::ai_agent_provider_registry_ref();
     let open = registry
-        .capability_for_tool("browser_open_page")
+        .capability_for_tool("browser_navigate")
         .unwrap()
         .wire
         .capability_id
         .clone();
     let observe = registry
-        .capability_for_tool("browser_take_snapshot")
+        .capability_for_tool("browser_snapshot_page")
         .unwrap()
         .wire
         .capability_id

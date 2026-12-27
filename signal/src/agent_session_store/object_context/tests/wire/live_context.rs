@@ -200,8 +200,8 @@ async fn live_wire_replays_first_receipts_and_returns_correlated_rejections() {
                 local_ceiling_revision: 1,
                 unattended_command_execution: false,
                 capabilities: [
-                    Capability::DesktopSessionInspect,
-                    Capability::DesktopUiInspect,
+                    Capability::DesktopInspectSession,
+                    Capability::DesktopInspectUi,
                 ]
                 .into_iter()
                 .map(|capability| ComputerUseCapabilityReadiness {
@@ -224,7 +224,7 @@ async fn live_wire_replays_first_receipts_and_returns_correlated_rejections() {
         conversation_target: desk_agent_protocol::ai_agent::AiAgentConversationTarget::FixedDevice,
         conversation_id: "client-conversation".into(),
         client_request_id: "live-selection".into(),
-        selected_capability_ids: vec!["desktop.ui.inspect".into()],
+        selected_capability_ids: vec!["desktop.inspect.ui".into()],
     };
 
     macro_rules! exchange {

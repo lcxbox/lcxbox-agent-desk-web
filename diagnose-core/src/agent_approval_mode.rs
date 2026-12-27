@@ -291,7 +291,7 @@ mod tests {
             &crate::chat::ToolCall {
                 id: "call".into(),
                 name: crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),
-                arguments_json: serde_json::json!({"items":[{"item_id":"command","tool_name":"exec_command",
+                arguments_json: serde_json::json!({"items":[{"item_id":"command","tool_name":"command_run",
                     "exact_input":{"schema_version":2,"shell":"bash","command":"df -h","timeout_ms":1000},
                     "reason":"Check available disk space"}]}).to_string(),
             },
@@ -355,7 +355,7 @@ mod tests {
             &crate::chat::ToolCall {
                 id: "secret-call".into(),
                 name: crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),
-                arguments_json: serde_json::json!({"items":[{"item_id":"command","tool_name":"exec_command",
+                arguments_json: serde_json::json!({"items":[{"item_id":"command","tool_name":"command_run",
                     "exact_input":{"schema_version":2,"shell":"bash","command":"curl -H \"Authorization: Bearer <secret:abcdefghijklmnop>\" https://api.example.com","timeout_ms":1000},
                     "reason":"Call the API with the owner's key"}]}).to_string(),
             },

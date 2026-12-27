@@ -2275,7 +2275,9 @@ mod wayland_output_confirmation;
 pub use wayland_output_confirmation::WaylandOutputConfirmationDto;
 
 mod artifact_confirmation;
-pub use artifact_confirmation::{TableConfirmationDto, WorkDirectoryConfirmationDto};
+pub use artifact_confirmation::{
+    FormulaCellSummaryDto, TableConfirmationDto, WorkDirectoryConfirmationDto,
+};
 
 mod text_file_confirmation;
 pub use text_file_confirmation::TextFileConfirmationDto;
@@ -2652,9 +2654,7 @@ impl PermissionRequestDto {
                     let launch_confirmation = item
                         .launch_confirmation
                         .as_ref()
-                        .filter(|_| {
-                            item.tool_name == "launch_application" && item.validate().is_ok()
-                        })
+                        .filter(|_| item.tool_name == "launch_app" && item.validate().is_ok())
                         .map(|binding| LaunchConfirmationDto {
                             target: binding.request().target.clone(),
                             resolved_target: binding.identity().canonical_target.clone(),
@@ -2670,7 +2670,7 @@ impl PermissionRequestDto {
                         .as_ref()
                         .filter(|_| {
                             item.tool_name
-                                == desk_diagnose_core::tool_names::MATERIALIZE_SKILL_BUNDLE
+                                == desk_diagnose_core::tool_names::SKILL_MATERIALIZE_BUNDLE
                                 && item.validate().is_ok()
                         })
                         .map(|binding| binding.confirmation.clone());
@@ -2678,8 +2678,7 @@ impl PermissionRequestDto {
                         item.command_confirmation
                             .as_ref()
                             .filter(|confirmation| {
-                                item.tool_name
-                                    == desk_diagnose_core::command_confirmation::COMMAND_TOOL
+                                item.tool_name == desk_agent_protocol::tool_names::COMMAND_RUN
                                     && item.canonical_input_json.as_deref().is_some_and(
                                         |canonical| confirmation.validate(canonical).is_ok(),
                                     )
@@ -3361,8 +3360,8 @@ mod tests {
 
         // 1. open_page
         let open_item = make_item(
-            "browser_open_page",
-            ai_agent::BROWSER_OPEN_PROVIDER_ID,
+            "browser_navigate",
+            ai_agent::BROWSER_NAVIGATE_PROVIDER_ID,
             CapabilityEffect::MutateApplication,
             serde_json::json!({"target": {"url": "https://example.com/inbox", "origin": origin}}),
         );
@@ -3383,7 +3382,7 @@ mod tests {
             port: 8443,
         };
         let nav_item = make_item(
-            "browser_navigate_page",
+            "browser_navigate",
             ai_agent::BROWSER_NAVIGATE_PROVIDER_ID,
             CapabilityEffect::MutateApplication,
             serde_json::json!({"page": page, "target": {"url": "http://127.0.0.1:8443/app", "origin": custom_origin}}),
@@ -3951,7 +3950,7 @@ mod source_window_tests {
                 vec![
                     ToolCall {
                         id: "native-call".into(),
-                        name: "read_system_info".into(),
+                        name: "system_read_info".into(),
                         arguments_json: "{}".into(),
                     }
                     .to_ref(),
@@ -4089,7 +4088,7 @@ mod configured_page_budget_tests {
         msg1.tool_calls = vec![
             ToolCall {
                 id: "c1".into(),
-                name: "read_system_info".into(),
+                name: "system_read_info".into(),
                 arguments_json: r#"{"target_ref":"pub-1"}"#.into(),
             }
             .to_ref(),
@@ -4105,7 +4104,7 @@ mod configured_page_budget_tests {
         msg2.tool_calls = vec![
             ToolCall {
                 id: "c2".into(),
-                name: "create_subagent".into(),
+                name: "subagent_manage".into(),
                 arguments_json: r#"{"device_refs":["pub-1","pub-removed"]}"#.into(),
             }
             .to_ref(),
@@ -4278,12 +4277,8 @@ mod command_snapshot_card_tests {
         }})
         .to_string();
         for (tool, provider) in [
-            ("create_workbook", SPREADSHEET_ARTIFACT_PROVIDER_ID),
-            (
-                "create_formula_workbook",
-                SPREADSHEET_FORMULA_ARTIFACT_PROVIDER_ID,
-            ),
-            ("create_word_report", WORD_DOCUMENT_PROVIDER_ID),
+            ("spreadsheet_create_file", SPREADSHEET_ARTIFACT_PROVIDER_ID),
+            ("document_create_report", WORD_DOCUMENT_PROVIDER_ID),
         ] {
             let make = || request(item(tool, provider, input.clone()));
             assert!(
@@ -4294,17 +4289,103 @@ mod command_snapshot_card_tests {
             let dto = PermissionRequestDto::with_file_evidence(make(), "run", &[]);
             let card = dto.items[0].table_confirmation.as_ref().unwrap();
             assert_eq!(card.input_json, input);
-            assert_eq!((card.columns, card.rows), (5, 5));
+            assert_eq!((card.columns, card.rows), (Some(5), Some(5)));
             assert_eq!(card.sample.len(), 4);
             assert_eq!(card.sample[0], ["code", "total", "note", "extra"]);
             assert_eq!(&card.sample[1][..3], ["001", "12.50", ""]);
             assert_eq!(card.sample[1][3].chars().count(), 64);
         }
+        // Preview-based spreadsheet creation backfills columns/rows/sample when
+        // the matching spreadsheet_preview_merge tool result is in messages.
+        let preview_input = serde_json::json!({
+            "file_name": "formula.xlsx",
+            "preview_id": "prev-1",
+            "formula_cell": {
+                "target_cell": "Merged!C2",
+                "formula": "=SUM(Merged!A2:B2)",
+                "locale": "en-US-a1"
+            }
+        })
+        .to_string();
+        let owner_msg = desk_diagnose_core::model_message_labels::model_bound_user_message(
+            "owner-1".into(),
+            "Create merged formula workbook".into(),
+            desk_agent_protocol::data_lineage::DestinationIdentity::Model {
+                connection_id: "model".into(),
+                connection_revision: 1,
+                model_id: "model".into(),
+                profile_revision: 1,
+            },
+        )
+        .unwrap();
+        let preview_body = serde_json::json!({
+            "preview_id": "prev-1",
+            "columns": ["item", "a", "b"],
+            "rows": [["x", "1", "2"], ["y", "3", "4"]],
+        })
+        .to_string();
+        let mut preview_msg =
+            ChatMessage::tool_result("preview-msg", "preview-call", preview_body.clone());
+        preview_msg.tool_ok = Some(true);
+        preview_msg.data_envelope = desk_diagnose_core::model_message_labels::named_envelope(
+            &desk_diagnose_core::model_content::ModelContent::builder()
+                .unverified(&desk_diagnose_core::model_content::Unverified::new(
+                    &preview_body,
+                ))
+                .build(),
+            owner_msg.data_envelope.as_ref(),
+            "preview-call",
+            desk_agent_protocol::tool_names::SPREADSHEET_PREVIEW_MERGE,
+            false,
+        )
+        .unwrap();
+        let resolved_dto = PermissionRequestDto::with_file_evidence(
+            request(item(
+                "spreadsheet_create_file",
+                SPREADSHEET_ARTIFACT_PROVIDER_ID,
+                preview_input.clone(),
+            )),
+            "run",
+            &[owner_msg, preview_msg],
+        );
+        let resolved_card = resolved_dto.items[0].table_confirmation.as_ref().unwrap();
+        assert_eq!(resolved_card.preview_id.as_deref(), Some("prev-1"));
+        assert_eq!(
+            (resolved_card.columns, resolved_card.rows),
+            (Some(3), Some(2))
+        );
+        assert_eq!(resolved_card.sample.len(), 3);
+        assert_eq!(resolved_card.sample[0], ["item", "a", "b"]);
+        assert_eq!(resolved_card.sample[1], ["x", "1", "2"]);
+
+        // When the preview message is truncated/missing, return None for
+        // columns/rows instead of fabricating zeros.
+        let preview_dto = PermissionRequestDto::with_file_evidence(
+            request(item(
+                "spreadsheet_create_file",
+                SPREADSHEET_ARTIFACT_PROVIDER_ID,
+                preview_input.clone(),
+            )),
+            "run",
+            &[],
+        );
+        let preview_card = preview_dto.items[0].table_confirmation.as_ref().unwrap();
+        assert_eq!(preview_card.preview_id.as_deref(), Some("prev-1"));
+        assert_eq!((preview_card.columns, preview_card.rows), (None, None));
+        assert!(preview_card.sample.is_empty());
+        assert_eq!(
+            preview_card
+                .formula_cell
+                .as_ref()
+                .map(|c| c.target_cell.as_str()),
+            Some("Merged!C2")
+        );
+        assert_eq!(preview_card.input_json, preview_input);
         for (parent, path) in [("/work", "/work/new"), (r"C:\work", r"C:\work\new")] {
             let make = || {
                 request(item(
-                    "create_work_directory",
-                    FILE_ARTIFACT_PROVIDER_ID,
+                    "directory_create",
+                    WORK_DIRECTORY_PROVIDER_ID,
                     serde_json::json!({"parent_path":parent,"name":"new","purpose":"reports"})
                         .to_string(),
                 ))
@@ -4336,11 +4417,11 @@ mod command_snapshot_card_tests {
             r#"{"command":"make fmt","schema_version":2,"shell":"bash","timeout_ms":30000}"#;
         let confirmation = policy.prepare(canonical, 1).unwrap();
         let mut command = item(
-            desk_diagnose_core::command_confirmation::COMMAND_TOOL,
+            desk_agent_protocol::tool_names::COMMAND_RUN,
             desk_diagnose_core::ai_agent::SYSTEM_COMMAND_PROVIDER_ID,
             canonical.into(),
         );
-        command.expected_effect = CapabilityEffect::ExecuteCommand;
+        command.expected_effect = CapabilityEffect::RunCommand;
         command.resource_scope = confirmation.resource_scope().unwrap();
         command.command_confirmation = Some(confirmation);
         let dto = PermissionRequestDto::with_file_evidence(request(command), "run", &[]);
@@ -4365,8 +4446,8 @@ mod command_snapshot_card_tests {
     #[test]
     fn skill_materialize_confirmation_projects_summary_without_raw_bytes() {
         let mut entry = item(
-            desk_diagnose_core::tool_names::MATERIALIZE_SKILL_BUNDLE,
-            desk_diagnose_core::ai_agent::FILE_ARTIFACT_PROVIDER_ID,
+            desk_diagnose_core::tool_names::SKILL_MATERIALIZE_BUNDLE,
+            desk_diagnose_core::ai_agent::SKILL_BUNDLE_PROVIDER_ID,
             r#"{"directory_request_id":"dir1","include_assets":true,"paths":[],"skill_ref":"platform/brand-kit"}"#.into(),
         );
         entry.resource_scope = vec!["object:file_dir".into()];
@@ -4424,11 +4505,11 @@ mod command_snapshot_card_tests {
             );
             let confirmation = policy.prepare(&canonical, 1).unwrap();
             let mut command = item(
-                desk_diagnose_core::command_confirmation::COMMAND_TOOL,
+                desk_agent_protocol::tool_names::COMMAND_RUN,
                 desk_diagnose_core::ai_agent::SYSTEM_COMMAND_PROVIDER_ID,
                 canonical,
             );
-            command.expected_effect = CapabilityEffect::ExecuteCommand;
+            command.expected_effect = CapabilityEffect::RunCommand;
             command.resource_scope = confirmation.resource_scope().unwrap();
             command.command_confirmation = Some(confirmation);
             let dto = PermissionRequestDto::with_file_evidence(request(command), "run", &[]);
@@ -4547,7 +4628,7 @@ mod command_snapshot_card_tests {
         let canonical = serde_json::json!({"change":"c1","record":{"device":"device","recovery_id":"c".repeat(64),
             "source_result_call_id":"mutation","source_envelope_id":"source","grant_paths":{"directory-1":"/data/team","directory-2":"/data/archive"},"overwrite_sources":[{"read_message_id":"read-message","read_envelope_id":"read-envelope","conflict_message_id":"conflict-message","conflict_envelope_id":"conflict-envelope"}],"entries":[entry,second]}});
         let restore = item(
-            desk_diagnose_core::provider_preflight::text_file::RESTORE_CHANGES_TOOL,
+            desk_agent_protocol::tool_names::FILE_RESTORE_CHANGES,
             desk_diagnose_core::ai_agent::TEXT_FILE_PROVIDER_ID,
             canonical.to_string(),
         );
@@ -4567,7 +4648,7 @@ mod command_snapshot_card_tests {
     #[test]
     fn restore_card_refuses_unfrozen_inputs() {
         let restore = item(
-            desk_diagnose_core::provider_preflight::text_file::RESTORE_CHANGES_TOOL,
+            desk_agent_protocol::tool_names::FILE_RESTORE_CHANGES,
             desk_diagnose_core::ai_agent::TEXT_FILE_PROVIDER_ID,
             r#"{"change":"c1"}"#.into(),
         );

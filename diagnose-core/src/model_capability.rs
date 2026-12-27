@@ -85,7 +85,7 @@ pub fn apply_model_compatibility(
 }
 
 fn tool_requires_image_input(tool: &RegisteredTool) -> bool {
-    tool.required_device_capability == Some(Capability::ScreenCaptureCurrent)
+    tool.required_device_capability == Some(Capability::DesktopCaptureScreen)
 }
 
 #[cfg(test)]
@@ -122,16 +122,19 @@ mod tests {
     fn text_model_filters_only_visual_read_tool() {
         let all = read_tool_registry();
         let filtered = filter_model_compatible_tools(&all, ModelCapabilities::default());
-        assert!(all.iter().any(|tool| tool.name() == "read_current_screen"));
+        assert!(
+            all.iter()
+                .any(|tool| tool.name() == "desktop_capture_screen")
+        );
         assert!(
             !filtered
                 .iter()
-                .any(|tool| tool.name() == "read_current_screen")
+                .any(|tool| tool.name() == "desktop_capture_screen")
         );
         assert!(
             filtered
                 .iter()
-                .any(|tool| tool.name() == "read_system_info")
+                .any(|tool| tool.name() == "system_read_info")
         );
     }
 
@@ -139,7 +142,7 @@ mod tests {
     fn tool_requirements_follow_capability_not_tool_name() {
         let mut screen = read_tool_registry()
             .into_iter()
-            .find(|tool| tool.required_device_capability == Some(Capability::ScreenCaptureCurrent))
+            .find(|tool| tool.required_device_capability == Some(Capability::DesktopCaptureScreen))
             .unwrap();
         screen.spec.name = "renamed_screen_reader".into();
 
@@ -154,7 +157,7 @@ mod tests {
         let mut inventory = vec![CapabilityAvailability {
             provider_id: crate::ai_agent::CURRENT_SCREEN_PROVIDER_ID.into(),
             capability_id: crate::ai_agent::CURRENT_SCREEN_CAPABILITY_ID.into(),
-            tool_name: "read_current_screen".into(),
+            tool_name: "desktop_capture_screen".into(),
             compiled: true,
             enabled: true,
             connected: true,

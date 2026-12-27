@@ -231,7 +231,7 @@ pub fn validate_output(
     }
     if matches!(
         call.name.as_str(),
-        crate::web_research::WEB_FETCH_TOOL_NAME | crate::web_research::WEB_SEARCH_TOOL_NAME
+        crate::tool_names::WEB_FETCH_PAGE | crate::tool_names::WEB_SEARCH
     ) {
         return validate_web_output(registry, call, output, &limits);
     }
@@ -239,7 +239,7 @@ pub fn validate_output(
         && !crate::file_model_input::is_read(&call.name)
         && !matches!(
             call.name.as_str(),
-            crate::tool_names::INSPECT_DESKTOP_UI | "list_applications"
+            crate::tool_names::DESKTOP_INSPECT_UI | "app_list"
         )
     {
         return Ok(());
@@ -365,7 +365,7 @@ pub fn verified_ui_wait_status(
     call: &ToolCall,
     output: &ToolRunOutput,
 ) -> Option<desk_agent_protocol::computer_use::UiWaitStatus> {
-    if call.name != crate::tool_names::INSPECT_DESKTOP_UI || output.image_data_url.is_some() {
+    if call.name != crate::tool_names::DESKTOP_INSPECT_UI || output.image_data_url.is_some() {
         return None;
     }
     let OperationOutput::ReadContext(typed) = serde_json::from_str(&output.content).ok()? else {
@@ -489,7 +489,7 @@ fn validate_web_output(
         return Err(unavailable());
     }
     match call.name.as_str() {
-        crate::web_research::WEB_FETCH_TOOL_NAME => {
+        crate::tool_names::WEB_FETCH_PAGE => {
             let expected = crate::web_research::validate_fetch_arguments(call)?;
             let value: FetchOutput =
                 serde_json::from_str(&output.content).map_err(|_| unavailable())?;
@@ -520,7 +520,7 @@ fn validate_web_output(
                 return Err(unavailable());
             }
         }
-        crate::web_research::WEB_SEARCH_TOOL_NAME => {
+        crate::tool_names::WEB_SEARCH => {
             let expected = crate::web_research::validate_search_arguments(call)?;
             let value: SearchOutput =
                 serde_json::from_str(&output.content).map_err(|_| unavailable())?;

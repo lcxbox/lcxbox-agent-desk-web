@@ -113,9 +113,10 @@ async fn frame(label: &str, count: u64, limit: u32) -> Frame {
             let memory_id = seed_versions(store, session, count).await;
             vec![ToolCall {
                 id: "history-read".into(),
-                name: data_tools::READ_MEMORY_HISTORY.into(),
-                arguments_json: serde_json::json!({"memory_id":memory_id,"limit":limit})
-                    .to_string(),
+                name: desk_agent_protocol::tool_names::MEMORY_READ.into(),
+                arguments_json:
+                    serde_json::json!({"target": "history","memory_id":memory_id,"limit":limit})
+                        .to_string(),
             }]
         },
     )
@@ -140,7 +141,7 @@ async fn history_reads_exact_old_bodies_and_background_with_native_proof_and_ide
     let result = host
         .memory()
         .unwrap()
-        .read_memory_history(frame.context(), &request(&frame))
+        .memory_read_history(frame.context(), &request(&frame))
         .await
         .unwrap();
     assert_eq!(
@@ -187,7 +188,7 @@ async fn history_reads_exact_old_bodies_and_background_with_native_proof_and_ide
     let replay = host
         .memory()
         .unwrap()
-        .read_memory_history(frame.context(), &request(&frame))
+        .memory_read_history(frame.context(), &request(&frame))
         .await
         .unwrap();
     assert_eq!(result.result, replay.result);
@@ -232,8 +233,8 @@ async fn another_host_resumes_the_persisted_history_cursor_and_reads_its_old_evi
     assert_eq!(first.result.versions[0].revision, 3);
     assert!(first.result.has_more);
     let frame = frame.after_search(first, None, |_, page| vec![ToolCall {
-        id: "history-next".into(), name: data_tools::READ_MEMORY_HISTORY.into(),
-        arguments_json: serde_json::json!({"memory_id":page.memory_id,"limit":1,"cursor":page.next_cursor}).to_string(),
+        id: "history-next".into(), name: desk_agent_protocol::tool_names::MEMORY_READ.into(),
+        arguments_json: serde_json::json!({"target": "history","memory_id":page.memory_id,"limit":1,"cursor":page.next_cursor}).to_string(),
     }]).await;
     let head = memory::Entity::find()
         .one(&frame.store.db)
@@ -283,7 +284,7 @@ async fn another_host_resumes_the_persisted_history_cursor_and_reads_its_old_evi
     let second = other_host
         .memory()
         .unwrap()
-        .read_memory_history(frame.context(), &request(&frame))
+        .memory_read_history(frame.context(), &request(&frame))
         .await
         .unwrap();
     assert_eq!(second.result.current_revision, 3);
@@ -292,8 +293,8 @@ async fn another_host_resumes_the_persisted_history_cursor_and_reads_its_old_evi
         .after_search(second, None, |_, page| {
             vec![ToolCall {
                 id: "history-evidence".into(),
-                name: data_tools::READ_MEMORY_SOURCE.into(),
-                arguments_json: serde_json::json!({"source_id":page.versions[0].source_ids[0]})
+                name: desk_agent_protocol::tool_names::MEMORY_READ.into(),
+                arguments_json: serde_json::json!({"target": "source","source_id":page.versions[0].source_ids[0]})
                     .to_string(),
             }]
         })
@@ -396,8 +397,9 @@ async fn complete_history_versions_that_exceed_the_response_budget_fail_without_
             let memory_id = seed_versions(store, session, 2).await;
             vec![ToolCall {
                 id: "bounded-history".into(),
-                name: data_tools::READ_MEMORY_HISTORY.into(),
-                arguments_json: serde_json::json!({"memory_id":memory_id}).to_string(),
+                name: desk_agent_protocol::tool_names::MEMORY_READ.into(),
+                arguments_json: serde_json::json!({"target": "history","memory_id":memory_id})
+                    .to_string(),
             }]
         },
     )

@@ -1178,7 +1178,7 @@ fn settled_goal_result_fingerprints(
         else {
             continue;
         };
-        if matches!(call.name.as_str(), "update_task_status" | "control_goal") {
+        if matches!(call.name.as_str(), "plan_update" | "goal_control") {
             continue;
         }
         if !registry.iter().any(|tool| {
@@ -2824,16 +2824,7 @@ pub(crate) fn verified_browser_result(message: &ChatMessage) -> Option<BrowserAc
         .provenance
         .source_tool_name
         .as_str();
-    if !matches!(
-        source_tool,
-        "browser_open_page"
-            | "browser_navigate_page"
-            | "browser_take_snapshot"
-            | "browser_wait_for"
-            | "browser_fill_form"
-            | "browser_upload_file"
-            | "browser_activate_element"
-    ) {
+    if !crate::browser_model_ids::is_browser_tool(source_tool) {
         return None;
     }
     if let Some(result) = verified_completion_browser(&message.trusted_tool_result().text) {
@@ -2915,12 +2906,8 @@ fn requested_artifact_registry_projection(
         if let Some(ComputerActionOutput::TextFileMutation(output)) = &completion.output {
             use desk_agent_protocol::computer_use::TextFileMutationOperation;
             let tool = match output.operation {
-                TextFileMutationOperation::Update => {
-                    crate::provider_preflight::text_file::UPDATE_TEXT_TOOL
-                }
-                TextFileMutationOperation::Delete => {
-                    crate::provider_preflight::text_file::DELETE_TEXT_TOOL
-                }
+                TextFileMutationOperation::Update => crate::tool_names::FILE_UPDATE_TEXT,
+                TextFileMutationOperation::Delete => crate::tool_names::FILE_DELETE_TEXT,
             };
             if output.verified
                 && !output.original_file_name.is_empty()
@@ -3071,7 +3058,7 @@ fn reusable_provider_result_projection(
         }
         if message.role == ChatRole::Tool
             && preview.is_none()
-            && envelope.provenance.source_tool_name == crate::tool_names::PREVIEW_SPREADSHEET_MERGE
+            && envelope.provenance.source_tool_name == crate::tool_names::SPREADSHEET_PREVIEW_MERGE
             && let Ok(value) =
                 serde_json::from_str::<serde_json::Value>(&message.trusted_tool_result().text)
             && let Some(preview_id) = value
@@ -3084,12 +3071,12 @@ fn reusable_provider_result_projection(
         }
         if message.role == ChatRole::Tool
             && web_search.is_none()
-            && envelope.provenance.source_tool_name == crate::web_research::WEB_SEARCH_TOOL_NAME
+            && envelope.provenance.source_tool_name == crate::tool_names::WEB_SEARCH
             && let Some(call_id) = message.tool_call_id.as_deref()
             && conversation.iter().any(|candidate| {
                 candidate.role == ChatRole::Assistant
                     && candidate.tool_calls.iter().any(|call| {
-                        call.id == call_id && call.name == crate::web_research::WEB_SEARCH_TOOL_NAME
+                        call.id == call_id && call.name == crate::tool_names::WEB_SEARCH
                     })
             })
             && let Ok(value) =
@@ -3212,9 +3199,9 @@ fn reusable_provider_result_projection(
             "page_reference_prerequisite_present": browser_page_reference_present,
             "supersedes_turn_start_catalog_for_page_reference_only": browser_page_reference_present,
             "exact_input_may_copy_page_for": [
-                "browser_navigate_page",
-                "browser_take_snapshot",
-                "browser_wait_for"
+                crate::tool_names::BROWSER_NAVIGATE,
+                crate::tool_names::BROWSER_SNAPSHOT_PAGE,
+                crate::tool_names::BROWSER_WAIT
             ]
         },
     }))
@@ -3296,15 +3283,7 @@ fn validate_browser_permission_references(
         })?;
 
     for item in &request.items {
-        if !matches!(
-            item.tool_name.as_str(),
-            "browser_navigate_page"
-                | "browser_take_snapshot"
-                | "browser_wait_for"
-                | "browser_fill_form"
-                | "browser_upload_file"
-                | "browser_activate_element"
-        ) {
+        if !crate::browser_model_ids::is_browser_tool(&item.tool_name) {
             continue;
         }
         let canonical = item
@@ -3330,6 +3309,13 @@ fn validate_browser_permission_references(
             safe_for_model: true,
             error_code: None,
         })?;
+        if item.tool_name == crate::tool_names::BROWSER_NAVIGATE
+            && !value
+                .as_object()
+                .is_some_and(|object| object.contains_key("page"))
+        {
+            continue;
+        }
         let page: BrowserPageRef =
             serde_json::from_value(value.get("page").cloned().ok_or_else(|| AgentError {
                 kind: AgentErrorKind::InvalidInput,
@@ -3414,38 +3400,53 @@ fn validate_permission_request_availability(
     permission_candidates: &[RegisteredTool],
 ) -> Result<(), AgentError> {
     validate_browser_permission_references(conversation, request)?;
-    let mut effective_callable_tools = turn_start_callable_tools.to_vec();
+    let mut base_callable_tools = turn_start_callable_tools.to_vec();
     // Candidates are context-grounded by the orchestrator, but deliberately
     // absent from the executable registry until the owner grants permission.
     // Merge them only for request validation, never for tool dispatch.
     for candidate in permission_candidates {
-        if !effective_callable_tools
+        if !base_callable_tools
             .iter()
             .any(|tool| tool.name() == candidate.name())
         {
-            effective_callable_tools.push(candidate.clone());
+            base_callable_tools.push(candidate.clone());
         }
     }
+    base_callable_tools.retain(|tool| role.allows_effect(tool.effect));
+    // Validate per item so a grounded existing-page browser_navigate item in
+    // the same batch never widens candidate eligibility for a new-page item.
     for item in &request.items {
-        if !matches!(
-            item.tool_name.as_str(),
-            "browser_navigate_page" | "browser_take_snapshot" | "browser_wait_for"
-        ) || effective_callable_tools
-            .iter()
-            .any(|tool| tool.name() == item.tool_name)
+        let mut item_tools = base_callable_tools.clone();
+        let is_existing_page_navigate = item.tool_name == crate::tool_names::BROWSER_NAVIGATE
+            && item
+                .canonical_input_json
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+                .and_then(|value| value.as_object().map(|object| object.contains_key("page")))
+                == Some(true);
+        let candidate_eligible = is_existing_page_navigate
+            || matches!(
+                item.tool_name.as_str(),
+                crate::tool_names::BROWSER_SNAPSHOT_PAGE | crate::tool_names::BROWSER_WAIT
+            );
+        if candidate_eligible
+            && !item_tools.iter().any(|tool| tool.name() == item.tool_name)
+            && let Some(capability) = providers.capability_for_tool(&item.tool_name)
+            && role.allows_effect(capability.registered_tool().effect)
         {
-            continue;
+            item_tools.push(capability.registered_tool());
         }
-        if let Some(capability) = providers.capability_for_tool(&item.tool_name) {
-            effective_callable_tools.push(capability.registered_tool());
-        }
+        let single_item = crate::dynamic_run::PermissionRequest {
+            items: vec![item.clone()],
+            ..request.clone()
+        };
+        crate::permission_tools::validate_request_availability(
+            &single_item,
+            inventory,
+            &item_tools,
+        )?;
     }
-    effective_callable_tools.retain(|tool| role.allows_effect(tool.effect));
-    crate::permission_tools::validate_request_availability(
-        request,
-        inventory,
-        &effective_callable_tools,
-    )
+    Ok(())
 }
 
 /// Emit a tool's terminal UI event from the authoritative result that was just
@@ -3864,7 +3865,7 @@ pub(crate) fn bind_tool_input_envelopes(
             .map_err(|_| crate::directory_tools::unavailable())
     };
 
-    if call.name == crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL {
+    if call.name == crate::tool_names::FILE_RESTORE_CHANGES {
         source_ids.extend(
             crate::provider_preflight::text_file::restore_source_envelope_ids(
                 session,
@@ -3881,7 +3882,7 @@ pub(crate) fn bind_tool_input_envelopes(
             .ok_or_else(crate::directory_tools::unavailable)?;
         // Freeze authenticated source identity here. Current expiry and consent
         // are independently revalidated by preflight and dispatch.
-        let source_id = if call.name == crate::tool_names::READ_TEXT_FILE {
+        let source_id = if call.name == crate::tool_names::FILE_READ_TEXT {
             crate::provider_preflight::text_file::read_source_envelope_id(
                 session,
                 file_source_device()?,
@@ -3954,19 +3955,19 @@ pub(crate) fn bind_tool_input_envelopes(
     if !has_explicit_input_lineage
         && matches!(
             call.name.as_str(),
-            "read_terminal_output"
-                | crate::tool_names::INSPECT_FILES
-                | crate::tool_names::SEARCH_TEXT_FILES
-                | crate::tool_names::READ_TEXT_FILE
-                | crate::tool_names::CREATE_TEXT_FILE
-                | crate::tool_names::INSPECT_SPREADSHEETS
-                | crate::tool_names::PREVIEW_SPREADSHEET_MERGE
-                | "inspect_spreadsheet_cell"
-                | "patch_spreadsheet_copy"
-                | "inspect_document_file"
-                | "replace_document_copy_body"
-                | "inspect_presentation_file"
-                | "patch_presentation_copy"
+            "terminal_read_output"
+                | crate::tool_names::FILE_LIST
+                | crate::tool_names::FILE_SEARCH_TEXT
+                | crate::tool_names::FILE_READ_TEXT
+                | crate::tool_names::FILE_CREATE_TEXT
+                | crate::tool_names::SPREADSHEET_INSPECT_FILES
+                | crate::tool_names::SPREADSHEET_PREVIEW_MERGE
+                | "spreadsheet_inspect_cell"
+                | "spreadsheet_update_copy"
+                | "document_inspect_file"
+                | "document_replace_copy_body"
+                | "presentation_inspect_file"
+                | "presentation_update_copy"
         )
     {
         source_ids.extend(
@@ -4048,7 +4049,7 @@ fn resolve_word_report_web_source_envelope<'a>(
     session: &'a crate::session::PersistedAgentSession,
     call: &crate::chat::ToolCall,
 ) -> Result<Option<&'a DataEnvelope>, &'static str> {
-    if call.name != "create_word_report" {
+    if call.name != "document_create_report" {
         return Ok(None);
     }
     let arguments: serde_json::Value = serde_json::from_str(&call.arguments_json)
@@ -4076,8 +4077,7 @@ fn resolve_word_report_web_source_envelope<'a>(
     let search_call_exists = session.conversation.iter().any(|message| {
         message.role == ChatRole::Assistant
             && message.tool_calls.iter().any(|tool_call| {
-                tool_call.id == call_id
-                    && tool_call.name == crate::web_research::WEB_SEARCH_TOOL_NAME
+                tool_call.id == call_id && tool_call.name == crate::tool_names::WEB_SEARCH
             })
     });
     if !search_call_exists {
@@ -4094,9 +4094,7 @@ fn resolve_word_report_web_source_envelope<'a>(
     let result_envelope = result
         .data_envelope
         .as_ref()
-        .filter(|envelope| {
-            envelope.provenance.source_tool_name == crate::web_research::WEB_SEARCH_TOOL_NAME
-        })
+        .filter(|envelope| envelope.provenance.source_tool_name == crate::tool_names::WEB_SEARCH)
         .ok_or("Word report Web Search result has no authoritative envelope")?;
     let result_json: serde_json::Value =
         serde_json::from_str(&result.trusted_tool_result().text)
@@ -4148,7 +4146,10 @@ pub(crate) struct GrantRequired {
 pub(super) const DEPENDENT_WAIT_SKIPPED: &str = "not executed: prior UI write on this device did not confirm execution before waiting. Read the current UI before retrying.";
 
 pub(super) fn is_ui_write_tool(name: &str) -> bool {
-    matches!(name, "execute_ui_actions" | "send_background_input")
+    matches!(
+        name,
+        "desktop_run_ui_actions" | "desktop_send_background_input"
+    )
 }
 
 const WRITE_DEFERRED: &str = "not executed: an earlier UI action needs reconciliation. Review its result before choosing another write. Never replay the batch.";
@@ -4164,7 +4165,7 @@ fn defer_write(effect: ToolEffect, prior: &[crate::session::PriorUiWriteState]) 
 // must fence the group even when a later completion races with a read.
 fn pending_ui_check(call: &crate::chat::ToolCall) -> bool {
     use desk_agent_protocol::computer_use::UiSemanticAction;
-    if call.name != "execute_ui_actions" {
+    if call.name != "desktop_run_ui_actions" {
         return false;
     }
     // Only the action kinds matter. The resolved batch can also include a
@@ -4189,7 +4190,7 @@ fn pending_ui_check(call: &crate::chat::ToolCall) -> bool {
 }
 
 pub(super) fn is_conditional_ui_wait(call: &crate::chat::ToolCall) -> bool {
-    call.name == crate::tool_names::INSPECT_DESKTOP_UI
+    call.name == crate::tool_names::DESKTOP_INSPECT_UI
         && serde_json::from_str::<serde_json::Value>(&call.arguments_json)
             .ok()
             .and_then(|value| value.get("wait").cloned())
@@ -4414,7 +4415,7 @@ async fn run_mutating<F: FnMut() -> String>(
     };
     let mut scope = session.scope_snapshot.clone();
     if selected.is_some() {
-        scope.granted = vec![desk_agent_protocol::Capability::ShellExecConfirmed];
+        scope.granted = vec![desk_agent_protocol::Capability::CommandRunConfirmed];
     }
     let ctx = ExecContext {
         agent_turn_fence: crate::action_turn_fence::AgentTurnFence::for_device(session, &device)?,
@@ -4535,7 +4536,7 @@ async fn run_mutating<F: FnMut() -> String>(
             };
             let mut outcome =
                 crate::chat::device_result_status(&call.name, &output.content, failed);
-            if call.name == "execute_ui_actions" {
+            if call.name == "desktop_run_ui_actions" {
                 // Only the host's accepted output can set this state. Replayed
                 // messages, model text and subsequent reads cannot clear it.
                 needs_replan = crate::application_batch::ui_checks(&output.content)
@@ -4549,7 +4550,7 @@ async fn run_mutating<F: FnMut() -> String>(
                     });
             }
             let eligible = output.directory_registration;
-            let created = (call.name == crate::work_directory::TOOL && !failed)
+            let created = (call.name == crate::tool_names::DIRECTORY_CREATE && !failed)
                 .then(|| serde_json::from_str(&output.content).ok())
                 .flatten();
             let failure = append_reviewed_tool_result(
@@ -4894,7 +4895,7 @@ async fn run_wait<F: FnMut() -> String>(
                 call,
                 issuing_label(session, call).as_ref(),
                 format!(
-                    "background task `{task_id}` is a long-running service started with run_in_background and cannot be waited for; use read_task_output to see its output or stop_task to stop it"
+                    "background task `{task_id}` is a long-running service started with run_in_background and cannot be waited for; use command_read_output to see its output or command_stop to stop it"
                 ),
             ),
             ServerResultSource::ExecutionPlaceholder,
@@ -4953,7 +4954,7 @@ async fn run_wait<F: FnMut() -> String>(
     sink.on_tool_started(&call.name, &call.id, &call.arguments_json);
     let outcome = deps
         .tools
-        .wait_for_task(session, &action.action_request_id, &action.execution_id)
+        .background_wait_task(session, &action.action_request_id, &action.execution_id)
         .await;
     let mut ack_event_id: Option<String> = None;
     let mut terminal_outcome: Option<LoopOutcome> = None;
@@ -4994,9 +4995,9 @@ async fn run_wait<F: FnMut() -> String>(
                     call,
                     mint(),
                     &crate::model_content::ModelContent::constant(if failed {
-                        "the task failed; call wait_for_task on its own to retrieve the original result"
+                        "the task failed; call background_wait_task on its own to retrieve the original result"
                     } else {
-                        "the task has completed; call wait_for_task last in a tool-call group or on its own to retrieve the original result"
+                        "the task has completed; call background_wait_task last in a tool-call group or on its own to retrieve the original result"
                     }),
                     ServerResultSource::ExecutionPlaceholder,
                 )?;

@@ -48,7 +48,7 @@ pub(crate) async fn resolve_candidate(
             adapter: Some("agent-application-preflight".into()),
         },
         scope: AgentScope {
-            granted: vec![Capability::ApplicationList],
+            granted: vec![Capability::AppList],
             expires_at: Some(expiry.to_rfc3339()),
             policy_name: Some("agent-application-preflight".into()),
         },

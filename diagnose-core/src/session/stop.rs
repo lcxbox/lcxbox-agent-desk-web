@@ -155,7 +155,7 @@ mod tests {
                 "",
                 vec![crate::chat::ToolCallRef {
                     id: "open-call".into(),
-                    name: "read_system_info".into(),
+                    name: "system_read_info".into(),
                     arguments_json: "{}".into(),
                 }],
             ));

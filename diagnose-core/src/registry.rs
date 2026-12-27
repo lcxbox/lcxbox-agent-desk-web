@@ -70,9 +70,7 @@ pub enum ToolEffect {
     GoalOpenPlanning,
     /// Ends one claimed long-running goal segment. No device action or grant.
     GoalControl,
-    /// Creates a finite child under the main task's existing source and budget.
-    SubAgentPlanning,
-    /// Explicitly adjusts or cancels a child; completion origins cannot do this.
+    /// Explicitly creates, adjusts, or cancels a child; completion origins cannot do this.
     SubAgentControl,
     /// Reads current child state or result, without device authority.
     SubAgentQuery,
@@ -145,10 +143,7 @@ pub fn exposure_block_reason(
     execution_state: &ExecutionState,
     origin: TriggerOrigin,
 ) -> Option<&'static str> {
-    if matches!(
-        tool.effect,
-        ToolEffect::SubAgentPlanning | ToolEffect::SubAgentControl
-    ) {
+    if tool.effect == ToolEffect::SubAgentControl {
         return (!origin.allows_new_mutation())
             .then_some("trigger_origin_disallows_delegation_control");
     }
@@ -242,7 +237,7 @@ pub fn exposure_block_reason(
         // A scheduled conversation run may end its own task, never plan one.
         return (!matches!(origin, TriggerOrigin::User | TriggerOrigin::SubAgentMailbox)
             && !(origin == TriggerOrigin::ScheduledContinuation
-                && tool.name() == crate::schedule::management_tools::CANCEL))
+                && tool.name() == crate::tool_names::SCHEDULE_CANCEL))
             .then_some("trigger_origin_disallows_planning");
     }
     if tool.effect == ToolEffect::ScheduleQuery {
@@ -378,7 +373,7 @@ fn available_to_session(
     session: &crate::session::PersistedAgentSession,
 ) -> bool {
     session.agent_role.allows_effect(tool.effect)
-        && (tool.name() != crate::skills::authoring::PROPOSE_TOOL
+        && (tool.name() != crate::tool_names::SKILL_PROPOSE
             || crate::skills::authoring::can_author(session))
         && (tool.effect != ToolEffect::OwnerQuestion || crate::owner_question::available(session))
         && crate::ai_agent::data_tools::session_allows(tool, session)
@@ -387,7 +382,7 @@ fn available_to_session(
             tool.effect,
             ToolEffect::SchedulePlanning | ToolEffect::SkillAuthoring
         ) || session.owner_direct_planning()
-            || (tool.name() == crate::schedule::management_tools::CANCEL
+            || (tool.name() == crate::tool_names::SCHEDULE_CANCEL
                 && session.scheduled_self_management()))
         && (tool.effect != ToolEffect::ScheduleQuery
             || !session.agent_role.is_main()
@@ -422,11 +417,15 @@ mod tests {
 
     fn registry() -> Vec<RegisteredTool> {
         vec![
-            tool("file_read", Capability::ContainerLogs, ToolEffect::ReadOnly),
-            tool("sysinfo", Capability::SystemInfo, ToolEffect::ReadOnly),
+            tool(
+                "file_read",
+                Capability::SystemReadContainerLogs,
+                ToolEffect::ReadOnly,
+            ),
+            tool("sysinfo", Capability::SystemReadInfo, ToolEffect::ReadOnly),
             tool(
                 "file_write",
-                Capability::ContainerLogs,
+                Capability::SystemReadContainerLogs,
                 ToolEffect::Mutating,
             ),
         ]
@@ -437,7 +436,7 @@ mod tests {
     #[test]
     fn exposure_requires_granted_capability() {
         let reg = registry();
-        let s = scope(&[Capability::SystemInfo]);
+        let s = scope(&[Capability::SystemReadInfo]);
         let names: Vec<_> = exposed_tools(&reg, &s, &ExecutionState::None, TriggerOrigin::User)
             .iter()
             .map(|t| t.name().to_string())
@@ -462,9 +461,12 @@ mod tests {
             .collect()
         };
 
-        assert_eq!(names(&[Capability::SystemInfo]), vec!["sysinfo"]);
+        assert_eq!(names(&[Capability::SystemReadInfo]), vec!["sysinfo"]);
         assert_eq!(
-            names(&[Capability::SystemInfo, Capability::ContainerLogs]),
+            names(&[
+                Capability::SystemReadInfo,
+                Capability::SystemReadContainerLogs
+            ]),
             vec!["file_read", "sysinfo", "file_write"]
         );
     }
@@ -473,7 +475,10 @@ mod tests {
     #[test]
     fn outcome_unknown_keeps_authorized_mutations_and_reads() {
         let reg = registry();
-        let s = scope(&[Capability::SystemInfo, Capability::ContainerLogs]);
+        let s = scope(&[
+            Capability::SystemReadInfo,
+            Capability::SystemReadContainerLogs,
+        ]);
         let unknown = ExecutionState::OutcomeUnknown {
             action: crate::session::ActionIdentity::agent_exec(1, "x", "e"),
             placeholder_message_id: "p".into(),
@@ -497,8 +502,8 @@ mod tests {
         // An empty scope (no capabilities) — the wait tool ignores it.
         let s = scope(&[]);
         let reg = vec![tool(
-            "wait_for_task",
-            Capability::SystemInfo,
+            "background_wait_task",
+            Capability::SystemReadInfo,
             ToolEffect::WaitTask,
         )];
 
@@ -514,7 +519,7 @@ mod tests {
             .iter()
             .map(|t| t.name().to_string())
             .collect();
-        assert_eq!(names, vec!["wait_for_task"]);
+        assert_eq!(names, vec!["background_wait_task"]);
 
         // An interrupted turn with no recoverable identity: nothing to wait on.
         let interrupted = ExecutionState::Interrupted { since: "t".into() };
@@ -530,11 +535,15 @@ mod tests {
         let s = scope(&[]);
         let reg = vec![
             tool(
-                "wait_for_task",
-                Capability::SystemInfo,
+                "background_wait_task",
+                Capability::SystemReadInfo,
                 ToolEffect::WaitTask,
             ),
-            tool("stop_task", Capability::SystemInfo, ToolEffect::TaskControl),
+            tool(
+                "command_stop",
+                Capability::SystemReadInfo,
+                ToolEffect::TaskControl,
+            ),
         ];
         let names = |state: &ExecutionState, origin| {
             exposed_tools(&reg, &s, state, origin)
@@ -547,7 +556,7 @@ mod tests {
             action: crate::session::ActionIdentity::agent_exec(1, "exec_s", "e1"),
             run_mode: ExecRunMode::Background,
         };
-        assert_eq!(names(&service, TriggerOrigin::User), vec!["stop_task"]);
+        assert_eq!(names(&service, TriggerOrigin::User), vec!["command_stop"]);
         assert!(
             !TriggerOrigin::WorkCompletion {
                 kind: crate::session::WorkKind::AgentExec
@@ -561,7 +570,7 @@ mod tests {
                     kind: crate::session::WorkKind::AgentExec
                 }
             ),
-            vec!["stop_task"]
+            vec!["command_stop"]
         );
         let mut mixed = service.clone();
         mixed.insert(ExecutionState::Executing {
@@ -570,7 +579,7 @@ mod tests {
         });
         assert_eq!(
             names(&mixed, TriggerOrigin::User),
-            vec!["wait_for_task", "stop_task"]
+            vec!["background_wait_task", "command_stop"]
         );
     }
 
@@ -579,7 +588,7 @@ mod tests {
     #[test]
     fn lookup_rejects_unexposed_tool() {
         let reg = registry();
-        let s = scope(&[Capability::SystemInfo]);
+        let s = scope(&[Capability::SystemReadInfo]);
         assert!(
             lookup_exposed(
                 &reg,
@@ -612,7 +621,10 @@ mod tests {
     #[test]
     fn work_continuation_keeps_mutating_tools() {
         let reg = registry();
-        let s = scope(&[Capability::SystemInfo, Capability::ContainerLogs]);
+        let s = scope(&[
+            Capability::SystemReadInfo,
+            Capability::SystemReadContainerLogs,
+        ]);
         assert!(
             lookup_exposed(
                 &reg,
@@ -632,7 +644,10 @@ mod tests {
     #[test]
     fn automation_origin_hides_mutating_keeps_read() {
         let reg = registry();
-        let s = scope(&[Capability::SystemInfo, Capability::ContainerLogs]);
+        let s = scope(&[
+            Capability::SystemReadInfo,
+            Capability::SystemReadContainerLogs,
+        ]);
 
         // A user turn under the same scope/state does expose the mutating tool.
         assert!(

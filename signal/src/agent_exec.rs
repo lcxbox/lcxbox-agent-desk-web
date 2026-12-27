@@ -1610,7 +1610,7 @@ impl ToolSeam for SignalAgentTools {
             .await
     }
 
-    async fn wait_for_task(
+    async fn background_wait_task(
         &self,
         session: &desk_diagnose_core::session::PersistedAgentSession,
         exec_request_id: &str,
@@ -1823,7 +1823,7 @@ impl EdgeExecObserver for SignalEdgeExecObserver {
 fn scope_allows_commands(scope: &desk_agent_protocol::AgentScope) -> bool {
     scope
         .granted
-        .contains(&desk_agent_protocol::Capability::ShellExecConfirmed)
+        .contains(&desk_agent_protocol::Capability::CommandRunConfirmed)
 }
 
 #[cfg(test)]

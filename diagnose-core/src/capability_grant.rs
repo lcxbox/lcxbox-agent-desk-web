@@ -68,23 +68,23 @@ pub fn canonical_compiled_scope(
     {
         return Some(CanonicalGrantScope {
             resources: vec!["external_query:exact_input_required".into()],
-            operations: vec![crate::web_research::WEB_SEARCH_TOOL_NAME.into()],
+            operations: vec![crate::tool_names::WEB_SEARCH.into()],
         });
     }
     if authorization_resources == [AuthorizationResourceKind::ExactCommand]
-        && effect == CapabilityEffect::ExecuteCommand
+        && effect == CapabilityEffect::RunCommand
     {
         return Some(CanonicalGrantScope {
             resources: vec!["command:exact_input_required".into()],
-            operations: vec![crate::exec_tools::EXEC_TOOL_NAME.into()],
+            operations: vec![crate::tool_names::COMMAND_RUN.into()],
         });
     }
     if authorization_resources == [AuthorizationResourceKind::ExactApplication]
-        && effect == CapabilityEffect::LaunchApplication
+        && effect == CapabilityEffect::LaunchApp
     {
         return Some(CanonicalGrantScope {
             resources: vec!["application:exact_input_required".into()],
-            operations: vec!["launch_application".into()],
+            operations: vec!["app_launch".into()],
         });
     }
     None
@@ -293,7 +293,7 @@ pub fn select_grant<'a>(
 /// Whether calls of this tool with an equal canonical input share one grant
 /// use. Hosts look up earlier reservations only for these tools.
 pub fn shares_use_per_input(tool_name: &str) -> bool {
-    tool_name == crate::tool_names::READ_TEXT_FILE
+    tool_name == crate::tool_names::FILE_READ_TEXT
 }
 
 pub fn shares_read_use(grant: &CapabilityGrant) -> bool {
@@ -589,7 +589,7 @@ mod tests {
     #[test]
     fn paging_one_text_read_source_counts_one_use() {
         let mut read = grant();
-        read.tool_name = crate::tool_names::READ_TEXT_FILE.into();
+        read.tool_name = crate::tool_names::FILE_READ_TEXT.into();
         read.use_policy = CapabilityGrantUsePolicy::Reusable;
         let source = digest('b');
         assert!(reservation_consumes_use(&read, &source, std::iter::empty()));
@@ -644,13 +644,13 @@ mod tests {
         let canonical = digest('a');
         let current = call(&resources, &operations, &envelopes, &canonical);
         let command = |mut grant: CapabilityGrant| {
-            grant.tool_name = "exec_command".into();
-            grant.effect = CapabilityEffect::ExecuteCommand;
+            grant.tool_name = "command_run".into();
+            grant.effect = CapabilityEffect::RunCommand;
             grant
         };
         let mut current = current;
-        current.tool_name = "exec_command";
-        current.effect = CapabilityEffect::ExecuteCommand;
+        current.tool_name = "command_run";
+        current.effect = CapabilityEffect::RunCommand;
         let mut exempt = command(grant());
         exempt.issued_by = CapabilityGrantIssuer::ApprovalExemption(
             desk_agent_protocol::exec::ApprovalExemption::CommandTemplate,
@@ -710,7 +710,7 @@ mod tests {
             target_device_id: "device-1".into(),
             target_session_id: Some("session-1".into()),
             provider_id: "file.workspace".into(),
-            capability_id: "file.artifact.create".into(),
+            capability_id: "file.create.text".into(),
             tool_name: "create_artifact".into(),
             tool_schema_version: 1,
             effect: CapabilityEffect::WriteArtifact,
@@ -761,11 +761,11 @@ mod tests {
         );
         let command = canonical_compiled_scope(
             &[AuthorizationResourceKind::ExactCommand],
-            CapabilityEffect::ExecuteCommand,
+            CapabilityEffect::RunCommand,
         )
         .unwrap();
         assert_eq!(command.resources, vec!["command:exact_input_required"]);
-        assert_eq!(command.operations, vec!["exec_command"]);
+        assert_eq!(command.operations, vec!["command_run"]);
         assert_eq!(
             exact_command_resource_scope(&digest('a')),
             vec![format!("command_input:sha256:{}", digest('a'))]
@@ -816,7 +816,7 @@ mod tests {
             target_device_id: "device-1",
             target_session_id: Some("session-1"),
             provider_id: "file.workspace",
-            capability_id: "file.artifact.create",
+            capability_id: "file.create.text",
             tool_name: "create_artifact",
             tool_schema_version: 1,
             effect: CapabilityEffect::WriteArtifact,

@@ -79,12 +79,15 @@ fn project_elements<'a>(
 }
 
 pub(super) fn project(item: &GrantRequestItem) -> Option<BrowserActionConfirmationDto> {
-    let (expected_provider, action_name) = match item.tool_name.as_str() {
-        "browser_open_page" => (ai_agent::BROWSER_OPEN_PROVIDER_ID, "open_page"),
-        "browser_navigate_page" => (ai_agent::BROWSER_NAVIGATE_PROVIDER_ID, "navigate_page"),
-        "browser_fill_form" => (ai_agent::BROWSER_FILL_PROVIDER_ID, "fill_form"),
-        "browser_upload_file" => (ai_agent::BROWSER_UPLOAD_PROVIDER_ID, "upload_file"),
-        "browser_activate_element" => (ai_agent::BROWSER_ACTIVATE_PROVIDER_ID, "activate_element"),
+    let expected_provider = match item.tool_name.as_str() {
+        desk_agent_protocol::tool_names::BROWSER_NAVIGATE => ai_agent::BROWSER_NAVIGATE_PROVIDER_ID,
+        desk_agent_protocol::tool_names::BROWSER_FILL_FORM => ai_agent::BROWSER_FILL_PROVIDER_ID,
+        desk_agent_protocol::tool_names::BROWSER_UPLOAD_FILE => {
+            ai_agent::BROWSER_UPLOAD_PROVIDER_ID
+        }
+        desk_agent_protocol::tool_names::BROWSER_ACTIVATE_ELEMENT => {
+            ai_agent::BROWSER_ACTIVATE_PROVIDER_ID
+        }
         _ => return None,
     };
     if item.provider_id != expected_provider
@@ -103,23 +106,30 @@ pub(super) fn project(item: &GrantRequestItem) -> Option<BrowserActionConfirmati
             .ok()?;
 
     let dto = match &request.action {
-        BrowserAction::OpenPage { target } | BrowserAction::NavigatePage { target, .. } => {
-            BrowserActionConfirmationDto {
-                origin: format_origin(&target.origin),
-                action: action_name.into(),
-                target_url: Some(target.url.clone()),
-                elements: Vec::new(),
-                omitted_element_count: 0,
-                file_name: None,
-                file_size_bytes: None,
-            }
-        }
+        BrowserAction::OpenPage { target } => BrowserActionConfirmationDto {
+            origin: format_origin(&target.origin),
+            action: "open_page".into(),
+            target_url: Some(target.url.clone()),
+            elements: Vec::new(),
+            omitted_element_count: 0,
+            file_name: None,
+            file_size_bytes: None,
+        },
+        BrowserAction::NavigatePage { target, .. } => BrowserActionConfirmationDto {
+            origin: format_origin(&target.origin),
+            action: "navigate_page".into(),
+            target_url: Some(target.url.clone()),
+            elements: Vec::new(),
+            omitted_element_count: 0,
+            file_name: None,
+            file_size_bytes: None,
+        },
         BrowserAction::FillForm { page, fields } => {
             let (elements, omitted_element_count) =
                 project_elements(fields.iter().map(|field| &field.element));
             BrowserActionConfirmationDto {
                 origin: format_origin(&page.origin),
-                action: action_name.into(),
+                action: "fill_form".into(),
                 target_url: None,
                 elements,
                 omitted_element_count,
@@ -135,7 +145,7 @@ pub(super) fn project(item: &GrantRequestItem) -> Option<BrowserActionConfirmati
             ..
         } => BrowserActionConfirmationDto {
             origin: format_origin(&page.origin),
-            action: action_name.into(),
+            action: "upload_file".into(),
             target_url: None,
             elements: vec![project_element(element)],
             omitted_element_count: 0,
@@ -144,7 +154,7 @@ pub(super) fn project(item: &GrantRequestItem) -> Option<BrowserActionConfirmati
         },
         BrowserAction::ActivateElement { page, element } => BrowserActionConfirmationDto {
             origin: format_origin(&page.origin),
-            action: action_name.into(),
+            action: "activate_element".into(),
             target_url: None,
             elements: vec![project_element(element)],
             omitted_element_count: 0,

@@ -107,7 +107,7 @@ pub(crate) fn list(
     };
     observed(
         session,
-        "inspect_files",
+        "file_list",
         call_id,
         json!({}),
         json!({"directory_request_id":grant}),
@@ -142,7 +142,7 @@ fn listing_handles_survive_relisting_storage_and_child_approval() {
     );
     assert!(directory_request_id(&s, "d2", "device", 1).is_err());
     let request = ToolCall {
-        name: "request_directory".into(),
+        name: "directory_request".into(),
         id: "request".into(),
         arguments_json: json!({"directory":"d2","purpose":"inspect source"}).to_string(),
     };
@@ -215,13 +215,13 @@ fn admitted_device_inference_agrees_for_nested_files_and_rejects_mixed_handles()
         .ensure_handle(false, "b", "root-b", Some("book.xlsx"))
         .unwrap();
     let mut tool = crate::ai_agent::ai_agent_provider_registry_ref()
-        .capability_for_tool("inspect_spreadsheets")
+        .capability_for_tool("spreadsheet_inspect_files")
         .unwrap()
         .registered_tool();
     crate::request_devices::add_target_selector(&mut tool, true);
     crate::ui_model_ids::project_tool(&mut tool.spec);
     crate::model_input::validate_format_reported(
-        "inspect_spreadsheets",
+        "spreadsheet_inspect_files",
         &tool.spec.parameters_schema,
         &json!({"sources":[{"file":a}]}),
     )
@@ -230,7 +230,7 @@ fn admitted_device_inference_agrees_for_nested_files_and_rejects_mixed_handles()
         crate::request_devices::infer_single_target(
             &ToolCall {
                 id: "pick".into(),
-                name: "inspect_spreadsheets".into(),
+                name: "spreadsheet_inspect_files".into(),
                 arguments_json: args.to_string(),
             },
             &s,
@@ -264,7 +264,7 @@ pub(crate) fn read(s: &mut PersistedAgentSession, id: &str, content: &str, file_
     };
     observed(
         s,
-        "read_text_file",
+        "file_read_text",
         id,
         json!({"file":"f1"}),
         json!({"file_result_call_id":"list"}),
@@ -321,7 +321,7 @@ fn reload_and_freeze_verified_version_on_one_and_two_mib_stacks() {
     };
     observed(
         &mut s,
-        "create_text_file",
+        "file_create_text",
         "create",
         json!({"file_name":"notes.txt","content_utf8":"one"}),
         json!({"directory_request_id":"root-grant"}),
@@ -346,7 +346,7 @@ fn reload_and_freeze_verified_version_on_one_and_two_mib_stacks() {
                 assert_eq!(b.created.as_deref(), Some("receipt-create"));
                 assert_eq!(b.version.as_ref().unwrap().message_id, "receipt-read");
                 let proposal = ToolCall {
-                    name: "delete_text_file".into(),
+                    name: "file_delete_text".into(),
                     id: "delete".into(),
                     arguments_json: json!({"file":"f1"}).to_string(),
                 };
@@ -367,7 +367,7 @@ fn reload_and_freeze_verified_version_on_one_and_two_mib_stacks() {
     }
     let conflict = ToolCall {
         id: "late".into(),
-        name: "delete_text_file".into(),
+        name: "file_delete_text".into(),
         arguments_json: json!({"file":"f1"}).to_string(),
     };
     remember_call(&mut s, &conflict, &conflict);
@@ -376,7 +376,7 @@ fn reload_and_freeze_verified_version_on_one_and_two_mib_stacks() {
         "",
         vec![crate::chat::ToolCallRef {
             id: "late".into(),
-            name: "delete_text_file".into(),
+            name: "file_delete_text".into(),
             arguments_json: conflict.arguments_json.clone(),
         }],
     );
@@ -392,7 +392,7 @@ fn reload_and_freeze_verified_version_on_one_and_two_mib_stacks() {
         output: None
     });
     let mut receipt = crate::result_model_ids::tests::evidence(
-        "delete_text_file",
+        "file_delete_text",
         "late",
         json!({"file":"f1"}),
         result,
@@ -444,7 +444,7 @@ fn change_handles_survive_storage_and_only_cover_reported_protected_files() {
     let run = |s: &mut PersistedAgentSession, id: &str, report: &ExecFileChanges| {
         observed(
             s,
-            crate::exec_tools::EXEC_TOOL_NAME,
+            crate::tool_names::COMMAND_RUN,
             id,
             json!({"command":"test"}),
             json!({"command":"test"}),
@@ -519,7 +519,7 @@ fn read_text_file_prefers_newer_version_and_falls_back_when_listing_expired() {
     read(&mut s, "read-after-update", "fresh", &updated_ref);
     let call = ToolCall {
         id: "reread".into(),
-        name: crate::tool_names::READ_TEXT_FILE.into(),
+        name: crate::tool_names::FILE_READ_TEXT.into(),
         arguments_json: json!({"file":"f1"}).to_string(),
     };
     let resolved =
@@ -606,7 +606,7 @@ fn model_projections_omit_redundant_metadata_and_allow_256_entries() {
         };
         observed(
             s,
-            "inspect_files",
+            "file_list",
             id,
             args,
             json!({"directory_request_id": "root-grant"}),
@@ -665,7 +665,7 @@ fn model_projections_omit_redundant_metadata_and_allow_256_entries() {
     };
     let mut read_msg = observed(
         &mut s,
-        "read_text_file",
+        "file_read_text",
         "read-rel",
         json!({"directory": "d1", "relative_path": "src/lib.rs"}),
         json!({"directory_request_id": "root-grant", "relative_path": "src/lib.rs"}),
@@ -700,7 +700,7 @@ fn model_projections_omit_redundant_metadata_and_allow_256_entries() {
     };
     let mut search_msg = observed(
         &mut s,
-        "search_text_files",
+        "file_search_text",
         "search-call",
         json!({"directory": "d1", "query": "ok"}),
         json!({"directory_request_id": "root-grant", "query": "ok"}),
@@ -755,7 +755,7 @@ fn materialize_skill_bundle_assigns_single_subdirectory_handle_and_avoids_256_ha
     };
     let mut msg = observed(
         &mut s,
-        crate::tool_names::MATERIALIZE_SKILL_BUNDLE,
+        crate::tool_names::SKILL_MATERIALIZE_BUNDLE,
         "mat-1",
         json!({"skill_ref": "platform/canvas-design", "directory": "d1"}),
         json!({"skill_ref": "platform/canvas-design", "directory_request_id": "root-grant"}),
@@ -800,7 +800,7 @@ fn search_hint_depends_on_accepted_query_and_actual_scan_limit() {
         let root = crate::file_model_input::tests::approve_directory(&mut s, "root-grant");
         let mut receipt = observed(
             &mut s,
-            "search_text_files",
+            "file_search_text",
             &format!("search-{i}"),
             json!({"directory":"d1","query":query,"regex":regex}),
             json!({"directory_request_id":"root-grant","query":query,"regex":regex}),
@@ -847,7 +847,7 @@ fn browser_pages_select_one_device_across_foreground_and_delivered_results() {
         "output":{"kind":"browser","value":serde_json::from_str::<Value>(&raw).unwrap()}}).to_string();
     let snapshot = ToolCall {
         id: "read".into(),
-        name: "browser_take_snapshot".into(),
+        name: "browser_snapshot_page".into(),
         arguments_json: json!({"page_id":"p1"}).to_string(),
     };
     let explicit = ToolCall {

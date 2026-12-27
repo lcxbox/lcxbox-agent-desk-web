@@ -60,7 +60,7 @@ fn fixture(n: usize) -> (PersistedAgentSession, ToolCall) {
         session,
         ToolCall {
             id: "next".into(),
-            name: INSPECT_DESKTOP_UI.into(),
+            name: crate::tool_names::DESKTOP_INSPECT_UI.into(),
             arguments_json: "{}".into(),
         },
     )

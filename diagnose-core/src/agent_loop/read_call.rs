@@ -258,7 +258,7 @@ pub(super) async fn run<F: FnMut() -> String>(
         return Ok(None);
     }
     let document_preview = out.document_preview.take();
-    if document_preview.is_some() && call.name != crate::tool_names::PREVIEW_DOCUMENT {
+    if document_preview.is_some() && call.name != crate::tool_names::DOCUMENT_PREVIEW {
         return Err(invalid_original_result());
     }
     // A model-visible tool error is still data produced by
@@ -300,7 +300,7 @@ pub(super) async fn run<F: FnMut() -> String>(
         .await)
             .map(Some);
     }
-    let ui_read = call.name == crate::tool_names::INSPECT_DESKTOP_UI;
+    let ui_read = call.name == crate::tool_names::DESKTOP_INSPECT_UI;
     let ok = ok
         && !(ui_read
             && session.conversation.last().is_some_and(|result| {
@@ -356,7 +356,7 @@ pub(super) async fn run<F: FnMut() -> String>(
     }
     // A native tree needs a completed result and the originating call to
     // register short references. Only revisit the current batch.
-    if ui_read || call.name == terminal_input::TOOL {
+    if ui_read || call.name == crate::tool_names::TERMINAL_READ_OUTPUT {
         record_tool_completion(session, &call.id, ok);
     }
     if ui_read
@@ -378,7 +378,10 @@ pub(super) async fn run<F: FnMut() -> String>(
     // durable mutating task instead of treating the whole
     // agent batch as an unknown execution.
     deps.session_seam.save(session).await?;
-    if ok && call.name == terminal_input::TOOL && terminal_input::owns(deps, &call.id) {
+    if ok
+        && call.name == crate::tool_names::TERMINAL_READ_OUTPUT
+        && terminal_input::owns(deps, &call.id)
+    {
         deps.tools.release_terminal_output(&call.id).await;
     }
     flush_pending_wait_ends(deps, session, pending_wait_ends);
@@ -405,7 +408,7 @@ pub(super) async fn run<F: FnMut() -> String>(
             .transpose()?;
         sink.on_document_preview(preview, target_ref.as_deref());
     }
-    if ui_read || call.name == terminal_input::TOOL {
+    if ui_read || call.name == crate::tool_names::TERMINAL_READ_OUTPUT {
         notify_tool_completion(session, &call.id, ok, sink);
     } else {
         finish_tool(session, &call.id, ok, sink);

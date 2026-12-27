@@ -74,7 +74,7 @@ async fn select_live_document(store: &SignalAgentRunEventStore) {
     let now = desk_agent_data_store::datetime::utc_now();
     let registry = desk_diagnose_core::ai_agent::ai_agent_provider_registry();
     let capability = registry
-        .capability_for_tool("inspect_live_document")
+        .capability_for_tool("document_inspect_live")
         .unwrap();
     let provider = registry
         .provider_for_capability(&capability.wire.capability_id)
@@ -111,7 +111,7 @@ async fn select_live_document(store: &SignalAgentRunEventStore) {
         local_ceiling_revision: 1,
         unattended_command_execution: false,
         capabilities: vec![ComputerUseCapabilityReadiness {
-            capability: Capability::DocumentLiveInspect,
+            capability: Capability::DocumentInspectLive,
             adapter: ComputerUseAdapterRef {
                 kind: ComputerUseAdapterKind::IworkPages,
                 version: desk_diagnose_core::ai_agent::IWORK_ADAPTER_VERSION.into(),
@@ -121,7 +121,7 @@ async fn select_live_document(store: &SignalAgentRunEventStore) {
             reason: None,
         }],
         context_references: vec![ComputerUseContextReference {
-            capability: Capability::DocumentLiveInspect,
+            capability: Capability::DocumentInspectLive,
             object_ref: ObjectRef {
                 token: "original-document".into(),
                 snapshot_id: "snapshot-1".into(),
@@ -270,14 +270,14 @@ fn input(id: &str, mut objects: Vec<ContextAttachment>) -> AppendUserFollowupPar
         surface: AgentSessionSurface::AiAgent,
         policy_revision: desk_diagnose_core::agent_policy::PERSONAL_AGENT_POLICY_REVISION,
         current_scope: AgentScope {
-            granted: vec![Capability::TerminalOutputRead],
+            granted: vec![Capability::TerminalReadOutput],
             expires_at: None,
             policy_name: None,
         },
         read_context: Some(ReadContextSelection {
             external_issues: Vec::new(),
             external_issue_sources: Vec::new(),
-            tool_names: vec!["read_terminal_output".into()],
+            tool_names: vec!["terminal_read_output".into()],
             expires_at: None,
             terminal_outputs: Vec::new(),
             object_attachments: objects,
@@ -561,7 +561,7 @@ async fn selected_terminal_read_clamps_bytes_and_rejects_expired_or_changed_dest
     let mut object = attach(&store, "first", ObjectKind::TerminalOutput).await;
     object.bounds.max_bytes = 4096;
     object.bounds.max_objects = 1;
-    let name = "read_terminal_output";
+    let name = "terminal_read_output";
     let selection = ReadContextSelection {
         external_issues: Vec::new(),
         external_issue_sources: Vec::new(),
@@ -640,10 +640,10 @@ async fn terminal_read_binds_only_original_terminal_with_original_byte_limit() {
     terminal.bounds.max_bytes = 1024;
     let window = attach(&store, "window", ObjectKind::Window).await;
     let mut params = input("message", vec![terminal.clone(), window]);
-    params.read_context.as_mut().unwrap().tool_names = vec!["read_terminal_output".into()];
+    params.read_context.as_mut().unwrap().tool_names = vec!["terminal_read_output".into()];
     let call = ToolCall {
         id: "terminal-read".into(),
-        name: "read_terminal_output".into(),
+        name: "terminal_read_output".into(),
         arguments_json: "{}".into(),
     };
     let (_, mut operation) = desk_diagnose_core::read_tools::build_read_operation(&call).unwrap();
@@ -751,7 +751,7 @@ async fn recovered_control_fixture() -> (
         AgentDataControlReceipt, DataControlOutcome, DataControlReason,
     };
     use desk_diagnose_core::{
-        ai_agent::{data_control, data_tools},
+        ai_agent::data_control,
         native_ids::{self, Kind},
     };
     let store = setup("sqlite::memory:").await;
@@ -778,7 +778,7 @@ async fn recovered_control_fixture() -> (
         .find(|message| message.message_id == params.message.message_id)
         .unwrap()
         .turn_id = Some("original-turn".into());
-    let call = ToolCall { id: "forget-call".into(), name: data_tools::MANAGE_MEMORIES.into(), arguments_json: serde_json::json!({"operation":"forget","memory_id": native_ids::stable(Kind::Memory, &"target"), "expected_revision":1}).to_string() };
+    let call = ToolCall { id: "forget-call".into(), name: desk_agent_protocol::tool_names::MEMORY_MANAGE.into(), arguments_json: serde_json::json!({"operation":"forget","memory_id": native_ids::stable(Kind::Memory, &"target"), "expected_revision":1}).to_string() };
     session.conversation.push(
         ChatMessage::agent_tool_calls("forget-producer", "old model wording", vec![call.to_ref()])
             .with_turn_id("original-turn"),

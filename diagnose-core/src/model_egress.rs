@@ -305,10 +305,11 @@ impl ModelEgressPolicy {
             let has_images = !message.image_data_urls.is_empty();
             if has_images {
                 let tool_screen = message.role == ChatRole::Tool
-                    && source.provenance.source_tool_name == crate::tool_names::READ_CURRENT_SCREEN
+                    && source.provenance.source_tool_name
+                        == crate::tool_names::DESKTOP_CAPTURE_SCREEN
                     && (self
                         .selected_source_tools
-                        .contains(crate::tool_names::READ_CURRENT_SCREEN)
+                        .contains(crate::tool_names::DESKTOP_CAPTURE_SCREEN)
                         || history_exports.contains(&message.message_id)
                         || self.has_gateway_authority(&source))
                     && source.sensitivity == Sensitivity::Sensitive;
@@ -951,7 +952,7 @@ mod tests {
         let original = issue(3, ExternalIssueAudience::Private);
         let work_item = envelope(
             "issue-context",
-            "call_external_tool",
+            "issue_read",
             b"Frozen issue",
             Sensitivity::UserContent,
             vec![destination(), original.clone()],
@@ -988,7 +989,7 @@ mod tests {
 
         let device_only = envelope(
             "device-evidence",
-            "read_terminal_output",
+            "terminal_read_output",
             b"Private log",
             Sensitivity::Sensitive,
             vec![destination()],
@@ -1033,7 +1034,7 @@ mod tests {
         };
         let mut label = envelope(
             "issue-context",
-            "call_external_tool",
+            "issue_read",
             b"Original issue",
             Sensitivity::UserContent,
             vec![destination(), issue.clone()],
@@ -1263,13 +1264,13 @@ mod tests {
             ChatMessage::untrusted_output("completion", "call", "task", "device result");
         output.data_envelope = Some(envelope(
             "receipt",
-            "browser_open_page",
+            "browser_navigate",
             output.text.as_bytes(),
             Sensitivity::Sensitive,
             vec![],
         ));
         let request = |message| ModelRequest::text_only(vec![message], ResponseFormatSpec::None);
-        let authorized = policy(&["browser_open_page"])
+        let authorized = policy(&["browser_navigate"])
             .authorize_request(request(output.clone()))
             .unwrap();
         assert_eq!(
@@ -1299,7 +1300,7 @@ mod tests {
                 _ => invalid.text.push_str("tampered"),
             }
             assert!(
-                policy(&["browser_open_page"])
+                policy(&["browser_navigate"])
                     .authorize_request(request(invalid))
                     .is_err(),
                 "{change}"
@@ -1313,7 +1314,7 @@ mod tests {
         receipt.turn_id = Some("original-turn".into());
         receipt.data_envelope = Some(envelope(
             "receipt",
-            "browser_open_page",
+            "browser_navigate",
             receipt.text.as_bytes(),
             Sensitivity::Sensitive,
             vec![],
@@ -1328,7 +1329,7 @@ mod tests {
         let request = |receipt| {
             ModelRequest::text_only(vec![receipt, current.clone()], ResponseFormatSpec::None)
         };
-        let authorized = policy(&["browser_open_page"])
+        let authorized = policy(&["browser_navigate"])
             .authorize_request(request(receipt.clone()))
             .unwrap();
         assert_eq!(authorized.request.messages.len(), 2);
@@ -1338,7 +1339,7 @@ mod tests {
             *model_id = "different-old-model".into();
         }
         receipt.data_envelope.as_mut().unwrap().allowed_destinations = vec![old_destination];
-        let preserved = policy(&["browser_open_page"])
+        let preserved = policy(&["browser_navigate"])
             .authorize_request(request(receipt))
             .unwrap();
         assert_eq!(preserved.request.messages.len(), 2);
@@ -1445,7 +1446,7 @@ mod tests {
                     std::str::from_utf8(observation).unwrap(),
                     Some(envelope(
                         "read-envelope",
-                        "inspect_live_document",
+                        "document_inspect_live",
                         observation,
                         Sensitivity::Sensitive,
                         Vec::new(),
@@ -1454,7 +1455,7 @@ mod tests {
             ],
             ResponseFormatSpec::None,
         );
-        let policy = policy(&["inspect_live_document"]);
+        let policy = policy(&["document_inspect_live"]);
         let authorized = policy.authorize_request(request).unwrap();
         assert_eq!(authorized.audit.envelope_ids.len(), 3);
         let inputs =
@@ -1542,7 +1543,7 @@ mod tests {
         let private_lineage = project_model_input_lineage(&authorized.audit, &private).unwrap();
         assert!(!private_lineage[0].public_system_prompt);
         let mut changed = lineage.clone();
-        changed[0].source_tool_name = "read_system_info".into();
+        changed[0].source_tool_name = "system_read_info".into();
         assert!(validate_model_input_lineage(&authorized.audit, &changed).is_err());
         changed = lineage.clone();
         changed[0].source_envelope_ids.push("other-input".into());
@@ -1680,7 +1681,7 @@ mod tests {
             ResponseFormatSpec::None,
         );
 
-        let authorized = policy(&["inspect_live_document"])
+        let authorized = policy(&["document_inspect_live"])
             .authorize_request(request)
             .unwrap();
         let message_ids = authorized
@@ -1748,7 +1749,7 @@ mod tests {
         let destination = destination();
         let mut observation = envelope(
             "historical-observation-envelope",
-            "browser_take_snapshot",
+            "browser_snapshot_page",
             b"fresh only for the old turn",
             Sensitivity::Sensitive,
             vec![destination.clone()],
@@ -1779,7 +1780,7 @@ mod tests {
             ],
             ResponseFormatSpec::None,
         );
-        let mut resume_policy = policy(&["browser_take_snapshot"]);
+        let mut resume_policy = policy(&["browser_snapshot_page"]);
         resume_policy.permission_resume = true;
 
         let authorized = resume_policy.authorize_request(request).unwrap();
@@ -1951,7 +1952,7 @@ mod tests {
         let destination = destination();
         let mut expired_observation = envelope(
             "expired-current-envelope",
-            "inspect_live_document",
+            "document_inspect_live",
             b"current Office observation",
             Sensitivity::Sensitive,
             vec![destination.clone()],
@@ -1984,7 +1985,7 @@ mod tests {
             ResponseFormatSpec::None,
         );
 
-        let authorized = policy(&["inspect_live_document"])
+        let authorized = policy(&["document_inspect_live"])
             .authorize_request(request)
             .unwrap();
         assert_eq!(authorized.request.messages.len(), 3);
@@ -2040,7 +2041,7 @@ mod tests {
                 std::str::from_utf8(bytes).unwrap(),
                 Some(envelope(
                     "unselected",
-                    "inspect_desktop_ui",
+                    "desktop_inspect_ui",
                     bytes,
                     Sensitivity::Sensitive,
                     Vec::new(),
@@ -2060,7 +2061,7 @@ mod tests {
                 "credential",
                 Some(envelope(
                     "secret",
-                    "inspect_desktop_ui",
+                    "desktop_inspect_ui",
                     b"credential",
                     Sensitivity::Secret,
                     Vec::new(),
@@ -2069,7 +2070,7 @@ mod tests {
             ResponseFormatSpec::None,
         );
         assert!(matches!(
-            policy(&["inspect_desktop_ui"]).authorize_request(secret),
+            policy(&["desktop_inspect_ui"]).authorize_request(secret),
             Err(ModelEgressError::Sink(
                 SinkAuthorizationError::ExportSensitivityExceeded
             ))
@@ -2094,7 +2095,7 @@ mod tests {
         .with_turn_id("prior-turn");
         prior_call.tool_calls = vec![ToolCallRef {
             id: "prior-call-id".into(),
-            name: "inspect_desktop_ui".into(),
+            name: "desktop_inspect_ui".into(),
             arguments_json: "{}".into(),
         }];
         let bytes = message_content_bytes(&prior_call).unwrap();
@@ -2111,7 +2112,7 @@ mod tests {
             "sensitive old UI",
             Some(envelope(
                 "prior-tool-envelope",
-                "inspect_desktop_ui",
+                "desktop_inspect_ui",
                 b"sensitive old UI",
                 Sensitivity::Sensitive,
                 Vec::new(),
@@ -2229,7 +2230,7 @@ mod tests {
             ChatMessage::text("status-call", ChatRole::Assistant, "").with_turn_id("current-turn");
         call.tool_calls = vec![ToolCallRef {
             id: "status-call-id".into(),
-            name: "update_task_status".into(),
+            name: "plan_update".into(),
             arguments_json: "{}".into(),
         }];
         let call_bytes = message_content_bytes(&call).unwrap();
@@ -2242,7 +2243,7 @@ mod tests {
         ));
         let mut result_envelope = envelope(
             "composed-result-envelope",
-            "update_task_status",
+            "plan_update",
             b"status updated",
             Sensitivity::UserContent,
             vec![destination],
@@ -2276,7 +2277,7 @@ mod tests {
             "",
             vec![ToolCallRef {
                 id: "wait-id".into(),
-                name: "wait_for_task".into(),
+                name: "background_wait_task".into(),
                 arguments_json: "{}".into(),
             }],
         );
@@ -2290,7 +2291,7 @@ mod tests {
         // Native results have not yet received model-export authorization.
         let original = envelope(
             "original",
-            "exec_command",
+            "command_run",
             b"native output",
             Sensitivity::Sensitive,
             vec![],
@@ -2423,14 +2424,14 @@ mod tests {
         let bytes = message_content_bytes(&image).unwrap();
         image.data_envelope = Some(envelope(
             "screen-envelope",
-            "read_current_screen",
+            "desktop_capture_screen",
             &bytes,
             Sensitivity::Sensitive,
             Vec::new(),
         ));
         let request = ModelRequest::text_only(vec![image], ResponseFormatSpec::None);
 
-        let authorized = policy(&["read_current_screen"])
+        let authorized = policy(&["desktop_capture_screen"])
             .authorize_request(request)
             .unwrap();
         assert_eq!(authorized.request.messages.len(), 1);
@@ -2521,7 +2522,7 @@ mod tests {
                 std::str::from_utf8(source_bytes).unwrap(),
                 Some(envelope(
                     "sensitive-source",
-                    "inspect_desktop_ui",
+                    "desktop_inspect_ui",
                     source_bytes,
                     Sensitivity::Sensitive,
                     Vec::new(),
@@ -2529,7 +2530,7 @@ mod tests {
             )],
             ResponseFormatSpec::None,
         );
-        let policy = policy(&["inspect_desktop_ui"]);
+        let policy = policy(&["desktop_inspect_ui"]);
         let authorized = policy.authorize_request(request).unwrap();
         let turn = ModelTurn {
             text: "Draft a lookup query for the observed account".into(),
@@ -2584,7 +2585,7 @@ mod tests {
             "",
             vec![crate::chat::ToolCallRef {
                 id: "call-bg".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: "{}".into(),
             }],
         );
@@ -2605,7 +2606,7 @@ mod tests {
         );
         output.data_envelope = Some(envelope(
             "bg-receipt",
-            "exec_command",
+            "command_run",
             output.text.as_bytes(),
             Sensitivity::Sensitive,
             vec![],
@@ -2633,7 +2634,7 @@ mod tests {
             "",
             vec![crate::chat::ToolCallRef {
                 id: "dup".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: "{}".into(),
             }],
         );
@@ -2651,7 +2652,7 @@ mod tests {
             "",
             vec![crate::chat::ToolCallRef {
                 id: "dup".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: "{}".into(),
             }],
         );
@@ -2673,7 +2674,7 @@ mod tests {
         let mut out = ChatMessage::tool_result("r1", "dup", "ok");
         out.data_envelope = Some(envelope(
             "env-r1",
-            "exec_command",
+            "command_run",
             b"ok",
             Sensitivity::Sensitive,
             vec![],
@@ -2722,7 +2723,7 @@ mod tests {
                     "",
                     vec![crate::chat::ToolCallRef {
                         id: cid.clone(),
-                        name: "exec_command".into(),
+                        name: "command_run".into(),
                         arguments_json: "{}".into(),
                     }],
                 );
@@ -2738,7 +2739,7 @@ mod tests {
                 let mut r = ChatMessage::tool_result(format!("r-{i}"), cid, "ok");
                 r.data_envelope = Some(envelope(
                     &format!("re-{i}"),
-                    "exec_command",
+                    "command_run",
                     b"ok",
                     Sensitivity::Sensitive,
                     vec![],

@@ -182,7 +182,7 @@ export function extractKnownDeviceFiles({
         const sourceCall = callSourceId ? callIndex.get(callSourceId) ?? null : null;
         const output = parseJson(tool.output);
 
-        if (tool.name === 'inspect_files') {
+        if (tool.name === 'file_list') {
             const dir = explicitDir ?? uniqueApproved;
             const inspect = output && isRecord(output.ReadContext) ? output.ReadContext.FileMetadataInspect : null;
             if (!dir || !isRecord(inspect) || !Array.isArray(inspect.directory_entries)) continue;
@@ -211,7 +211,7 @@ export function extractKnownDeviceFiles({
             continue;
         }
 
-        if (tool.name === 'search_text_files') {
+        if (tool.name === 'file_search_text') {
             const dir = explicitDir ?? uniqueApproved;
             const search = output && isRecord(output.ReadContext) ? output.ReadContext.FileContentSearch : null;
             if (!dir || !isRecord(search) || !Array.isArray(search.files)) continue;
@@ -222,7 +222,7 @@ export function extractKnownDeviceFiles({
             continue;
         }
 
-        if (tool.name === 'read_text_file') {
+        if (tool.name === 'file_read_text') {
             const read = output && isRecord(output.ReadContext) ? output.ReadContext.FileContentRead : null;
             if (!isRecord(read)) continue;
             const dir = explicitDir ?? (sourceCall ? { deviceRef: sourceCall.deviceRef, canonicalPath: sourceCall.rootPath } : uniqueApproved);
@@ -246,13 +246,13 @@ export function extractKnownDeviceFiles({
             continue;
         }
 
-        if (tool.name === 'exec_command') {
+        if (tool.name === 'command_run') {
             const command = parseCommandReceipt(tool.output);
             if (command?.fileChanges) applyFileChanges(command.fileChanges);
             continue;
         }
 
-        if (tool.name === 'restore_changes') {
+        if (tool.name === 'file_restore_changes') {
             const restored = parseCommandRestoreReceipt(tool.output);
             if (restored?.changes) applyFileChanges(restored.changes);
             continue;

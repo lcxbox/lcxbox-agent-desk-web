@@ -79,13 +79,13 @@ impl AgentStoreError {
             Self::Inaccessible => (Internal, "agent data is inaccessible", false, false),
             Self::SourceUnavailable => (
                 InvalidInput,
-                "Requested source is unavailable. Use a source_id returned earlier in this conversation: from read_memories, search_memories or read_memory_history for read_memory_source, and from search_conversations for read_conversation.",
+                "Requested source is unavailable. Use a source_id returned earlier in this conversation: from memory_read or memory_search for memory_read(target=\"source\"), and from conversation_search for conversation_read.",
                 false,
                 true,
             ),
             Self::UnobservedMemoryTarget => (
                 InvalidInput,
-                "Cannot update or forget a memory before reading its current content in this conversation. Call read_memories or search_memories first, then retry.",
+                "Cannot update or forget a memory before reading its current content in this conversation. Call memory_read(target=\"current\") or memory_search first, then retry.",
                 false,
                 true,
             ),

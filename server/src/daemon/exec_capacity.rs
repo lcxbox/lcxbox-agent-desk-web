@@ -92,7 +92,7 @@ impl std::fmt::Display for CapacityFull {
             ExecRunMode::Background => write!(
                 f,
                 "this device is already running {} background tasks (limit {}); stop tasks \
-                 this conversation no longer needs with stop_task, or ask the device owner \
+                 this conversation no longer needs with command_stop, or ask the device owner \
                  to raise the limit",
                 self.running, self.limit
             ),
@@ -502,7 +502,7 @@ mod tests {
                 run_mode: BG,
             }
         );
-        assert!(full.to_string().contains("stop_task"), "{full}");
+        assert!(full.to_string().contains("command_stop"), "{full}");
         assert!(cap.try_admit("fg-1", FG, 1, T).unwrap());
         assert!(cap.try_admit("fg-2", FG, 1, T).is_err());
         cap.release("bg-1");

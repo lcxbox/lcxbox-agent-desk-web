@@ -334,7 +334,7 @@ fn restore_entries_bind_root_grant_and_overwrite() {
     action.validate_restore_changes().unwrap();
     assert_eq!(
         crate::computer_use::ComputerActionKind::File(action).required_capability(),
-        crate::Capability::FilePatchConfirmed
+        crate::Capability::FileUpdateTextConfirmed
     );
 
     let result = |entry: &RestoreChangeEntry, outcome| RestoreChangeResult {

@@ -107,14 +107,14 @@ async fn scenario() {
                 let planning = request["tools"].as_array().is_some_and(|tools| {
                     tools
                         .iter()
-                        .any(|tool| tool["function"]["name"] == "request_scheduled_task")
+                        .any(|tool| tool["function"]["name"] == "schedule_request")
                 }) || request["messages"].as_array().is_some_and(|messages| {
                     messages.iter().any(|message| {
                         message["content"]
                             .as_str()
                             .and_then(|text| text.split_once("<capability_index>"))
                             .and_then(|(_, rest)| rest.split_once("</capability_index>"))
-                            .is_some_and(|(index, _)| index.contains("request_scheduled_task"))
+                            .is_some_and(|(index, _)| index.contains("schedule_request"))
                     })
                 });
                 assert_eq!(planning, step != 2, "step {step}");
@@ -209,17 +209,17 @@ fn cases() -> Vec<(&'static str, Value)> {
     let time = json!({"timezone":"Asia/Shanghai","reference_date":"2026-11-01","local_time":"08:30:00","rule":{"kind":"daily"}});
     vec![
         (
-            "request_scheduled_task",
+            "schedule_request",
             json!({"kind":"conversation_resume","title":"每日检查","prompt":"Prepare a read-only status report","time_input":time}),
         ),
-        ("list_scheduled_tasks", json!({"limit":20})),
+        ("schedule_list", json!({"limit":20})),
         (
-            "request_scheduled_task",
+            "schedule_request",
             json!({"kind":"fresh_task","title":"每日检查","prompt":"Prepare a read-only status report","time_input":time}),
         ),
-        ("list_scheduled_tasks", json!({"limit":20})),
+        ("schedule_list", json!({"limit":20})),
         (
-            "request_scheduled_task",
+            "schedule_request",
             json!({"kind":"fresh_task","title":"Past check","prompt":"Prepare a read-only status report","rule":{"kind":"once","at":"2020-01-01T00:00:00Z"}}),
         ),
     ]

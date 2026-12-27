@@ -209,7 +209,7 @@ async fn fixture() -> Fixture {
     mark_ready(
         &connection_id,
         "desktop",
-        &[desk_agent_protocol::Capability::ShellExecConfirmed],
+        &[desk_agent_protocol::Capability::CommandRunConfirmed],
     );
     Fixture {
         db,
@@ -254,7 +254,7 @@ impl Fixture {
 
 fn command(shell: &str, command: &str) -> String {
     desk_diagnose_core::permission_tools::canonical_tool_permission_input_json(
-        "exec_command",
+        "command_run",
         serde_json::json!({"schema_version":2, "shell":shell, "command":command, "timeout_ms":1000}),
     )
     .unwrap()
@@ -334,7 +334,7 @@ const PLAN_CHANGED: &str = "the command plan, target or policy changed; request 
 
 fn command_with_sandbox(command: &str, sandbox: bool) -> String {
     desk_diagnose_core::permission_tools::canonical_tool_permission_input_json(
-        "exec_command",
+        "command_run",
         serde_json::json!({"schema_version":2, "shell":"bash", "command":command,
             "sandbox":sandbox, "timeout_ms":1000}),
     )
@@ -362,7 +362,7 @@ async fn current_policy_resolves_the_sandbox_from_the_cached_readiness() {
     mark_ready_with(
         &fixture.connection_id,
         "desktop",
-        &[desk_agent_protocol::Capability::ShellExecConfirmed],
+        &[desk_agent_protocol::Capability::CommandRunConfirmed],
         kernel,
         STANDARD_USER,
     );
@@ -385,7 +385,7 @@ async fn current_policy_resolves_the_sandbox_from_the_cached_readiness() {
     mark_ready_with(
         &fixture.connection_id,
         "desktop",
-        &[desk_agent_protocol::Capability::ShellExecConfirmed],
+        &[desk_agent_protocol::Capability::CommandRunConfirmed],
         ExecSandboxSupport::Supported,
         ExecIdentity {
             root: true,
@@ -452,8 +452,8 @@ async fn an_approved_command_needs_new_approval_after_a_sandbox_identity_or_work
         &fixture.connection_id,
         "desktop",
         &[
-            desk_agent_protocol::Capability::ShellExecConfirmed,
-            desk_agent_protocol::Capability::SystemInfo,
+            desk_agent_protocol::Capability::CommandRunConfirmed,
+            desk_agent_protocol::Capability::SystemReadInfo,
         ],
     );
     assert!(
@@ -486,7 +486,7 @@ async fn an_approved_command_needs_new_approval_after_a_sandbox_identity_or_work
         mark_ready_with(
             &fixture.connection_id,
             incarnation,
-            &[desk_agent_protocol::Capability::ShellExecConfirmed],
+            &[desk_agent_protocol::Capability::CommandRunConfirmed],
             support,
             identity,
         );

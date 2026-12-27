@@ -40,7 +40,7 @@ export type PeriodicReceipt = { scheduleId: string; everySeconds: number; until:
 
 /** The creation receipt of an enabled periodic conversation resume; it never reflects the current task state. */
 export function periodicReceipt(tool: AiAgentToolActivity): PeriodicReceipt | null {
-    if (tool.name !== 'request_scheduled_task' || tool.status === 'running' || tool.status === 'failed' || !tool.output) return null;
+    if (tool.name !== 'schedule_request' || tool.status === 'running' || tool.status === 'failed' || !tool.output) return null;
     try {
         const value = JSON.parse(tool.output);
         const rule = value?.rule;

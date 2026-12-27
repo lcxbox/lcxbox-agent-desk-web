@@ -75,14 +75,14 @@ fn starts_ai_agent_work(signaling_type: SignalingType) -> bool {
 /// The eight shared read-evidence capabilities exposed through Providers.
 fn read_evidence_capabilities() -> [Capability; 8] {
     [
-        Capability::SystemInfo,
-        Capability::ProcessList,
-        Capability::NetworkPorts,
-        Capability::ServiceStatus,
-        Capability::ContainerList,
-        Capability::ContainerInspect,
-        Capability::ContainerLogs,
-        Capability::ScreenCaptureCurrent,
+        Capability::SystemReadInfo,
+        Capability::SystemListProcesses,
+        Capability::SystemListNetworkPorts,
+        Capability::SystemListServices,
+        Capability::SystemListContainers,
+        Capability::SystemInspectContainer,
+        Capability::SystemReadContainerLogs,
+        Capability::DesktopCaptureScreen,
     ]
 }
 
@@ -93,8 +93,8 @@ fn read_evidence_capabilities() -> [Capability; 8] {
 /// whether the requested observation is supported and ready for this session.
 fn computer_use_observation_capabilities() -> [Capability; 2] {
     [
-        Capability::DesktopSessionInspect,
-        Capability::DesktopUiInspect,
+        Capability::DesktopInspectSession,
+        Capability::DesktopInspectUi,
     ]
 }
 
@@ -107,8 +107,8 @@ fn single_account_decision(commands_enabled: bool) -> (AgentScope, Vec<String>, 
     let mut granted: Vec<Capability> = read_evidence_capabilities().to_vec();
     granted.extend(computer_use_observation_capabilities());
     if commands_enabled {
-        granted.push(Capability::ShellExecReadonly);
-        granted.push(Capability::ShellExecConfirmed);
+        granted.push(Capability::CommandRunReadonly);
+        granted.push(Capability::CommandRunConfirmed);
     }
     let scope = AgentScope {
         granted,
@@ -213,7 +213,7 @@ fn build_wrapper_outcome(
         snapshot_input: None,
         file_recovery_registration: None,
         version: AUTHORIZATION_BLOCK_VERSION,
-        exec_admission_policy: if scope.granted.contains(&Capability::ShellExecConfirmed) {
+        exec_admission_policy: if scope.granted.contains(&Capability::CommandRunConfirmed) {
             ExecAdmissionPolicy::OwnerInteractive
         } else {
             ExecAdmissionPolicy::TemplateOnly
@@ -870,22 +870,22 @@ mod tests {
     fn read_evidence_capabilities_are_the_eight_reads() {
         let caps = read_evidence_capabilities();
         assert_eq!(caps.len(), 8);
-        assert!(caps.contains(&Capability::SystemInfo));
-        assert!(caps.contains(&Capability::ScreenCaptureCurrent));
+        assert!(caps.contains(&Capability::SystemReadInfo));
+        assert!(caps.contains(&Capability::DesktopCaptureScreen));
         // No exec capability leaks into the read-evidence set.
-        assert!(!caps.contains(&Capability::ShellExecConfirmed));
+        assert!(!caps.contains(&Capability::CommandRunConfirmed));
     }
 
     #[test]
     fn single_account_decision_grants_broadly_and_follows_the_command_switch() {
         let (scope, _, _) = single_account_decision(false);
-        assert!(scope.granted.contains(&Capability::SystemInfo));
-        assert!(!scope.granted.contains(&Capability::ShellExecReadonly));
-        assert!(!scope.granted.contains(&Capability::ShellExecConfirmed));
+        assert!(scope.granted.contains(&Capability::SystemReadInfo));
+        assert!(!scope.granted.contains(&Capability::CommandRunReadonly));
+        assert!(!scope.granted.contains(&Capability::CommandRunConfirmed));
         let (scope, grants, max_risk) = single_account_decision(true);
-        assert!(scope.granted.contains(&Capability::SystemInfo));
-        assert!(scope.granted.contains(&Capability::ShellExecReadonly));
-        assert!(scope.granted.contains(&Capability::ShellExecConfirmed));
+        assert!(scope.granted.contains(&Capability::SystemReadInfo));
+        assert!(scope.granted.contains(&Capability::CommandRunReadonly));
+        assert!(scope.granted.contains(&Capability::CommandRunConfirmed));
         assert_eq!(scope.policy_name.as_deref(), Some("single-account"));
         assert!(grants.contains(&AI_AGENT_GRANT.to_string()));
         assert_eq!(max_risk, RiskLevel::Critical);
@@ -1003,7 +1003,7 @@ mod tests {
         let (scope, grants, max_risk) = single_account_decision(true);
         // The single-account PDP grants the confirmed-exec capability, so the relay
         // is authorized to carry an exec frame at all.
-        assert!(scope.granted.contains(&Capability::ShellExecConfirmed));
+        assert!(scope.granted.contains(&Capability::CommandRunConfirmed));
         let frame = match build_wrapper_outcome(
             &model,
             scope,
@@ -1159,17 +1159,17 @@ mod tests {
     #[test]
     fn single_account_owner_can_only_observe_with_computer_use() {
         let (scope, _, _) = single_account_decision(false);
-        assert!(scope.granted.contains(&Capability::DesktopSessionInspect));
-        assert!(scope.granted.contains(&Capability::DesktopUiInspect));
+        assert!(scope.granted.contains(&Capability::DesktopInspectSession));
+        assert!(scope.granted.contains(&Capability::DesktopInspectUi));
         assert!(
             !scope
                 .granted
-                .contains(&Capability::DesktopUiActionConfirmed)
+                .contains(&Capability::DesktopRunUiActionsConfirmed)
         );
         assert!(
             !scope
                 .granted
-                .contains(&Capability::DesktopInputFallbackConfirmed)
+                .contains(&Capability::DesktopSendRawInputConfirmed)
         );
     }
 

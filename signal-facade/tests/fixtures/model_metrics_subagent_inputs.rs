@@ -106,7 +106,7 @@ async fn missing_or_expired_subagent_references_reject_input_without_work_or_bus
                 InputIssue::ReferenceExpired,
             ),
             _ => (
-                tools::LIST,
+                desk_agent_protocol::tool_names::SUBAGENT_LIST,
                 serde_json::json!({"cursor":"private-invalid-cursor"}),
                 InputIssue::UnknownReference,
             ),
@@ -298,7 +298,7 @@ async fn seed_permission_wait(
     let mut child = PersistedAgentSession::decode_json(&row.state_json).unwrap();
     let request=desk_diagnose_core::permission_tools::build_permission_request(
         &ToolCall { id:"private-child-provider-call".into(),name:"request_permissions".into(),
-            arguments_json:r#"{"items":[{"item_id":"capture","tool_name":"read_current_screen","exact_input":{"display":"private-display"},"suggested_ttl_seconds":300,"suggested_max_uses":1,"reason":"private-permission-reason"}]}"#.into() },
+            arguments_json:r#"{"items":[{"item_id":"capture","tool_name":"desktop_capture_screen","exact_input":{"display":"private-display"},"suggested_ttl_seconds":300,"suggested_max_uses":1,"reason":"private-permission-reason"}]}"#.into() },
         &desk_diagnose_core::ai_agent::ai_agent_provider_registry(),
         "server-child-permission".into(),child.input_revision,"1970-01-01T00:00:00Z".into(),
     ).unwrap();

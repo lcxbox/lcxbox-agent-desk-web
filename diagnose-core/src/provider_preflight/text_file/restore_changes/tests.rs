@@ -47,7 +47,7 @@ fn freeze(session: &PersistedAgentSession, mut value: Value) -> Result<ToolCall,
     freeze_restore_input(session, "device", &mut value, NOW)?;
     Ok(ToolCall {
         id: "restore".into(),
-        name: RESTORE_CHANGES_TOOL.into(),
+        name: crate::tool_names::FILE_RESTORE_CHANGES.into(),
         arguments_json: value.to_string(),
     })
 }
@@ -331,7 +331,7 @@ fn overwrite_requires_a_later_read_and_freezes_its_identity_and_lineage() {
     };
     let conflict = crate::file_handles::tests::observed(
         &mut session,
-        RESTORE_CHANGES_TOOL,
+        crate::tool_names::FILE_RESTORE_CHANGES,
         "prior-restore",
         json!({"change":"c1","files":["f1"]}),
         serde_json::from_str(&prior.arguments_json).unwrap(),
@@ -433,7 +433,7 @@ fn overwrite_rejects_read_from_different_model_destination() {
         .clone();
     let conflict = crate::file_handles::tests::observed(
         &mut session,
-        RESTORE_CHANGES_TOOL,
+        crate::tool_names::FILE_RESTORE_CHANGES,
         "first-restore",
         json!({"change":"c1","files":["f1"]}),
         json!({"change":"c1"}),
@@ -590,7 +590,7 @@ fn review_evidence_projection_strips_exec_and_restore_internal_fields() {
         "result": "verified",
         "facts": [],
         "output": {
-            "kind": "restore_changes",
+            "kind": "file_restore_changes",
             "value": {
                 "results": [{
                     "root": {
@@ -627,7 +627,7 @@ fn review_evidence_projection_strips_exec_and_restore_internal_fields() {
         }
     });
     let review_json = json!({
-        "tool_name": "restore_changes",
+        "tool_name": "file_restore_changes",
         "context": {
             "evidence": [
                 {"event_id": "ev-exec", "trust": "untrusted_content", "text": exec_evidence.to_string()},
@@ -758,7 +758,7 @@ fn unknown_file_outcome_clears_single_file_call_so_replay_preserves_later_read()
     crate::file_handles::tests::read(&mut session, "read-1", "v1", &file_ref);
     let update = ToolCall {
         id: "upd-1".into(),
-        name: UPDATE_TEXT_TOOL.into(),
+        name: crate::tool_names::FILE_UPDATE_TEXT.into(),
         arguments_json: json!({"file":"f1"}).to_string(),
     };
     crate::file_handles::remember_call(&mut session, &update, &update);

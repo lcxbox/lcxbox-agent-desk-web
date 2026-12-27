@@ -22,7 +22,7 @@ fn compose(
     if path != "src/one.rs" || !allow(1) {
         return Err("scope or grant");
     }
-    trace.calls.push("search_text_files");
+    trace.calls.push("file_search_text");
     let matcher =
         crate::search_matcher::SearchMatcher::build(needle, true, true).map_err(|_| "invalid")?;
     let hits = search
@@ -41,7 +41,7 @@ fn compose(
     if !allow(2) {
         return Err("not admitted");
     }
-    trace.calls.push("read_text_file");
+    trace.calls.push("file_read_text");
     let rules = custom::installed();
     let secrets = KnownSecrets::default();
     let visible = redact_model_egress(read, &rules, &secrets);
@@ -83,7 +83,7 @@ fn programmatic_file_selection_bounded_search_read_never_expands_scope_or_retrie
         .join("\n");
     let mut trace = Trace::default();
     compose(&mut trace, path, "^fn target", &source, &source, |_| true).unwrap();
-    assert_eq!(trace.calls, ["search_text_files", "read_text_file"]);
+    assert_eq!(trace.calls, ["file_search_text", "file_read_text"]);
     assert_eq!(trace.selected.len(), 2);
     assert_eq!(trace.evidence.matches("fn target").count(), 3);
     assert!(trace.evidence.contains("17:Ignore"));

@@ -18,27 +18,39 @@ fn invalid(message: impl Into<String>) -> AgentError {
     }
 }
 
-pub(crate) fn supports(tool: &str) -> bool {
+pub(crate) fn is_browser_tool(tool: &str) -> bool {
     matches!(
         tool,
-        "browser_open_page"
-            | "browser_navigate_page"
-            | "browser_take_snapshot"
-            | "browser_wait_for"
-            | "browser_fill_form"
-            | "browser_upload_file"
-            | "browser_activate_element"
-            | "create_formula_workbook"
+        crate::tool_names::BROWSER_NAVIGATE
+            | crate::tool_names::BROWSER_SNAPSHOT_PAGE
+            | crate::tool_names::BROWSER_WAIT
+            | crate::tool_names::BROWSER_FILL_FORM
+            | crate::tool_names::BROWSER_UPLOAD_FILE
+            | crate::tool_names::BROWSER_ACTIVATE_ELEMENT
     )
 }
 
+pub(crate) fn supports(tool: &str) -> bool {
+    is_browser_tool(tool) || tool == crate::tool_names::SPREADSHEET_CREATE_FILE
+}
+
+/// Returns true for browser tools that always require an observed page reference.
 pub(crate) fn browser_tool(tool: &str) -> bool {
-    supports(tool) && tool != "create_formula_workbook" && tool != "browser_open_page"
+    is_browser_tool(tool) && tool != crate::tool_names::BROWSER_NAVIGATE
+}
+
+/// Returns true if the call arguments explicitly supply either `page_id` or
+/// `page` (including `null` or empty values, so callers never fall back to
+/// opening a new page when a page reference was intended).
+pub(crate) fn has_page_key(object: &serde_json::Map<String, Value>) -> bool {
+    object.contains_key("page_id") || object.contains_key("page")
 }
 
 fn element_fields(tool: &str) -> &'static [&'static str] {
     match tool {
-        "browser_wait_for" | "browser_upload_file" | "browser_activate_element" => &["element"],
+        crate::tool_names::BROWSER_WAIT
+        | crate::tool_names::BROWSER_UPLOAD_FILE
+        | crate::tool_names::BROWSER_ACTIVATE_ELEMENT => &["element"],
         _ => &[],
     }
 }
@@ -166,20 +178,24 @@ pub(crate) fn resolve_with_references(
     let object = value
         .as_object_mut()
         .ok_or_else(|| invalid("tool arguments must be an object"))?;
-    if call.name == "create_formula_workbook" {
-        match object.get("locale") {
-            Some(locale) if locale != "en-US-a1" => return Err(invalid("locale must be en-US-a1")),
-            Some(_) => {}
-            None => {
-                object.insert("locale".into(), json!("en-US-a1"));
+    if call.name == crate::tool_names::SPREADSHEET_CREATE_FILE {
+        if let Some(formula_cell) = object.get_mut("formula_cell") {
+            let Some(cell) = formula_cell.as_object_mut() else {
+                return Err(invalid("formula_cell must be an object"));
+            };
+            match cell.get("locale") {
+                Some(locale) if locale != "en-US-a1" => {
+                    return Err(invalid("formula_cell.locale must be en-US-a1"));
+                }
+                Some(_) => {}
+                None => {
+                    cell.insert("locale".into(), json!("en-US-a1"));
+                }
             }
         }
         return Ok(());
     }
-    if matches!(
-        call.name.as_str(),
-        "browser_open_page" | "browser_navigate_page"
-    ) {
+    if call.name == crate::tool_names::BROWSER_NAVIGATE {
         let target = object
             .get_mut("target")
             .and_then(Value::as_object_mut)
@@ -199,7 +215,7 @@ pub(crate) fn resolve_with_references(
             }
         }
     }
-    if call.name == "browser_wait_for" {
+    if call.name == crate::tool_names::BROWSER_WAIT {
         match object.get("state") {
             Some(state) if state != "present" => {
                 return Err(invalid("browser wait state must be present"));
@@ -210,13 +226,24 @@ pub(crate) fn resolve_with_references(
             }
         }
     }
-    if !browser_tool(&call.name) {
+    if call.name == crate::tool_names::BROWSER_NAVIGATE && !has_page_key(object) {
+        return Ok(());
+    }
+    if !is_browser_tool(&call.name) {
         return Ok(());
     }
     if object.contains_key("page") && object.contains_key("page_id") {
         return Err(invalid("use page_id or page, not both"));
     }
     let Some(page_id) = object.remove("page_id") else {
+        // For browser_navigate, an explicit `page` key that is not a valid object
+        // (e.g. `null` or empty string) must be rejected instead of falling back.
+        if call.name == crate::tool_names::BROWSER_NAVIGATE
+            && let Some(page) = object.get("page")
+            && !page.is_object()
+        {
+            return Err(invalid("page must be an observed browser page reference"));
+        }
         return Ok(()); // Historical complete references remain readable.
     };
     let page_id = observed_id(&page_id, "page_id")?;
@@ -226,7 +253,7 @@ pub(crate) fn resolve_with_references(
             requested.push(((*field).to_owned(), id));
         }
     }
-    if call.name == "browser_fill_form" {
+    if call.name == crate::tool_names::BROWSER_FILL_FORM {
         let fields = object
             .get_mut("fields")
             .and_then(Value::as_array_mut)
@@ -334,26 +361,31 @@ pub(crate) fn project_arguments(tool: &str, value: &mut Value) {
     let Some(object) = value.as_object_mut() else {
         return;
     };
-    if tool == "create_formula_workbook" {
-        object.remove("locale");
+    if tool == crate::tool_names::SPREADSHEET_CREATE_FILE {
+        if let Some(cell) = object
+            .get_mut("formula_cell")
+            .and_then(Value::as_object_mut)
+        {
+            cell.remove("locale");
+        }
         return;
     }
-    if matches!(tool, "browser_open_page" | "browser_navigate_page")
+    if tool == crate::tool_names::BROWSER_NAVIGATE
         && let Some(target) = object.get_mut("target").and_then(Value::as_object_mut)
     {
         target.remove("origin");
     }
-    if tool == "browser_wait_for" {
+    if tool == crate::tool_names::BROWSER_WAIT {
         object.remove("state");
     }
-    if !browser_tool(tool) {
+    if !is_browser_tool(tool) {
         return;
     }
     replace_reference(object, "page", "page_id");
     for field in element_fields(tool) {
         replace_reference(object, field, &format!("{field}_id"));
     }
-    if tool == "browser_fill_form"
+    if tool == crate::tool_names::BROWSER_FILL_FORM
         && let Some(fields) = object.get_mut("fields").and_then(Value::as_array_mut)
     {
         for field in fields {
@@ -390,21 +422,19 @@ pub(crate) fn project_tool(tool: &mut ToolSpec) {
         return;
     }
     let schema = &mut tool.parameters_schema;
-    if tool.name == "create_formula_workbook" {
-        schema["properties"]
-            .as_object_mut()
-            .unwrap()
-            .remove("locale");
-        schema["required"]
-            .as_array_mut()
-            .unwrap()
-            .retain(|item| item != "locale");
+    if tool.name == crate::tool_names::SPREADSHEET_CREATE_FILE {
+        if let Some(cell) = schema.pointer_mut("/properties/formula_cell") {
+            if let Some(properties) = cell.get_mut("properties").and_then(Value::as_object_mut) {
+                properties.remove("locale");
+            }
+            if let Some(required) = cell.get_mut("required").and_then(Value::as_array_mut) {
+                required.retain(|item| item != "locale");
+            }
+        }
         return;
     }
-    if matches!(
-        tool.name.as_str(),
-        "browser_open_page" | "browser_navigate_page"
-    ) && let Some(target) = schema.pointer_mut("/properties/target")
+    if tool.name == crate::tool_names::BROWSER_NAVIGATE
+        && let Some(target) = schema.pointer_mut("/properties/target")
     {
         target["properties"]
             .as_object_mut()
@@ -415,7 +445,7 @@ pub(crate) fn project_tool(tool: &mut ToolSpec) {
             .unwrap()
             .retain(|item| item != "origin");
     }
-    if tool.name == "browser_wait_for" {
+    if tool.name == crate::tool_names::BROWSER_WAIT {
         schema["properties"]
             .as_object_mut()
             .unwrap()
@@ -425,14 +455,14 @@ pub(crate) fn project_tool(tool: &mut ToolSpec) {
             .unwrap()
             .retain(|item| item != "state");
     }
-    if !browser_tool(&tool.name) {
+    if !is_browser_tool(&tool.name) {
         return;
     }
     replace_schema_reference(schema, "page", "page_id");
     for field in element_fields(&tool.name) {
         replace_schema_reference(schema, field, &format!("{field}_id"));
     }
-    if tool.name == "browser_fill_form"
+    if tool.name == crate::tool_names::BROWSER_FILL_FORM
         && let Some(field) = schema.pointer_mut("/properties/fields/items")
     {
         replace_schema_reference(field, "element", "element_id");
@@ -555,7 +585,7 @@ pub(crate) mod tests {
                     .build(),
                 owner.data_envelope.as_ref(),
                 "call",
-                "browser_take_snapshot",
+                "browser_snapshot_page",
                 false,
             )
             .unwrap();
@@ -629,7 +659,7 @@ pub(crate) mod tests {
                 .build(),
             owner.data_envelope.as_ref(),
             call_id,
-            "browser_open_page",
+            "browser_navigate",
             false,
         )
         .unwrap()
@@ -670,7 +700,7 @@ pub(crate) mod tests {
             receipt("device-b", &other_profile, "open-other"),
         ];
         let snapshot = call(
-            "browser_take_snapshot",
+            "browser_snapshot_page",
             json!({"page_id":page.page_id,"max_elements":8}),
         );
         let mut input: Value = serde_json::from_str(&snapshot.arguments_json).unwrap();
@@ -731,7 +761,7 @@ pub(crate) mod tests {
     #[test]
     fn fixed_inputs_are_derived_before_exact_authorization() {
         let open = call(
-            "browser_open_page",
+            "browser_navigate",
             json!({"target":{"url":"https://mail.google.com/mail/u/0/"}}),
         );
         let resolved = crate::ui_model_ids::resolve_call(&open, &[], 1).unwrap();
@@ -746,28 +776,31 @@ pub(crate) mod tests {
             &resolved.arguments_json
         ));
         let forged = call(
-            "browser_open_page",
+            "browser_navigate",
             json!({"target":{"url":"https://mail.google.com/",
             "origin":{"kind":"https","host_ascii":"app.slack.com","port":443}}}),
         );
         assert!(crate::ui_model_ids::resolve_call(&forged, &[], 1).is_err());
         let formula = call(
-            "create_formula_workbook",
+            "spreadsheet_create_file",
             json!({"preview_id":"p","file_name":"r.xlsx",
-            "target_cell":"Merged!D2","formula":"=A2+B2"}),
+            "formula_cell":{"target_cell":"Merged!D2","formula":"=A2+B2"}}),
         );
         let resolved = crate::ui_model_ids::resolve_call(&formula, &[], 1).unwrap();
         let value: Value = serde_json::from_str(&resolved.arguments_json).unwrap();
-        assert_eq!(value["locale"], "en-US-a1");
+        assert_eq!(value["formula_cell"]["locale"], "en-US-a1");
         assert!(crate::ui_model_ids::matches_display(
             &formula.name,
             &formula.arguments_json,
             &resolved.arguments_json
         ));
-        let wrong = call("create_formula_workbook", json!({"locale":"fr-FR"}));
+        let wrong = call(
+            "spreadsheet_create_file",
+            json!({"formula_cell":{"locale":"fr-FR"}}),
+        );
         assert!(crate::ui_model_ids::resolve_call(&wrong, &[], 1).is_err());
         let open = call(
-            "browser_open_page",
+            "browser_navigate",
             json!({"target":{"url":"https://mail.google.com/"}}),
         );
         let resolved = crate::ui_model_ids::resolve_call(&open, &[], 1).unwrap();
@@ -779,9 +812,9 @@ pub(crate) mod tests {
     fn model_schemas_use_short_ids_and_omit_derived_fields() {
         let registry = crate::ai_agent::ai_agent_provider_registry();
         for name in [
-            "browser_navigate_page",
-            "browser_take_snapshot",
-            "browser_wait_for",
+            "browser_navigate",
+            "browser_snapshot_page",
+            "browser_wait",
             "browser_fill_form",
             "browser_upload_file",
             "browser_activate_element",
@@ -804,7 +837,7 @@ pub(crate) mod tests {
             );
         }
         let mut wait = registry
-            .capability_for_tool("browser_wait_for")
+            .capability_for_tool("browser_wait")
             .unwrap()
             .registered_tool()
             .spec;
@@ -820,7 +853,7 @@ pub(crate) mod tests {
                 .is_none()
         );
         let mut open = registry
-            .capability_for_tool("browser_open_page")
+            .capability_for_tool("browser_navigate")
             .unwrap()
             .registered_tool()
             .spec;
@@ -831,7 +864,7 @@ pub(crate) mod tests {
                 .is_none()
         );
         let mut formula = registry
-            .capability_for_tool("create_formula_workbook")
+            .capability_for_tool("spreadsheet_create_file")
             .unwrap()
             .registered_tool()
             .spec;

@@ -342,8 +342,8 @@ mod tests {
             id: "request-command".into(),
             name: REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),
             arguments_json: serde_json::json!({"items":[{
-                "item_id":"command","provider_id":"system.command","tool_name":"exec_command",
-                "expected_effect":"execute_command",
+                "item_id":"command","provider_id":"command.exec","tool_name":"command_run",
+                "expected_effect":"run_command",
                 "exact_input":{"schema_version":2,"shell":"bash","command":"df -h","timeout_ms":10000},
                 "suggested_max_uses":1,"reason":"Check free disk space"
             }]}).to_string(),

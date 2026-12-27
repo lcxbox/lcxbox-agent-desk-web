@@ -1,6 +1,6 @@
 //! Write sandbox of an AI command.
 //!
-//! The trusted central resolves how an AI `exec_command` runs from the
+//! The trusted central resolves how an AI `command_run` runs from the
 //! model's literal `sandbox` argument, the command classification, the write
 //! roots (the snapshot roots of a mutating command) and the device's
 //! reported sandbox support and execution identity. The result is sealed as

@@ -8,7 +8,7 @@ type Props = Parameters<typeof RunPermissions>[0];
 const snapshot: Props['snapshot'] = {
     sessionId: 'original-session', seq: 10, inputRevision: 3, requestId: 'run-1', active: false,
     permissionRequests: [{ schemaVersion: 1, requestId: 'permission-1', inputRevision: 3, state: 'pending', createdAt: '2026-09-06T00:00:00Z',
-        items: [{ itemId: 'read', providerId: 'desktop.session', toolName: 'inspect_desktop_session', expectedEffect: 'read_device',
+        items: [{ itemId: 'read', providerId: 'desktop.session', toolName: 'desktop_inspect_session', expectedEffect: 'read_device',
             reason: 'Read selected device', resourceScope: ['target:device-1'], operationScope: ['observe'], exportDestinations: [],
             suggestedMaxUses: 1, suggestedTtlSeconds: 60 }] }],
 };

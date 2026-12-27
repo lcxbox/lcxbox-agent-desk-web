@@ -84,7 +84,7 @@ fn scheduled_turn(call: &ToolCall) -> PersistedAgentSession {
 fn list_call() -> ToolCall {
     ToolCall {
         id: "list".into(),
-        name: desk_diagnose_core::schedule::management_tools::LIST.into(),
+        name: desk_agent_protocol::tool_names::SCHEDULE_LIST.into(),
         arguments_json: "{}".into(),
     }
 }
@@ -139,7 +139,7 @@ async fn manage_cancel(
         far,
         ToolCall {
             id: "cancel".into(),
-            name: desk_diagnose_core::schedule::management_tools::CANCEL.into(),
+            name: desk_agent_protocol::tool_names::SCHEDULE_CANCEL.into(),
             arguments_json: r#"{"schedule_id":"task"}"#.into(),
         },
         Action::Cancel {

@@ -152,9 +152,9 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
     crate::model_provider::save(&db, config).await.unwrap();
     let registry = ai_agent_provider_registry();
     let read_name = if live {
-        "inspect_live_document"
+        "document_inspect_live"
     } else {
-        "read_terminal_output"
+        "terminal_read_output"
     };
     let capability = registry.capability_for_tool(read_name).unwrap();
     let mut replies = vec![
@@ -348,9 +348,9 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
                 unattended_command_execution: false,
                 capabilities: vec![ComputerUseCapabilityReadiness {
                     capability: if live {
-                        Capability::DocumentLiveInspect
+                        Capability::DocumentInspectLive
                     } else {
-                        Capability::TerminalOutputRead
+                        Capability::TerminalReadOutput
                     },
                     adapter: ComputerUseAdapterRef {
                         kind: if live {
@@ -371,7 +371,7 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
                 }],
                 context_references: if live {
                     vec![ComputerUseContextReference {
-                        capability: Capability::DocumentLiveInspect,
+                        capability: Capability::DocumentInspectLive,
                         object_ref: live_reference.clone(),
                     }]
                 } else {

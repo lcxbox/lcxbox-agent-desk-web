@@ -130,7 +130,7 @@ mod tests {
             "catalog",
             "2026-09-16T00:00:00Z",
             vec![(
-                Capability::ApplicationList,
+                Capability::AppList,
                 AgentOutcome::Ok(OperationOutput::ReadContext(
                     ReadContextOutput::ApplicationList(page),
                 )),
@@ -156,7 +156,7 @@ mod tests {
             "live",
             "why?",
             "2026-06-13T00:00:00Z",
-            vec![(Capability::ContainerLogs, AgentOutcome::Ok(out))],
+            vec![(Capability::SystemReadContainerLogs, AgentOutcome::Ok(out))],
         )
     }
 
@@ -204,8 +204,11 @@ mod tests {
             "why?",
             "2026-06-13T00:00:00Z",
             vec![
-                (Capability::ContainerLogs, AgentOutcome::Ok(logs)),
-                (Capability::ContainerInspect, AgentOutcome::Ok(inspect)),
+                (Capability::SystemReadContainerLogs, AgentOutcome::Ok(logs)),
+                (
+                    Capability::SystemInspectContainer,
+                    AgentOutcome::Ok(inspect),
+                ),
             ],
         );
         let count = redact_snapshot(&r, &mut snap).expect("redaction");
@@ -224,7 +227,7 @@ mod tests {
             "why?",
             "2026-06-13T00:00:00Z",
             vec![(
-                Capability::ContainerInspect,
+                Capability::SystemInspectContainer,
                 AgentOutcome::Err(AgentError {
                     kind: AgentErrorKind::InvalidInput,
                     message: "no such container".into(),

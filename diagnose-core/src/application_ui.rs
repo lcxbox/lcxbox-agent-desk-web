@@ -46,13 +46,16 @@ pub fn from_canonical(tool: &str, canonical: Option<&str>) -> Option<UiApplicati
 }
 
 pub fn supports(tool: &str) -> bool {
-    matches!(tool, "execute_ui_actions" | "send_background_input")
+    matches!(
+        tool,
+        "desktop_run_ui_actions" | "desktop_send_background_input"
+    )
 }
 pub fn validate_for_tool(tool: &str, scope: &UiApplicationScope) -> Result<(), AgentError> {
     validate(scope)?;
     if !supports(tool)
         || scope.actions.iter().any(|a| {
-            if tool == "send_background_input" {
+            if tool == "desktop_send_background_input" {
                 !a.is_background()
             } else {
                 a.is_background() && *a != ApplicationActionKind::Scroll
@@ -72,7 +75,7 @@ pub fn resource(application: &ObjectRef) -> Vec<String> {
 }
 
 pub fn operation(action: &UiSemanticAction) -> String {
-    operation_for_tool("execute_ui_actions", action_kind(action))
+    operation_for_tool("desktop_run_ui_actions", action_kind(action))
 }
 
 pub fn action_kind(action: &UiSemanticAction) -> ApplicationActionKind {
@@ -89,7 +92,7 @@ pub fn action_kind(action: &UiSemanticAction) -> ApplicationActionKind {
 }
 
 pub fn operation_for_tool(tool: &str, action: ApplicationActionKind) -> String {
-    if tool == "execute_ui_actions" && action == ApplicationActionKind::Scroll {
+    if tool == "desktop_run_ui_actions" && action == ApplicationActionKind::Scroll {
         "ui:scroll".into()
     } else {
         operation_kind(action)
@@ -186,7 +189,7 @@ mod tests {
     #[test]
     fn scope_review_uses_observed_application_name_and_owner_expiry() {
         let app = json!({"token":"calendar","snapshot_id":"apps","object_kind":"application"});
-        let call = ToolCall { id:"request".into(),name:REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),arguments_json:json!({"items":[{"item_id":"app","tool_name":"execute_ui_actions","reason":"Add meeting","suggested_max_uses":8,"application_scope":{"application":app,"application_name":"invented label","actions":["invoke","set_value"]}}]}).to_string() };
+        let call = ToolCall { id:"request".into(),name:REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),arguments_json:json!({"items":[{"item_id":"app","tool_name":"desktop_run_ui_actions","reason":"Add meeting","suggested_max_uses":8,"application_scope":{"application":app,"application_name":"invented label","actions":["invoke","set_value"]}}]}).to_string() };
         let registry = crate::ai_agent::ai_agent_provider_registry();
         let mut request = build_permission_request(
             &call,
@@ -220,17 +223,17 @@ mod tests {
             "set_expanded"
         ]))
         .unwrap();
-        assert!(validate_for_tool("execute_ui_actions", &duplicated).is_ok());
+        assert!(validate_for_tool("desktop_run_ui_actions", &duplicated).is_ok());
         for kind in [
             ApplicationActionKind::SetRangeValue,
             ApplicationActionKind::SetExpanded,
         ] {
             duplicated.actions = vec![kind];
-            assert!(validate_for_tool("send_background_input", &duplicated).is_err());
+            assert!(validate_for_tool("desktop_send_background_input", &duplicated).is_err());
         }
         duplicated.actions = vec![ApplicationActionKind::Scroll];
-        assert!(validate_for_tool("execute_ui_actions", &duplicated).is_ok());
-        assert!(validate_for_tool("send_background_input", &duplicated).is_ok());
+        assert!(validate_for_tool("desktop_run_ui_actions", &duplicated).is_ok());
+        assert!(validate_for_tool("desktop_send_background_input", &duplicated).is_ok());
     }
 
     #[test]
@@ -241,7 +244,7 @@ mod tests {
         let call = ToolCall {
             id: "request".into(),
             name: REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),
-            arguments_json: json!({"items":[{"item_id":"click","tool_name":"execute_ui_actions","reason":"Click","suggested_max_uses":1,"exact_input":{"application":application,"target":target,"action":{"kind":"invoke"}}}]}).to_string(),
+            arguments_json: json!({"items":[{"item_id":"click","tool_name":"desktop_run_ui_actions","reason":"Click","suggested_max_uses":1,"exact_input":{"application":application,"target":target,"action":{"kind":"invoke"}}}]}).to_string(),
         };
         let error = build_permission_request(
             &call,
@@ -259,7 +262,7 @@ mod tests {
     #[test]
     fn invalid_batch_reports_no_card_and_prerequisite_recovery() {
         let registry = crate::ai_agent::ai_agent_provider_registry();
-        let call = ToolCall { id:"batch".into(),name:REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),arguments_json:json!({"items":[{"item_id":"read","tool_name":"inspect_desktop_ui","reason":"Inspect","suggested_max_uses":8},{"item_id":"click","tool_name":"execute_ui_actions","reason":"Click unknown target","suggested_max_uses":1}]}).to_string() };
+        let call = ToolCall { id:"batch".into(),name:REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),arguments_json:json!({"items":[{"item_id":"read","tool_name":"desktop_inspect_ui","reason":"Inspect","suggested_max_uses":8},{"item_id":"click","tool_name":"desktop_run_ui_actions","reason":"Click unknown target","suggested_max_uses":1}]}).to_string() };
         let error = build_permission_request(
             &call,
             &registry,

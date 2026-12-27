@@ -1,5 +1,5 @@
 //! Exact native-launch authority shared by durable orchestration runtimes.
-use super::{CAPABILITY_ID, LaunchApprovalBinding, PROVIDER_ID, TOOL_NAME};
+use super::{CAPABILITY_ID, LaunchApprovalBinding, PROVIDER_ID};
 use crate::capability_grant::CapabilityGrantCall;
 use crate::{
     chat::ToolCall, provider_preflight::ProviderCallSubject, session::PersistedAgentSession,
@@ -43,7 +43,7 @@ impl LaunchCallPreflight {
         let binding =
             super::approved_binding_on_device(session, device_id, call, readiness_revision)?;
         let canonical = crate::permission_tools::canonical_tool_permission_input_json(
-            TOOL_NAME,
+            crate::tool_names::APP_LAUNCH,
             serde_json::to_value(binding.request())
                 .map_err(|_| super::permission_error("Invalid launch input"))?,
         )
@@ -53,7 +53,7 @@ impl LaunchCallPreflight {
             binding,
             digest: format!("{:x}", Sha256::digest(canonical.as_bytes())),
             canonical,
-            operations: vec![TOOL_NAME.into()],
+            operations: vec![crate::tool_names::APP_LAUNCH.into()],
             surface,
         })
     }
@@ -64,7 +64,7 @@ impl LaunchCallPreflight {
         &self.canonical
     }
     pub fn required_capability(&self) -> Capability {
-        Capability::ApplicationLaunchConfirmed
+        Capability::AppLaunchConfirmed
     }
     pub fn valid_until_unix_ms(&self) -> u64 {
         u64::MAX
@@ -92,9 +92,9 @@ impl LaunchCallPreflight {
             target_session_id: None,
             provider_id: PROVIDER_ID,
             capability_id: CAPABILITY_ID,
-            tool_name: TOOL_NAME,
+            tool_name: crate::tool_names::APP_LAUNCH,
             tool_schema_version: 1,
-            effect: CapabilityEffect::LaunchApplication,
+            effect: CapabilityEffect::LaunchApp,
             risk_tier: CapabilityRiskTier::R3,
             resource_scope: &self.resources,
             operation_scope: &self.operations,

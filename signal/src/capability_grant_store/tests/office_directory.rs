@@ -58,21 +58,21 @@ async fn set_directory(db: &DatabaseConnection, directory: &ObjectRef, revoke: b
 async fn office_directory_revocation_blocks_both_dispatch_boundaries_and_restart_keeps_one_claim() {
     for (tool, provider, capability, extension, kind) in [
         (
-            "convert_document",
+            "document_convert",
             "document.convert",
-            "document.convert.confirmed",
+            "document.convert",
             "pdf",
             ObjectKind::File,
         ),
         (
-            "replace_document_copy_body",
+            "document_replace_copy_body",
             "document.copy",
             "document.copy.patch",
             "docx",
             ObjectKind::Document,
         ),
         (
-            "patch_presentation_copy",
+            "presentation_update_copy",
             "presentation.copy",
             "presentation.copy.patch",
             "pptx",
@@ -99,7 +99,7 @@ async fn office_directory_revocation_blocks_both_dispatch_boundaries_and_restart
             let operations = vec!["create_new_artifact".to_string()];
             let effect = CapabilityEffect::WriteArtifact;
             let mut args = serde_json::json!({"target":target,"output":{"destination_parent":directory,"native_file_name":format!("copy.{extension}")}});
-            if tool == "convert_document" {
+            if tool == "document_convert" {
                 args = serde_json::json!({"source":{"kind":"artifact_result","file_result_call_id":"source-read"},
                     "directory_request_id":"output", "output_name":"converted.pdf",
                     "conversion":{"kind":"markdown_to_pdf"}});
@@ -221,7 +221,7 @@ async fn office_directory_revocation_blocks_both_dispatch_boundaries_and_restart
                 .unwrap()
                 .unwrap();
             assert_eq!(permission.remaining_uses, 0);
-            if tool == "convert_document" {
+            if tool == "document_convert" {
                 let completion = CapabilityDispatchCompletion {
                     dispatch_id: dispatch_id.clone(),
                     call_id: call_id.clone(),

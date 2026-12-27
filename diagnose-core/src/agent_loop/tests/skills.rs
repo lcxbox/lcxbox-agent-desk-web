@@ -52,10 +52,10 @@ async fn native_skill_load_persists_first_party_text_and_only_projects_requested
     );
     seed.surface = crate::session::AgentSessionSurface::AiAgent;
     *sessions.inner.borrow_mut() = Some(seed);
-    let mut load = tool_use("skill-body", crate::skills::LOAD_TOOL);
+    let mut load = tool_use("skill-body", crate::tool_names::SKILL_LOAD);
     load.tool_calls[0].arguments_json =
         serde_json::json!({"skill_ref":"issue-analysis"}).to_string();
-    let mut reference = tool_use("skill-reference", crate::skills::LOAD_TOOL);
+    let mut reference = tool_use("skill-reference", crate::tool_names::SKILL_LOAD);
     reference.tool_calls[0].arguments_json =
         serde_json::json!({"skill_ref":"issue-analysis","resource":"references/checklist.md"})
             .to_string();
@@ -85,7 +85,7 @@ async fn native_skill_load_persists_first_party_text_and_only_projects_requested
         requests[0]
             .tools
             .iter()
-            .any(|tool| tool.name == crate::skills::LOAD_TOOL)
+            .any(|tool| tool.name == crate::tool_names::SKILL_LOAD)
     );
     assert!(
         requests[0]
@@ -176,7 +176,7 @@ async fn pure_action_preview_completes_without_a_device_executor_on_both_entries
             serde_json::json!({"token":"button","snapshot_id":"ui","object_kind":"ui_element"});
         let node = |reference: serde_json::Value, role: &str| serde_json::json!({"object_ref":reference,"parent_index":null,"role":role,"name":"Calendar","value":null,"is_protected":false,"enabled":"enabled","supported_actions":["invoke"],"location":{"status":"unavailable"}});
         seed.conversation = crate::result_model_ids::tests::evidence(
-            "inspect_desktop_ui",
+            "desktop_inspect_ui",
             "ui-read",
             serde_json::json!({"query":"Calendar"}),
             serde_json::json!({"ReadContext":{"DesktopUiInspect":{"snapshot_id":"ui","adapter":{"kind":"macos_accessibility","version":crate::ai_agent::MACOS_ACCESSIBILITY_ADAPTER_VERSION},"nodes":[node(app,"application"),node(target,"button")],"truncated":false}}}),
@@ -200,7 +200,7 @@ async fn pure_action_preview_completes_without_a_device_executor_on_both_entries
         }
         seed.ui_references.observe(&seed.conversation).unwrap();
         *sessions.inner.borrow_mut() = Some(seed);
-        let mut preview = tool_use("preview", crate::ai_agent::PREVIEW_COMPUTER_ACTION_TOOL);
+        let mut preview = tool_use("preview", crate::tool_names::DESKTOP_PREVIEW_ACTION);
         preview.tool_calls[0].arguments_json = serde_json::json!({"risk":"low","reversible":true,"data_egress":false,"actions":[{"target_id":"e1","action":{"adapter":"ui_in_application","action":{"application_id":"a1","action":{"kind":"invoke"}}},"before_summary":"Button observed","after_intent":"requested change","verification":"Read panel state"}]}).to_string();
         let model = SkillModel(ScriptModel {
             turns: RefCell::new([preview, answer("done")].into()),
@@ -256,7 +256,7 @@ impl ToolSeam for DisclosurePreviewTools {
     }
     async fn run_read(&self, call: &ToolCall) -> Result<ToolRunOutput, AgentError> {
         self.calls.borrow_mut().push(call.name.clone());
-        unreachable!("preview_computer_action must not dispatch to a device read seam")
+        unreachable!("desktop_preview_action must not dispatch to a device read seam")
     }
     async fn run_read_versioned(
         &self,
@@ -265,7 +265,7 @@ impl ToolSeam for DisclosurePreviewTools {
         _: Option<&crate::action_version::ActionVersion>,
     ) -> crate::seam::ReadCompletion {
         self.calls.borrow_mut().push(call.name.clone());
-        unreachable!("preview_computer_action must not dispatch to a versioned read seam")
+        unreachable!("desktop_preview_action must not dispatch to a versioned read seam")
     }
     async fn confirm_and_exec(
         &self,
@@ -273,7 +273,7 @@ impl ToolSeam for DisclosurePreviewTools {
         _: &crate::seam::ExecContext,
     ) -> Result<ExecOutcome, AgentError> {
         self.calls.borrow_mut().push(call.name.clone());
-        unreachable!("preview_computer_action must not dispatch to a mutating seam")
+        unreachable!("desktop_preview_action must not dispatch to a mutating seam")
     }
 }
 
@@ -286,7 +286,7 @@ async fn pure_action_preview_skips_grant_disclosure_and_never_proposes_permissio
         serde_json::json!({"token":"button","snapshot_id":"ui","object_kind":"ui_element"});
     let node = |reference: serde_json::Value, role: &str| serde_json::json!({"object_ref":reference,"parent_index":null,"role":role,"name":"Allow","value":null,"is_protected":false,"enabled":"enabled","supported_actions":["invoke"],"location":{"status":"unavailable"}});
     seed.conversation = crate::result_model_ids::tests::evidence(
-        "inspect_desktop_ui",
+        "desktop_inspect_ui",
         "ui-read",
         serde_json::json!({"query":"Allow"}),
         serde_json::json!({"ReadContext":{"DesktopUiInspect":{"snapshot_id":"ui","adapter":{"kind":"macos_accessibility","version":crate::ai_agent::MACOS_ACCESSIBILITY_ADAPTER_VERSION},"nodes":[node(app,"application"),node(target,"button")],"truncated":false}}}),
@@ -312,7 +312,7 @@ async fn pure_action_preview_skips_grant_disclosure_and_never_proposes_permissio
     let scope = seed.scope_snapshot.clone();
     let sessions = MemSession::default();
     *sessions.inner.borrow_mut() = Some(seed);
-    let mut preview = tool_use("preview", crate::ai_agent::PREVIEW_COMPUTER_ACTION_TOOL);
+    let mut preview = tool_use("preview", crate::tool_names::DESKTOP_PREVIEW_ACTION);
     preview.tool_calls[0].arguments_json = serde_json::json!({
         "risk": "medium",
         "reversible": false,

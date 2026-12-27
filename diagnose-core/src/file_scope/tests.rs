@@ -72,7 +72,7 @@ fn artifact_boundary_requires_exact_current_directory_without_granting_tools() {
         "2026-09-05T00:00:00Z",
     );
     session.adopt_client_metadata(Some("browser-intent"), AgentSessionSurface::AiAgent);
-    let tool = "create_text_file";
+    let tool = "file_create_text";
     let resources = crate::capability_grant::fresh_object_resource_scope(&[proposal().directory]);
     assert!(validate_artifact_scope(&session, tool, &resources, 1).is_err());
     session.file_scope = approved();
@@ -132,10 +132,10 @@ fn all_native_file_writes_require_a_current_directory_but_live_edits_do_not() {
     let root = crate::capability_grant::fresh_object_resource_scope(&[proposal().directory]);
     let resources = vec!["object:exact-source".into(), root[0].clone()];
     for tool in [
-        "update_text_file",
-        "delete_text_file",
-        "patch_presentation_copy",
-        "replace_document_copy_body",
+        "file_update_text",
+        "file_delete_text",
+        "presentation_update_copy",
+        "document_replace_copy_body",
     ] {
         assert!(
             validate_artifact_scope(&session, tool, &resources, 1).is_ok(),
@@ -156,10 +156,10 @@ fn all_native_file_writes_require_a_current_directory_but_live_edits_do_not() {
         .revoke(&subject(), 2, "directory-request")
         .unwrap();
     for tool in [
-        "update_text_file",
-        "delete_text_file",
-        "patch_presentation_copy",
-        "replace_document_copy_body",
+        "file_update_text",
+        "file_delete_text",
+        "presentation_update_copy",
+        "document_replace_copy_body",
     ] {
         assert!(
             validate_artifact_scope(&session, tool, &resources, 1).is_err(),
@@ -167,9 +167,9 @@ fn all_native_file_writes_require_a_current_directory_but_live_edits_do_not() {
         );
     }
     for tool in [
-        "patch_live_spreadsheet_cell",
-        "replace_live_document_body",
-        "patch_live_presentation_slide",
+        "spreadsheet_update_live",
+        "document_replace_live_body",
+        "presentation_update_live",
     ] {
         assert!(
             validate_artifact_scope(&session, tool, &[], 1).is_ok(),
@@ -264,7 +264,7 @@ fn selectable_scope_round_trips_same_path_with_independent_device_authority() {
             desk_agent_protocol::capability_provider::ProductSurface::OssPersonalOwner,
             desk_agent_protocol::capability_provider::ProductSurface::ManagerPersonalOwner,
         ] {
-            let call = crate::chat::ToolCall { id: "write".into(), name: "create_text_file".into(),
+            let call = crate::chat::ToolCall { id: "write".into(), name: "file_create_text".into(),
                 arguments_json: serde_json::json!({"directory_request_id":selected,"file_name":"notes.txt","content_utf8":"owner content"}).to_string() };
             let input = crate::provider_preflight::ArtifactCallPreflight::from_device_session(
                 &registry,
@@ -283,7 +283,7 @@ fn selectable_scope_round_trips_same_path_with_independent_device_authority() {
                 1,
             )
             .unwrap();
-            let model_call = crate::chat::ToolCall { id:"write-model".into(), name:"create_text_file".into(),
+            let model_call = crate::chat::ToolCall { id:"write-model".into(), name:"file_create_text".into(),
                 arguments_json:serde_json::json!({"target_ref":device.device_id,"file_name":"notes.txt","content_utf8":"owner content"}).to_string() };
             let resolved = crate::ui_model_ids::resolve_session_call_with_context(
                 &model_call,
@@ -735,18 +735,18 @@ fn conversion_directory_boundary_accepts_two_exact_resources_and_still_rejects_w
     source.token = "source".into();
     let resources =
         crate::capability_grant::fresh_object_resource_scope(&[source.clone(), directory.clone()]);
-    validate_artifact_scope(&session, "convert_document", &resources, 1).unwrap();
-    assert!(validate_artifact_scope(&session, "convert_document", &resources[..1], 1).is_err());
-    assert!(validate_artifact_scope(&session, "create_text_file", &resources, 1).is_err());
+    validate_artifact_scope(&session, "document_convert", &resources, 1).unwrap();
+    assert!(validate_artifact_scope(&session, "document_convert", &resources[..1], 1).is_err());
+    assert!(validate_artifact_scope(&session, "file_create_text", &resources, 1).is_err());
     let mut wrong_directory = directory;
     wrong_directory.token = "unapproved-directory".into();
     let wrong = crate::capability_grant::fresh_object_resource_scope(&[source, wrong_directory]);
-    assert!(validate_artifact_scope(&session, "convert_document", &wrong, 1).is_err());
+    assert!(validate_artifact_scope(&session, "document_convert", &wrong, 1).is_err());
     session
         .file_scope
         .revoke(&subject(), 2, "directory-request")
         .unwrap();
-    assert!(validate_artifact_scope(&session, "convert_document", &resources, 1).is_err());
+    assert!(validate_artifact_scope(&session, "document_convert", &resources, 1).is_err());
 }
 
 #[test]

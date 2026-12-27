@@ -57,7 +57,7 @@ pub(crate) async fn current(
         .get_fresh(target_connection_id, jiff::Timestamp::now())
         .ok_or_else(denied)?;
     let shell_ready = readiness.readiness.capabilities.iter().any(|item| {
-        item.capability == desk_agent_protocol::Capability::ShellExecConfirmed
+        item.capability == desk_agent_protocol::Capability::CommandRunConfirmed
             && item.supported
             && item.ready
     });

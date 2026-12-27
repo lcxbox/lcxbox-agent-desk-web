@@ -8,7 +8,6 @@ use desk_agent_protocol::{AgentError, AgentErrorKind};
 use serde::Deserialize;
 use serde_json::json;
 
-pub const REQUEST_DIRECTORY: &str = "request_directory";
 pub(crate) const DIRECTORY_PROMPT_MAX_BYTES: usize = 8192;
 
 crate::model_receipt! {
@@ -110,8 +109,8 @@ pub(crate) fn scope_prompt_with_shown(
 
 pub fn registry() -> Vec<RegisteredTool> {
     vec![RegisteredTool {
-        spec: ToolSpec { name: REQUEST_DIRECTORY.into(),
-            description: "Request consent for one existing absolute directory on the controlled device in this conversation. Supply the purpose and either an absolute path or a directory handle returned by inspect_files. Resolves directory identity only, without listing or reading contents. Use the returned directory state before proceeding. inspect_files, search_text_files, and read_text_file are offered once a directory is approved; to list, search, or read existing files, request the directory that contains them.".into(),
+        spec: ToolSpec { name: crate::tool_names::DIRECTORY_REQUEST.into(),
+            description: "Request consent for one existing absolute directory on the controlled device in this conversation. Supply the purpose and either an absolute path or a directory handle returned by file_list. Resolves directory identity only, without listing or reading contents. Use the returned directory state before proceeding. file_list, file_search_text, and file_read_text are offered once a directory is approved; to list, search, or read existing files, request the directory that contains them.".into(),
             parameters_schema: json!({"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":4096},"directory":{"type":"string","pattern":"^d[1-9][0-9]*$"},"purpose":{"type":"string","minLength":1,"maxLength":2048}},"oneOf":[{"required":["path"]},{"required":["directory"]}],"required":["purpose"],"additionalProperties":false}) },
         required_device_capability: None,
         effect: ToolEffect::DirectoryPlanning,
@@ -129,7 +128,7 @@ pub struct DirectoryInput {
 pub fn parse(call: &ToolCall) -> Result<DirectoryInput, AgentError> {
     let input: DirectoryInput =
         serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
-    if call.name != REQUEST_DIRECTORY
+    if call.name != crate::tool_names::DIRECTORY_REQUEST
         || match (&input.path, &input.directory) {
             (Some(path), None) => {
                 path.is_empty() || path.len() > 4096 || path.chars().any(char::is_control)
@@ -164,7 +163,7 @@ pub(crate) fn selected_tool(
             device.online
                 && device
                     .ready_capabilities
-                    .contains(&desk_agent_protocol::Capability::FileMetadataRead)
+                    .contains(&desk_agent_protocol::Capability::FileList)
         })
     {
         return None;
@@ -427,7 +426,7 @@ mod tests {
             assert!(
                 parse(&ToolCall {
                     id: "call".into(),
-                    name: REQUEST_DIRECTORY.into(),
+                    name: crate::tool_names::DIRECTORY_REQUEST.into(),
                     arguments_json: input.into()
                 })
                 .is_ok()
@@ -445,7 +444,7 @@ mod tests {
             assert!(
                 parse(&ToolCall {
                     id: "call".into(),
-                    name: REQUEST_DIRECTORY.into(),
+                    name: crate::tool_names::DIRECTORY_REQUEST.into(),
                     arguments_json: input.into()
                 })
                 .is_err()

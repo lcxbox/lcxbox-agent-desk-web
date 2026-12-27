@@ -776,7 +776,7 @@ mod tests {
             "",
             vec![desk_diagnose_core::chat::ToolCallRef {
                 id: "call".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: "{}".into(),
             }],
         );
@@ -863,7 +863,7 @@ mod tests {
             "",
             vec![desk_diagnose_core::chat::ToolCallRef {
                 id: "call".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: "{}".into(),
             }],
             ReplayDisposition::NotRequired {

@@ -200,22 +200,20 @@ impl ReadProjectionProof {
                     || self.tool_call_id.is_none()
                     || !matches!(
                         self.tool_name.as_str(),
-                        super::data_tools::SEARCH_MEMORIES
-                            | super::data_tools::READ_MEMORIES
-                            | super::data_tools::READ_MEMORY_HISTORY
-                            | super::data_tools::MANAGE_MEMORIES
-                            | super::data_tools::READ_MEMORY_SOURCE
-                            | super::data_tools::SEARCH_CONVERSATIONS
-                            | super::data_tools::READ_CONVERSATION
-                            | crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME
-                            | crate::conversation_attachment::READ_ATTACHMENT_TOOL
+                        crate::tool_names::MEMORY_SEARCH
+                            | crate::tool_names::MEMORY_READ
+                            | crate::tool_names::MEMORY_MANAGE
+                            | crate::tool_names::CONVERSATION_SEARCH
+                            | crate::tool_names::CONVERSATION_READ
+                            | crate::tool_names::CONVERSATION_LOAD_HISTORY
+                            | crate::tool_names::CONVERSATION_READ_ATTACHMENT
                     )
                 {
                     return Err("agent read proof has no original tool producer");
                 }
-                if (self.tool_name == super::data_tools::READ_CONVERSATION
+                if (self.tool_name == crate::tool_names::CONVERSATION_READ
                     && self.usage.decision_roots.len() != 1)
-                    || (self.tool_name != super::data_tools::READ_CONVERSATION
+                    || (self.tool_name != crate::tool_names::CONVERSATION_READ
                         && !self.usage.decision_roots.is_empty())
                 {
                     return Err("agent read decision anchor has the wrong tool binding");
@@ -424,9 +422,9 @@ mod tests {
             producer_message_id: Some("producer".into()),
             producer_output_envelope_id: Some("output".into()),
             tool_call_id: Some("call".into()),
-            tool_name: super::super::data_tools::SEARCH_MEMORIES.into(),
+            tool_name: crate::tool_names::MEMORY_SEARCH.into(),
             logical_call_id: native_ids::stable(Kind::AgentReadAuthorization, &"call"),
-            request_sha256: request_sha256("search_memories", "{\"queries\":[\"语言\"]}").unwrap(),
+            request_sha256: request_sha256("memory_search", "{\"queries\":[\"语言\"]}").unwrap(),
             usage: AgentDataReadUse {
                 decision_roots: Vec::new(),
                 projection_id: native_ids::stable(Kind::AgentReadProjection, &"call"),

@@ -151,7 +151,7 @@ impl MetricsBackend for Backend {
 fn now() -> i64 { jiff::Timestamp::now().as_millisecond() }
 
 fn scope() -> AgentScope {
-    AgentScope { granted: vec![Capability::SystemInfo],
+    AgentScope { granted: vec![Capability::SystemReadInfo],
         expires_at: None, policy_name: None }
 }
 
@@ -256,7 +256,7 @@ struct BusinessResult { outcome: LoopOutcome, reads: u32, stream: String, wire: 
 
 fn os_tool() -> RegisteredTool {
     RegisteredTool {
-        required_device_capability: Some(Capability::SystemInfo), effect: ToolEffect::ReadOnly,
+        required_device_capability: Some(Capability::SystemReadInfo), effect: ToolEffect::ReadOnly,
         spec: ToolSpec { name: "sysinfo".into(), description: "Read OS metadata".into(),
             parameters_schema: json!({"type":"object","additionalProperties":false,"required":["fields"],
                 "properties":{"fields":{"type":"array","minItems":1,"uniqueItems":true,

@@ -6,7 +6,7 @@ fn now() -> u64 {
     1_800_000_000_000
 }
 fn call(action: UiSemanticAction) -> ToolCall {
-    ToolCall { id: "call".into(), name: EXECUTE_CONFIRMED_UI_ACTION_TOOL.into(),
+    ToolCall { id: "call".into(), name: crate::tool_names::DESKTOP_RUN_UI_ACTIONS.into(),
         arguments_json: json!({"application":{"token":"app","snapshot_id":"apps","object_kind":"application"},"target":{"token":"edge-only-reference","snapshot_id":"snapshot",
             "object_kind":"ui_element"},
             "action":action}).to_string() }
@@ -87,7 +87,7 @@ fn ui_decoder_rejects_non_ui_targets_extra_authority_and_unbounded_actions() {
                 value["action"] =
                     json!({"kind":"set_value","params":{"value":"x".repeat(16*1024+1)}})
             }
-            6 => call.name = "browser_open_page".into(),
+            6 => call.name = "browser_navigate".into(),
             7 => value["target"]["snapshot_id"] = json!(""),
             8 => value["scope"] = json!(["arbitrary"]),
             9 => {

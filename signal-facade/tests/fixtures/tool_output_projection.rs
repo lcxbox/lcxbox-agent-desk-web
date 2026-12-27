@@ -63,12 +63,12 @@ pub fn request() -> ModelRequest {
         (0, "browser_upload_file", json!(result)),
         (
             1,
-            "search_conversations",
+            "conversation_search",
             json!({"hits":[{"source_id":"src_compact","revision":1,"kind":"agent_message","locator":{"conversation_id":"private-conversation-marker","root_conversation_id":"private-conversation-marker","content_sha256":"private-source-hash-marker","message_id":"private-message-marker","fragment_index":0,"byte_start":0,"byte_end":42},"snippet":"business-marker","recorded_at_unix_ms":42,"statement_timezone":"Asia/Shanghai","source_device":{"device_ref":"dev_compact","current_name":"Laptop","recorded_name":null,"historical":true}}],"has_more":false,"scope_changed":false,"coverage":{"has_gaps":true,"partial":true,"reasons":["some history unavailable"]}}),
         ),
         (
             2,
-            "search_public_web",
+            "web_search",
             json!({"query_sha256":"private-query-hash-marker","response_sha256":"private-response-hash-marker","configuration_revision":4,"untrusted_external_content":true,"results":[{"title":"Observed source","url":"https://example.test/a","snippet":"source-marker"}]}),
         ),
     ] {

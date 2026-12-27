@@ -531,7 +531,7 @@ fn directory_call(held: &mut PersistedAgentSession, call: &str) -> String {
         "",
         vec![desk_diagnose_core::chat::ToolCallRef {
             id: call.into(),
-            name: "request_directory".into(),
+            name: "directory_request".into(),
             arguments_json: r#"{"path":"/private/tmp/test","purpose":"test"}"#.into(),
         }],
     );

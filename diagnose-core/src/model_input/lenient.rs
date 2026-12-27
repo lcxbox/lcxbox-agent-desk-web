@@ -337,21 +337,21 @@ fn normalize_turn_tools_with_devices(
         );
         // Never turn a file-specific request into an unbounded directory scan.
         let range_selection =
-            call.name == crate::tool_names::READ_TEXT_FILE && value.get("ranges").is_some();
+            call.name == crate::tool_names::FILE_READ_TEXT && value.get("ranges").is_some();
         if range_selection && !value["ranges"].is_array() {
             continue;
         }
         let strict_selector = range_selection
             || (matches!(
                 call.name.as_str(),
-                "read_process_list"
-                    | "read_service_status"
-                    | "list_applications"
-                    | "inspect_desktop_ui"
+                "system_list_processes"
+                    | "system_list_services"
+                    | "app_list"
+                    | "desktop_inspect_ui"
             ) && ["queries", "query_target", "ignore_case"]
                 .iter()
                 .any(|k| value.get(k).is_some()))
-            || (call.name == crate::conversation_attachment::READ_ATTACHMENT_TOOL
+            || (call.name == crate::tool_names::CONVERSATION_READ_ATTACHMENT
                 && [
                     "queries",
                     "ignore_case",
@@ -363,12 +363,12 @@ fn normalize_turn_tools_with_devices(
                 .any(|key| value.get(key).is_some()))
             || matches!(
                 call.name.as_str(),
-                crate::tool_names::SEARCH_TEXT_FILES | crate::tool_names::INSPECT_FILES
+                crate::tool_names::FILE_SEARCH_TEXT | crate::tool_names::FILE_LIST
             ) && !value["file"].is_null()
-            || (call.name == crate::tool_names::INSPECT_FILES && value.get("file_name").is_some())
+            || (call.name == crate::tool_names::FILE_LIST && value.get("file_name").is_some())
             || (matches!(
                 call.name.as_str(),
-                crate::tool_names::READ_TEXT_FILE | crate::tool_names::SEARCH_TEXT_FILES
+                crate::tool_names::FILE_READ_TEXT | crate::tool_names::FILE_SEARCH_TEXT
             ) && value.get("query_target").is_some());
         let report = normalize(
             &spec.parameters_schema,
@@ -661,7 +661,7 @@ mod turn_tests {
     fn both_ingress_paths_use_only_the_current_recovery_definitions() {
         let mut request = request(&[]);
         let mut tool = crate::ai_agent::ai_agent_provider_registry()
-            .capability_for_tool("inspect_desktop_ui")
+            .capability_for_tool("desktop_inspect_ui")
             .unwrap()
             .registered_tool();
         crate::request_devices::add_target_selector(&mut tool, false);
@@ -670,7 +670,7 @@ mod turn_tests {
         let input = json!({"target_ref":"a","query":"test","extra":true});
         for capture in [true, false] {
             let mut turn = turn(&[
-                ("inspect_desktop_ui", input.clone()),
+                ("desktop_inspect_ui", input.clone()),
                 ("unknown", input.clone()),
             ]);
             if capture {
@@ -697,14 +697,14 @@ mod turn_tests {
 
     #[test]
     fn read_tools_drop_extras_side_effecting_tools_keep_them_and_selectors_survive() {
-        let request = request(&["inspect_desktop_ui", "update_text_file"]);
+        let request = request(&["desktop_inspect_ui", "file_update_text"]);
         let mut turn = turn(&[
             (
-                "inspect_desktop_ui",
+                "desktop_inspect_ui",
                 json!({"target_ref":"a","query":"Calculator","verbose":true,"max_depth":null}),
             ),
             (
-                "update_text_file",
+                "file_update_text",
                 json!({"file_version_id":"v1","replacement":"x","dry_run":true}),
             ),
         ]);
@@ -727,10 +727,10 @@ mod turn_tests {
 
     #[test]
     fn unchanged_unparsable_unknown_and_non_agent_calls_keep_their_bytes() {
-        let request = request(&["inspect_desktop_ui"]);
+        let request = request(&["desktop_inspect_ui"]);
         let inputs = [
-            ("inspect_desktop_ui", "{\"queries\": [\"a\"]}".to_string()),
-            ("inspect_desktop_ui", "{not json".to_string()),
+            ("desktop_inspect_ui", "{\"queries\": [\"a\"]}".to_string()),
+            ("desktop_inspect_ui", "{not json".to_string()),
             ("unknown_tool", "{\"x\":null}".to_string()),
         ];
         let mut turn = ModelTurn {
@@ -760,13 +760,13 @@ mod turn_tests {
     }
 
     fn turn_with_extra() -> ModelTurn {
-        turn(&[("inspect_desktop_ui", json!({"query":"a","verbose":true}))])
+        turn(&[("desktop_inspect_ui", json!({"query":"a","verbose":true}))])
     }
 
     #[test]
     fn notices_stay_outside_the_bytes_bound_by_the_output_envelope() {
         let mut turn = turn_with_extra();
-        normalize_model_turn(&mut turn, &request(&["inspect_desktop_ui"]));
+        normalize_model_turn(&mut turn, &request(&["desktop_inspect_ui"]));
         assert!(!turn.provider_meta.normalized_inputs.is_empty());
         let mut message = crate::chat::ChatMessage::agent_tool_calls(
             "m",
@@ -874,7 +874,7 @@ mod turn_tests {
         );
         req.tools = crate::ai_agent::data_tools::memory_registry(&Default::default())
             .into_iter()
-            .filter(|tool| tool.name() == crate::ai_agent::data_tools::MANAGE_MEMORIES)
+            .filter(|tool| tool.name() == crate::tool_names::MEMORY_MANAGE)
             .map(|tool| tool.spec)
             .collect();
         assert_eq!(req.tools.len(), 1);
@@ -883,7 +883,7 @@ mod turn_tests {
 
     #[test]
     fn infers_unambiguous_one_of_discriminator_for_update_text_file() {
-        let req = request(&["update_text_file"]);
+        let req = request(&["file_update_text"]);
         let mut projected = req.tools[0].clone();
         crate::ui_model_ids::project_tool(&mut projected);
 
@@ -894,7 +894,7 @@ mod turn_tests {
                 "edits": [{"old_text": "before", "new_text": "after"}]
             }
         });
-        let mut turn_edit = turn(&[("update_text_file", original_edit.clone())]);
+        let mut turn_edit = turn(&[("file_update_text", original_edit.clone())]);
         normalize_model_turn(&mut turn_edit, &req);
         let normalized_edit: Value =
             serde_json::from_str(&turn_edit.tool_calls[0].arguments_json).unwrap();
@@ -913,7 +913,7 @@ mod turn_tests {
         );
         assert_eq!(
             crate::model_input::validate_format_reported(
-                "update_text_file",
+                "file_update_text",
                 &projected.parameters_schema,
                 &normalized_edit
             ),
@@ -927,14 +927,14 @@ mod turn_tests {
                 "content_utf8": "hello\n"
             }
         });
-        let mut turn_write = turn(&[("update_text_file", original_write.clone())]);
+        let mut turn_write = turn(&[("file_update_text", original_write.clone())]);
         normalize_model_turn(&mut turn_write, &req);
         let normalized_write: Value =
             serde_json::from_str(&turn_write.tool_calls[0].arguments_json).unwrap();
         assert_eq!(normalized_write["change"]["kind"], "write");
         assert!(
             crate::model_input::validate_format_reported(
-                "update_text_file",
+                "file_update_text",
                 &projected.parameters_schema,
                 &normalized_write
             )
@@ -944,7 +944,7 @@ mod turn_tests {
 
     #[test]
     fn does_not_infer_ambiguous_invalid_or_any_of_discriminators() {
-        let req = request(&["update_text_file", "list_applications"]);
+        let req = request(&["file_update_text", "app_list"]);
         let both = json!({
             "file": "f4",
             "change": {
@@ -970,11 +970,11 @@ mod turn_tests {
         let list_empty = json!({});
 
         let mut t = turn(&[
-            ("update_text_file", both),
-            ("update_text_file", wrong_kind),
-            ("update_text_file", empty_change),
-            ("update_text_file", empty_edits),
-            ("list_applications", list_empty),
+            ("file_update_text", both),
+            ("file_update_text", wrong_kind),
+            ("file_update_text", empty_change),
+            ("file_update_text", empty_edits),
+            ("app_list", list_empty),
         ]);
         let originals: Vec<String> = t
             .tool_calls
@@ -990,7 +990,7 @@ mod turn_tests {
         // `manage_memories` with shared fields only must NOT infer `operation="forget"`.
         let mem_req = memory_request();
         let incomplete_mem = json!({"memory_id": "mem1", "expected_revision": 1});
-        let mut mem_turn = turn(&[("manage_memories", incomplete_mem)]);
+        let mut mem_turn = turn(&[("memory_manage", incomplete_mem)]);
         let mem_orig = mem_turn.tool_calls[0].arguments_json.clone();
         normalize_model_turn(&mut mem_turn, &mem_req);
         assert_eq!(mem_turn.tool_calls[0].arguments_json, mem_orig);

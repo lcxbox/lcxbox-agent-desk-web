@@ -162,7 +162,7 @@ pub async fn propose_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     observation: &ToolObservation,
 ) -> Result<(String, PersistedAgentSession), SkillProposalError> {
     use desk_diagnose_core::model_observability::{InputIssue, Stage};
-    if call.name == authoring::REMOVE_TOOL {
+    if call.name == desk_agent_protocol::tool_names::SKILL_PROPOSE_REMOVAL {
         return propose_removal_on(host, txn, session, call, observation).await;
     }
     let draft = authoring::parse(session, call, observation).map_err(rejected)?;

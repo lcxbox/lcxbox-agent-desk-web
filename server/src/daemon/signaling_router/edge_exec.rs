@@ -1383,7 +1383,7 @@ pub(super) async fn handle_stage_computer_action_payload_inbound(
         || !authz
             .scope
             .granted
-            .contains(&Capability::SkillBundleMaterializeConfirmed)
+            .contains(&Capability::SkillMaterializeBundleConfirmed)
         || authz
             .validate(
                 &model.request_id,

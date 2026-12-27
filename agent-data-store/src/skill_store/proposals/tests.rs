@@ -148,7 +148,7 @@ fn session(call_id: &str, arguments: &serde_json::Value) -> PersistedAgentSessio
         "",
         vec![ToolCallRef {
             id: call_id.into(),
-            name: authoring::PROPOSE_TOOL.into(),
+            name: desk_agent_protocol::tool_names::SKILL_PROPOSE.into(),
             arguments_json: arguments.to_string(),
         }],
         desk_diagnose_core::replay::ReplayDisposition::legacy_unknown(),
@@ -162,7 +162,7 @@ fn session(call_id: &str, arguments: &serde_json::Value) -> PersistedAgentSessio
 fn call(call_id: &str, arguments: &serde_json::Value) -> ToolCall {
     ToolCall {
         id: call_id.into(),
-        name: authoring::PROPOSE_TOOL.into(),
+        name: desk_agent_protocol::tool_names::SKILL_PROPOSE.into(),
         arguments_json: arguments.to_string(),
     }
 }
@@ -563,7 +563,7 @@ async fn updating_a_loaded_skill_keeps_the_old_version_for_this_input() {
             1,
             &ToolCall {
                 id: "load".into(),
-                name: desk_diagnose_core::skills::LOAD_TOOL.into(),
+                name: desk_agent_protocol::tool_names::SKILL_LOAD.into(),
                 arguments_json: r#"{"skill_ref":"notes"}"#.into(),
             },
             &catalog,
@@ -779,11 +779,12 @@ async fn propose_removal(
     proof: bool,
 ) -> Result<(String, PersistedAgentSession), SkillProposalError> {
     let mut session = session(call_id, &arguments);
-    session.conversation[1].tool_calls[0].name = authoring::REMOVE_TOOL.into();
+    session.conversation[1].tool_calls[0].name =
+        desk_agent_protocol::tool_names::SKILL_PROPOSE_REMOVAL.into();
     let host = host(session.clone(), proof);
     let call = ToolCall {
         id: call_id.into(),
-        name: authoring::REMOVE_TOOL.into(),
+        name: desk_agent_protocol::tool_names::SKILL_PROPOSE_REMOVAL.into(),
         arguments_json: arguments.to_string(),
     };
     propose_on(&host, db, &session, &call, &Default::default()).await
@@ -984,12 +985,13 @@ async fn only_agent_written_versions_can_be_removed() {
     // A conversation that may not keep owner data cannot propose removals.
     authored(&db, "call-9", "temporary").await;
     let mut session = session("call-10", &removal_args("temporary", 1, "disable"));
-    session.conversation[1].tool_calls[0].name = authoring::REMOVE_TOOL.into();
+    session.conversation[1].tool_calls[0].name =
+        desk_agent_protocol::tool_names::SKILL_PROPOSE_REMOVAL.into();
     let mut ineligible = host(session.clone(), true);
     ineligible.data_eligible = false;
     let call = ToolCall {
         id: "call-10".into(),
-        name: authoring::REMOVE_TOOL.into(),
+        name: desk_agent_protocol::tool_names::SKILL_PROPOSE_REMOVAL.into(),
         arguments_json: removal_args("temporary", 1, "disable").to_string(),
     };
     assert_eq!(

@@ -150,9 +150,9 @@ fn mixed_batch(
     active: &super::tool_history::ToolHistory,
 ) -> Option<Companion> {
     let calls = &batch[0].tool_calls;
-    let companion = if calls.iter().any(|c| c.name == "read_current_screen") {
+    let companion = if calls.iter().any(|c| c.name == "desktop_capture_screen") {
         Companion::Capture
-    } else if calls.len() == 2 && calls.iter().any(|c| c.name == "inspect_desktop_session") {
+    } else if calls.len() == 2 && calls.iter().any(|c| c.name == "desktop_inspect_session") {
         let [_, first, second] = batch else {
             return None;
         };
@@ -176,11 +176,11 @@ fn mixed_batch(
                     Some(&c.id) == m.tool_call_id.as_ref() && Some(c.name.as_str()) == name(m)
                 })
                 && match name(m) {
-                    Some("inspect_desktop_ui") => {
+                    Some("desktop_inspect_ui") => {
                         eligible(m) && active.active.contains_key(&m.message_id)
                     }
-                    Some("read_current_screen") => matches!(companion, Companion::Capture),
-                    Some("inspect_desktop_session") => {
+                    Some("desktop_capture_screen") => matches!(companion, Companion::Capture),
+                    Some("desktop_inspect_session") => {
                         matches!(companion, Companion::DesktopSession)
                             && matches!(
                                 serde_json::from_str(&m.text),
@@ -214,7 +214,7 @@ pub(crate) fn select(
     if !view
         .messages
         .iter()
-        .any(|m| name(m) == Some("inspect_desktop_ui"))
+        .any(|m| name(m) == Some("desktop_inspect_ui"))
     {
         return changes;
     }
@@ -232,7 +232,7 @@ pub(crate) fn select(
     for g in groups.iter().rev() {
         let batch = &view.messages[g.start..g.end];
         let calls = &batch[0].tool_calls;
-        if !calls.iter().any(|call| call.name == "inspect_desktop_ui") {
+        if !calls.iter().any(|call| call.name == "desktop_inspect_ui") {
             continue;
         }
         let allowed = allow_retirement && !protection.protects_group(batch);
@@ -257,7 +257,7 @@ pub(crate) fn select(
         let mut facts = Vec::new();
         for m in batch
             .iter()
-            .filter(|m| name(m) == Some("inspect_desktop_ui"))
+            .filter(|m| name(m) == Some("desktop_inspect_ui"))
         {
             let Some(call) = locators
                 .get(m.message_id.as_str())

@@ -230,7 +230,7 @@ pub fn fit_memory_reads(
             if initial_readable > 0 && result.memories.is_empty() {
                 if requested_count > 1 {
                     return Err(
-                        "response budget cannot fit the requested memories; call read_memories with fewer memory_ids",
+                        "response budget cannot fit the requested memories; call memory_read with fewer memory_ids",
                     );
                 }
                 return Err(
@@ -248,7 +248,7 @@ pub fn fit_memory_reads(
             if initial_readable > 0 {
                 if requested_count > 1 {
                     return Err(
-                        "response budget cannot fit the requested memories; call read_memories with fewer memory_ids",
+                        "response budget cannot fit the requested memories; call memory_read with fewer memory_ids",
                     );
                 }
                 return Err(

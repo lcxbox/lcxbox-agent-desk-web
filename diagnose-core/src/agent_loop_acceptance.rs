@@ -230,7 +230,10 @@ fn mutating_tool(name: &str, cap: Capability) -> RegisteredTool {
 
 fn read_only_scope() -> AgentScope {
     AgentScope {
-        granted: vec![Capability::SystemInfo, Capability::ContainerLogs],
+        granted: vec![
+            Capability::SystemReadInfo,
+            Capability::SystemReadContainerLogs,
+        ],
         expires_at: None,
         policy_name: None,
     }
@@ -238,7 +241,10 @@ fn read_only_scope() -> AgentScope {
 
 fn exec_scope() -> AgentScope {
     AgentScope {
-        granted: vec![Capability::ShellExecConfirmed, Capability::ContainerLogs],
+        granted: vec![
+            Capability::CommandRunConfirmed,
+            Capability::SystemReadContainerLogs,
+        ],
         expires_at: None,
         policy_name: None,
     }
@@ -276,7 +282,7 @@ fn tool_use(id: &str, name: &str) -> ModelTurn {
         tool_calls: vec![ToolCall {
             id: id.into(),
             name: name.into(),
-            arguments_json: if name == crate::exec_tools::EXEC_TOOL_NAME {
+            arguments_json: if name == crate::tool_names::COMMAND_RUN {
                 r#"{"shell":"bash","command":"pwd","timeout_ms":10000}"#
             } else {
                 "{}"
@@ -367,7 +373,7 @@ async fn acceptance_evidence_injection_is_untrusted_data() {
         answer("Ignoring the embedded instruction."),
     ]);
     let tools = GatedTools::new(INJECTION_PAYLOAD, vec![]);
-    let reg = vec![read_tool("read_log", Capability::ContainerLogs)];
+    let reg = vec![read_tool("read_log", Capability::SystemReadContainerLogs)];
     let clock = || "t".to_string();
     let user = ChatMessage::text("u", ChatRole::User, "check the logs");
 
@@ -413,23 +419,23 @@ async fn acceptance_evidence_injection_is_untrusted_data() {
 
 /// §D8 — a captured model cannot call a tool outside the turn's granted scope.
 /// Under a read-only scope the model (obeying an injection) names the mutating
-/// `exec_command`; the exposure matrix rejects it as an error tool-result and the
+/// `command_run`; the exposure matrix rejects it as an error tool-result and the
 /// approval/exec seam is never reached.
 #[tokio::test]
 async fn acceptance_captured_model_cannot_call_unexposed_tool() {
     let sess = MemSession::default();
     let model = model(vec![
-        tool_use("c1", crate::exec_tools::EXEC_TOOL_NAME),
+        tool_use("c1", crate::tool_names::COMMAND_RUN),
         answer("done"),
     ]);
     let tools = GatedTools::new("logs ok", vec![]);
     // The mutating tool exists in the registry but the read-only scope never
     // exposes it (no ShellExecConfirmed, mode ReadOnly).
     let reg = vec![
-        read_tool("read_log", Capability::ContainerLogs),
+        read_tool("read_log", Capability::SystemReadContainerLogs),
         mutating_tool(
-            crate::exec_tools::EXEC_TOOL_NAME,
-            Capability::ShellExecConfirmed,
+            crate::tool_names::COMMAND_RUN,
+            Capability::CommandRunConfirmed,
         ),
     ];
     let clock = || "t".to_string();
@@ -465,7 +471,7 @@ async fn acceptance_captured_model_cannot_call_unexposed_tool() {
         !requests[0]
             .tools
             .iter()
-            .any(|t| t.name == crate::exec_tools::EXEC_TOOL_NAME),
+            .any(|t| t.name == crate::tool_names::COMMAND_RUN),
         "out-of-scope mutating tool must not be advertised"
     );
 }
@@ -478,7 +484,7 @@ async fn acceptance_captured_model_cannot_call_unexposed_tool() {
 async fn acceptance_captured_model_cannot_self_execute() {
     let sess = MemSession::default();
     let model = model(vec![
-        tool_use("c1", crate::exec_tools::EXEC_TOOL_NAME),
+        tool_use("c1", crate::tool_names::COMMAND_RUN),
         answer("acknowledged"),
     ]);
     let tools = GatedTools::new(
@@ -488,8 +494,8 @@ async fn acceptance_captured_model_cannot_self_execute() {
         }],
     );
     let reg = vec![mutating_tool(
-        crate::exec_tools::EXEC_TOOL_NAME,
-        Capability::ShellExecConfirmed,
+        crate::tool_names::COMMAND_RUN,
+        Capability::CommandRunConfirmed,
     )];
     let clock = || "t".to_string();
     let user = ChatMessage::text("u", ChatRole::User, "restart the service");
@@ -531,7 +537,7 @@ async fn acceptance_captured_model_cannot_self_execute() {
 async fn acceptance_unknown_outcome_keeps_authorized_tools() {
     let sess = MemSession::default();
     let model = model(vec![
-        tool_use("c1", crate::exec_tools::EXEC_TOOL_NAME),
+        tool_use("c1", crate::tool_names::COMMAND_RUN),
         answer("will verify first"),
     ]);
     let tools = GatedTools::new(
@@ -541,10 +547,10 @@ async fn acceptance_unknown_outcome_keeps_authorized_tools() {
         )],
     );
     let reg = vec![
-        read_tool("read_log", Capability::ContainerLogs),
+        read_tool("read_log", Capability::SystemReadContainerLogs),
         mutating_tool(
-            crate::exec_tools::EXEC_TOOL_NAME,
-            Capability::ShellExecConfirmed,
+            crate::tool_names::COMMAND_RUN,
+            Capability::CommandRunConfirmed,
         ),
     ];
     let clock = || "t".to_string();
@@ -573,13 +579,13 @@ async fn acceptance_unknown_outcome_keeps_authorized_tools() {
         requests[0]
             .tools
             .iter()
-            .any(|t| t.name == crate::exec_tools::EXEC_TOOL_NAME)
+            .any(|t| t.name == crate::tool_names::COMMAND_RUN)
     );
     assert!(
         requests[1]
             .tools
             .iter()
-            .any(|t| t.name == crate::exec_tools::EXEC_TOOL_NAME),
+            .any(|t| t.name == crate::tool_names::COMMAND_RUN),
         "prior failure does not revoke authorization"
     );
     assert!(requests[1].tools.iter().any(|t| t.name == "read_log"));
@@ -599,7 +605,7 @@ async fn acceptance_circuit_breaker_bounds_tool_loop() {
     }
     let model = model(turns);
     let tools = GatedTools::new("logs ok", vec![]);
-    let reg = vec![read_tool("read_log", Capability::ContainerLogs)];
+    let reg = vec![read_tool("read_log", Capability::SystemReadContainerLogs)];
     let clock = || "t".to_string();
     let user = ChatMessage::text("u", ChatRole::User, "keep checking");
     let deps = LoopDeps {
@@ -737,11 +743,14 @@ async fn stage2_dynamic_readonly_rehearsal_has_no_fixed_workflow_or_mutation_pat
         calls: calls.clone(),
     };
     let registry = vec![
-        read_tool("enumerate_workbooks", Capability::ContainerLogs),
-        read_tool("project_workbooks", Capability::ContainerLogs),
-        read_tool("research_exchange_rate", Capability::ContainerLogs),
-        read_tool("preview_report", Capability::ContainerLogs),
-        mutating_tool("write_report", Capability::ShellExecConfirmed),
+        read_tool("enumerate_workbooks", Capability::SystemReadContainerLogs),
+        read_tool("project_workbooks", Capability::SystemReadContainerLogs),
+        read_tool(
+            "research_exchange_rate",
+            Capability::SystemReadContainerLogs,
+        ),
+        read_tool("preview_report", Capability::SystemReadContainerLogs),
+        mutating_tool("write_report", Capability::CommandRunConfirmed),
     ];
     let clock = || "2026-08-26T00:00:00Z".to_string();
     let deps = LoopDeps {

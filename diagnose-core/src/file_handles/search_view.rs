@@ -82,7 +82,7 @@ pub(crate) struct Layout(Vec<Vec<usize>>);
 impl Layout {
     pub(crate) fn capture(message: &ChatMessage) -> Option<Self> {
         if message.data_envelope.as_ref()?.provenance.source_tool_name
-            != crate::tool_names::SEARCH_TEXT_FILES
+            != crate::tool_names::FILE_SEARCH_TEXT
         {
             return None;
         }

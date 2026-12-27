@@ -901,7 +901,7 @@ async fn expired_unused_current_memories_gc_preserves_unconsumed_tool_projection
     let current_id = block.uses[0].projection_id.clone();
     let mut tool_proof = super::projection::proof("{}", "unused-tool-gc");
     tool_proof.kind = ReadProjectionKind::Tool;
-    tool_proof.tool_name = "read_memories".into();
+    tool_proof.tool_name = "memory_read".into();
     tool_proof.producer_message_id = Some("tool-producer".into());
     tool_proof.producer_output_envelope_id = Some(tool_proof.source_envelope.envelope_id.clone());
     tool_proof.tool_call_id = Some("tool-call-1".into());

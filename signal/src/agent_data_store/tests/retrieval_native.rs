@@ -38,7 +38,7 @@ impl Frame {
         Self::configured(label, accepted, |_| {
             vec![ToolCall {
                 id: "history-call".into(),
-                name: data_tools::SEARCH_CONVERSATIONS.into(),
+                name: desk_agent_protocol::tool_names::CONVERSATION_SEARCH.into(),
                 arguments_json: "{\"queries\":[\"report\"]}".into(),
             }]
         })
@@ -178,8 +178,7 @@ impl Frame {
                     {
                         assert!(
                             desk_diagnose_core::subagent::tools::effect(&call.name).is_some()
-                                || call.name
-                                    == desk_diagnose_core::command_confirmation::COMMAND_TOOL
+                                || call.name == desk_agent_protocol::tool_names::COMMAND_RUN
                                 || desk_diagnose_core::ai_agent::ai_agent_provider_registry_ref()
                                     .capability_for_tool(&call.name)
                                     .is_some_and(|capability| capability

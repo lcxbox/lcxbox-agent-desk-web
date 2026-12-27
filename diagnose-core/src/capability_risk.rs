@@ -49,7 +49,7 @@ pub const fn classify_capability_risk(
                 Risk::R2
             }
         }
-        Effect::InputFallback | Effect::ExecuteCommand | Effect::LaunchApplication => Risk::R3,
+        Effect::InputFallback | Effect::RunCommand | Effect::LaunchApp => Risk::R3,
     }
 }
 
@@ -113,7 +113,7 @@ mod tests {
             (CapabilityEffect::WriteExternalDraft, CapabilityRiskTier::R2),
             (CapabilityEffect::CaptureScreen, CapabilityRiskTier::R1),
             (CapabilityEffect::InputFallback, CapabilityRiskTier::R3),
-            (CapabilityEffect::ExecuteCommand, CapabilityRiskTier::R3),
+            (CapabilityEffect::RunCommand, CapabilityRiskTier::R3),
         ];
         for (effect, expected) in cases {
             assert_eq!(classify_capability_risk(effect, plain), expected);

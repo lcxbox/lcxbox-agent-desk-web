@@ -47,7 +47,7 @@ fn observation_grant(registry: &ProviderRegistry, name: &str, now: u64) -> Capab
 fn ui_latest_uses_only_broad_non_wait_observation_authority() {
     use crate::remote_tool_edge::read_dispatch::allows_retirement_checks;
     let registry = desk_diagnose_core::ai_agent::ai_agent_provider_registry();
-    let name = desk_diagnose_core::tool_names::INSPECT_DESKTOP_UI;
+    let name = desk_diagnose_core::tool_names::DESKTOP_INSPECT_UI;
     let mut grant = observation_grant(
         &registry,
         name,
@@ -77,7 +77,7 @@ async fn application_catalog_passes_observation_gate_and_reaches_remote_dispatch
         .unwrap();
     let registry = desk_diagnose_core::ai_agent::ai_agent_provider_registry();
     let now = jiff::Timestamp::now().as_millisecond() as u64;
-    let grant = observation_grant(&registry, "list_applications", now);
+    let grant = observation_grant(&registry, "app_list", now);
     let tools = SignalAiAgentTools::new(
         db,
         registry,
@@ -106,7 +106,7 @@ async fn application_catalog_passes_observation_gate_and_reaches_remote_dispatch
             desk_diagnose_core::input_read_context::ReadContextSelection {
                 external_issues: Vec::new(),
                 external_issue_sources: Vec::new(),
-                tool_names: vec!["list_applications".into()],
+                tool_names: vec!["app_list".into()],
                 expires_at: None,
                 terminal_outputs: Vec::new(),
                 object_attachments: vec![],
@@ -130,7 +130,7 @@ async fn application_catalog_passes_observation_gate_and_reaches_remote_dispatch
     ] {
         let call = ToolCall {
             id: "catalog".into(),
-            name: "list_applications".into(),
+            name: "app_list".into(),
             arguments_json: arguments.into(),
         };
         let result = tools
@@ -155,7 +155,7 @@ async fn application_catalog_passes_observation_gate_and_reaches_remote_dispatch
     }
     let invalid = ToolCall {
         id: "invalid".into(),
-        name: "list_applications".into(),
+        name: "app_list".into(),
         arguments_json: "{}".into(),
     };
     let Err(failure) = tools
@@ -240,7 +240,7 @@ async fn an_unapproved_launch_asks_for_approval_instead_of_failing() {
     );
     let call = ToolCall {
         id: "launch".into(),
-        name: desk_diagnose_core::application_launch::TOOL_NAME.into(),
+        name: desk_agent_protocol::tool_names::APP_LAUNCH.into(),
         arguments_json:
             r#"{"target":{"kind":"macos_bundle","value":"/System/Applications/Calculator.app"}}"#
                 .into(),

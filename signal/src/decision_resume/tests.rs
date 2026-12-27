@@ -38,7 +38,7 @@ async fn owner_question_deadline_and_late_answer_commit_one_timeout_and_resume()
     session.current_turn_id = Some("goal-turn".into());
     let call = ToolCall {
         id: "goal-call".into(),
-        name: owner_question::TOOL.into(),
+        name: desk_agent_protocol::tool_names::ASK_USER.into(),
         arguments_json: r#"{"questions":[{"question":"Which timezone?"}]}"#.into(),
     };
     session.conversation.push(
@@ -208,7 +208,7 @@ async fn paused_question(db: &DatabaseConnection, conversation: &str, wait_id: &
     session.current_turn_id = Some("question-turn".into());
     let call = ToolCall {
         id: format!("{wait_id}-call"),
-        name: owner_question::TOOL.into(),
+        name: desk_agent_protocol::tool_names::ASK_USER.into(),
         arguments_json: r#"{"questions":[{"question":"Which key?"},{"question":"Where?","options":["staging","production"]},{"question":"Note?"}]}"#.into(),
     };
     let mut issuer = ChatMessage::agent_tool_calls("issuer", "", vec![call.to_ref()])

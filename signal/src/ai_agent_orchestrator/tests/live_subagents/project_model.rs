@@ -4,7 +4,6 @@
 //! related work. The conversation is personal and touches no device.
 use super::*;
 use crate::agent_subagent_store::{SubAgentStore, SubAgentTurn};
-use desk_diagnose_core::subagent::tools;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -12,14 +11,14 @@ const FIRST_ROUND: &str = "请创建两个子智能体并各派一个任务：�
 const SECOND_ROUND: &str = "请把一个新任务派给刚才做加法计算的那个子智能体：计算 6*7。复用这个已有的子智能体，不要创建新的子智能体。等它完成并读取结果后，最终只返回 JSON 对象：answer 为计算结果。";
 /// Tools only a main agent has.
 const MAIN_ONLY: [&str; 8] = [
-    tools::CREATE,
-    tools::UPDATE,
-    tools::LIST,
-    tools::ASSIGN,
-    tools::LIST_TASKS,
-    tools::CANCEL_TASK,
-    tools::MESSAGE_SUBAGENT,
-    tools::WAIT_UPDATES,
+    desk_agent_protocol::tool_names::SUBAGENT_MANAGE,
+    desk_agent_protocol::tool_names::SUBAGENT_MANAGE,
+    desk_agent_protocol::tool_names::SUBAGENT_LIST,
+    desk_agent_protocol::tool_names::SUBAGENT_MANAGE_TASK,
+    desk_agent_protocol::tool_names::SUBAGENT_LIST,
+    desk_agent_protocol::tool_names::SUBAGENT_MANAGE_TASK,
+    desk_agent_protocol::tool_names::SUBAGENT_MANAGE_TASK,
+    desk_agent_protocol::tool_names::SUBAGENT_WAIT,
 ];
 
 async fn live_database() -> DatabaseConnection {

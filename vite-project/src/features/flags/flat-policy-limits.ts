@@ -131,7 +131,7 @@ export const ADVANCED_FIELDS: readonly FieldSpec[] = [
     { path: 'limits.retrieval.time_hits', min: 1, max: 0xffff_ffff },
     { path: 'limits.retrieval.read_messages', min: 1, max: 0xffff_ffff },
     { path: 'limits.retrieval.search_window_days', min: 1, max: 0xffff_ffff },
-    { path: 'limits.retrieval.search_conversations', min: 1, max: 0xffff_ffff },
+    { path: 'limits.retrieval.max_search_conversations', min: 1, max: 0xffff_ffff },
     { path: 'limits.retrieval.query_candidates', min: 1, max: 0xffff_ffff },
     { path: 'limits.retrieval.relevance_roots', min: 1, max: 0xffff_ffff },
     { path: 'limits.retrieval.fragments_per_root', min: 1, max: 0xffff_ffff },

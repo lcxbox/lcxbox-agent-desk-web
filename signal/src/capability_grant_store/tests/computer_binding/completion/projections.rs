@@ -272,7 +272,7 @@ async fn outlook_projection_preserves_assistive_manual_only_handoff_and_original
         output: Some(ComputerActionOutput::CommunicationHandoff(handoff.clone())),
         ..failed(&plan)
     };
-    let projected = project(&plan, "prepare_outlook_draft", "run-1", "{}", &native)
+    let projected = project(&plan, "draft_prepare_email", "run-1", "{}", &native)
         .unwrap()
         .unwrap();
     assert_eq!(projected.outcome, CapabilityDispatchOutcome::Succeeded);
@@ -295,7 +295,7 @@ async fn outlook_projection_preserves_assistive_manual_only_handoff_and_original
             }
         }
         assert!(
-            project(&plan, "prepare_outlook_draft", "run-1", "{}", &bad).is_err(),
+            project(&plan, "draft_prepare_email", "run-1", "{}", &bad).is_err(),
             "{fault}"
         );
     }

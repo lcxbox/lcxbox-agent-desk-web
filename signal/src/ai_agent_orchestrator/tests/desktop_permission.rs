@@ -25,29 +25,29 @@ use std::{sync::Arc, time::Duration};
 
 #[actix_web::test]
 async fn unselected_desktop_read_requires_owner_approval_and_resumes_over_transport() {
-    run_desktop_case(true, "inspect_desktop_session").await;
+    run_desktop_case(true, "desktop_inspect_session").await;
 }
 
 #[actix_web::test]
 async fn rejected_desktop_permission_resumes_without_reading() {
-    run_desktop_case(false, "inspect_desktop_session").await;
+    run_desktop_case(false, "desktop_inspect_session").await;
 }
 
 #[actix_web::test]
 async fn unselected_semantic_ui_read_resumes_after_owner_approval() {
-    run_desktop_case(true, "inspect_desktop_ui").await;
+    run_desktop_case(true, "desktop_inspect_ui").await;
 }
 
 #[actix_web::test]
 async fn ordinary_followup_reuses_approved_desktop_reads_over_transport() {
-    run_desktop_case_kind(true, "inspect_desktop_ui", true).await;
+    run_desktop_case_kind(true, "desktop_inspect_ui", true).await;
 }
 
 #[actix_web::test]
 async fn automatic_desktop_approval_corrects_extra_field_and_resumes_over_transport() {
     Box::pin(run_desktop_case_with_automatic(
         true,
-        "inspect_desktop_session",
+        "desktop_inspect_session",
         false,
         true,
         false,
@@ -61,7 +61,7 @@ async fn automatic_desktop_approval_corrects_extra_field_and_resumes_over_transp
 async fn selectable_ui_scope_is_reviewed_and_dispatched_on_the_original_signal_device() {
     Box::pin(run_desktop_history_case(
         true,
-        "inspect_desktop_ui",
+        "desktop_inspect_ui",
         false,
         true,
         true,
@@ -171,7 +171,7 @@ async fn run_desktop_history_case(
         tool_reply_with_id(
             "call-proposal",
             read_name,
-            if read_name == "inspect_desktop_ui" { serde_json::json!({"query":"Calendar"}) } else { serde_json::json!({}) },
+            if read_name == "desktop_inspect_ui" { serde_json::json!({"query":"Calendar"}) } else { serde_json::json!({}) },
         ),
         "data: {\"choices\":[{\"delta\":{\"content\":\"object-read-complete\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".into(),
     ];
@@ -184,7 +184,7 @@ async fn run_desktop_history_case(
             2,
             tool_reply(
                 read_name,
-                if read_name == "inspect_desktop_ui" {
+                if read_name == "desktop_inspect_ui" {
                     serde_json::json!({"query":"Calendar"})
                 } else {
                     serde_json::json!({})
@@ -195,7 +195,7 @@ async fn run_desktop_history_case(
     if concrete {
         replies[0] = tool_reply(
             "describe_tools",
-            serde_json::json!({"tool_names":[read_name,"execute_ui_actions"]}),
+            serde_json::json!({"tool_names":[read_name,"desktop_run_ui_actions"]}),
         );
         let ui_input = {
             let mut input = serde_json::json!({
@@ -225,13 +225,13 @@ async fn run_desktop_history_case(
                                 "index": 0,
                                 "id": "call-ui-permission",
                                 "type": "function",
-                                "function": {"name": "execute_ui_actions", "arguments": ui_input.to_string()}
+                                "function": {"name": "desktop_run_ui_actions", "arguments": ui_input.to_string()}
                             },
                             {
                                 "index": 1,
                                 "id": "call-ui-wait",
                                 "type": "function",
-                                "function": {"name": "inspect_desktop_ui", "arguments": wait_input.to_string()}
+                                "function": {"name": "desktop_inspect_ui", "arguments": wait_input.to_string()}
                             }
                         ]
                     }
@@ -241,16 +241,20 @@ async fn run_desktop_history_case(
                 "data: {delta}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\ndata: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":5,\"completion_tokens\":2}}}}\n\ndata: [DONE]\n\n"
             )
         } else {
-            tool_reply_with_id("call-ui-permission", "execute_ui_actions", ui_input.clone())
+            tool_reply_with_id(
+                "call-ui-permission",
+                "desktop_run_ui_actions",
+                ui_input.clone(),
+            )
         };
         replies.insert(at, write_reply);
         if repeats {
-            replies.insert(at + 1, tool_reply("execute_ui_actions", ui_input));
+            replies.insert(at + 1, tool_reply("desktop_run_ui_actions", ui_input));
         }
     }
     if goal_route {
         *replies.last_mut().unwrap() = tool_reply(
-            "control_goal",
+            "goal_control",
             serde_json::json!({"decision":"complete", "message":"object-read-complete"}),
         );
     }
@@ -414,8 +418,8 @@ async fn run_desktop_history_case(
                 capabilities: if concrete {
                     vec![
                         capability.required_capability,
-                        desk_agent_protocol::Capability::DesktopUiActionConfirmed,
-                        desk_agent_protocol::Capability::DesktopSessionInspect,
+                        desk_agent_protocol::Capability::DesktopRunUiActionsConfirmed,
+                        desk_agent_protocol::Capability::DesktopInspectSession,
                     ]
                 } else {
                     vec![capability.required_capability]
@@ -439,7 +443,7 @@ async fn run_desktop_history_case(
                 .collect(),
                 context_references: if same_turn_wait {
                     vec![ComputerUseContextReference {
-                        capability: desk_agent_protocol::Capability::DesktopUiInspect,
+                        capability: desk_agent_protocol::Capability::DesktopInspectUi,
                         object_ref: ObjectRef {
                             object_kind: ObjectKind::DesktopSession,
                             token: "desktop".into(),
@@ -701,7 +705,7 @@ async fn run_desktop_history_case(
             document_preview_page: None,
         };
 
-        if read_name == "inspect_desktop_ui" {
+        if read_name == "desktop_inspect_ui" {
             output.outcome = AgentOutcome::Ok(desk_agent_protocol::OperationOutput::ReadContext(
                 desk_agent_protocol::ReadContextOutput::DesktopUiInspect(UiInspectOutput {
                     retirements: vec![],
@@ -765,7 +769,7 @@ async fn run_desktop_history_case(
         let ui_request = snapshot.permission_requests.last().unwrap();
         assert_eq!(
             ui_request.items[0].tool_name,
-            "execute_ui_actions",
+            "desktop_run_ui_actions",
             "{:?}",
             snapshot
                 .messages
@@ -974,7 +978,7 @@ async fn run_desktop_history_case(
         if same_turn_wait {
             let wait_snap = sessions.read_snapshot(&run_id).await.unwrap().unwrap();
             let wait_perm = wait_snap.permission_requests.last().unwrap();
-            assert_eq!(wait_perm.items[0].tool_name, "inspect_desktop_ui");
+            assert_eq!(wait_perm.items[0].tool_name, "desktop_inspect_ui");
             assert_eq!(
                 wait_perm.items[0].operation_scope,
                 vec![desk_diagnose_core::permission_tools::UI_WAIT_OPERATION.to_string()]
@@ -1164,7 +1168,7 @@ async fn run_desktop_history_case(
         assert_eq!(request["max_tokens"], 128_000);
     }
     let model_body = String::from_utf8_lossy(&bodies[2 + repeated]);
-    if read_name == "inspect_desktop_ui" {
+    if read_name == "desktop_inspect_ui" {
         if concrete {
             assert!(model_body.contains(" n=2 cut=0"));
             assert!(model_body.contains("AXApplication") && model_body.contains("Button"));
@@ -1587,7 +1591,7 @@ fn desktop_permission_flow_fits_production_thread_stack() {
         .stack_size(2 * 1024 * 1024)
         .spawn(|| {
             actix_web::rt::System::new()
-                .block_on(Box::pin(run_desktop_case(true, "inspect_desktop_ui")));
+                .block_on(Box::pin(run_desktop_case(true, "desktop_inspect_ui")));
         })
         .unwrap()
         .join()
@@ -1668,7 +1672,7 @@ fn automatic_concrete_ui_review_fits_production_thread_stack() {
         .spawn(|| {
             actix_web::rt::System::new().block_on(Box::pin(run_desktop_case_with_automatic(
                 true,
-                "inspect_desktop_ui",
+                "desktop_inspect_ui",
                 false,
                 false,
                 true,
@@ -1689,7 +1693,7 @@ fn approved_concrete_ui_dispatch_and_completion_fit_production_thread_stack() {
         .spawn(|| {
             actix_web::rt::System::new().block_on(Box::pin(run_desktop_case_with_automatic(
                 true,
-                "inspect_desktop_ui",
+                "desktop_inspect_ui",
                 false,
                 false,
                 true,
@@ -1710,7 +1714,7 @@ fn verified_concrete_ui_completion_fits_production_thread_stack() {
         .spawn(|| {
             actix_web::rt::System::new().block_on(Box::pin(run_desktop_case_with_automatic(
                 true,
-                "inspect_desktop_ui",
+                "desktop_inspect_ui",
                 false,
                 false,
                 true,
@@ -1765,14 +1769,14 @@ async fn seed_command_history(db: &crate::config::connection::DatabaseConnection
         ),
     };
     let registry = ai_agent_provider_registry().with_command_policy(policy.clone());
-    let capability = registry.capability_for_tool("exec_command").unwrap();
+    let capability = registry.capability_for_tool("command_run").unwrap();
     let provider = registry
         .provider_for_capability(&capability.wire.capability_id)
         .unwrap();
     let txn = db.begin().await.unwrap();
     for index in 0..6 {
         let canonical = desk_diagnose_core::permission_tools::canonical_tool_permission_input_json(
-            "exec_command",
+            "command_run",
             serde_json::json!({"shell":"bash", "command":"printf synthetic", "timeout_ms":1000}),
         )
         .unwrap();
@@ -1785,9 +1789,9 @@ async fn seed_command_history(db: &crate::config::connection::DatabaseConnection
             skill_materialize_confirmation: None,
             item_id: "command".into(),
             provider_id: provider.wire.provider_id.clone(),
-            tool_name: "exec_command".into(),
+            tool_name: "command_run".into(),
             expected_effect: capability.wire.effect,
-            operation_scope: vec!["exec_command".into()],
+            operation_scope: vec!["command_run".into()],
             export_destinations: vec![],
             canonical_input_digest_sha256: Some(format!(
                 "{:x}",
@@ -1895,7 +1899,7 @@ fn isolated_history_stack(test: &str, route: HistoryRoute, approve_concrete: boo
             .spawn(move || {
                 actix_web::rt::System::new().block_on(Box::pin(run_desktop_history_case(
                     true,
-                    "inspect_desktop_ui",
+                    "desktop_inspect_ui",
                     false,
                     false,
                     true,
@@ -1966,7 +1970,7 @@ fn same_turn_ui_write_and_conditional_wait_fits_small_stack() {
             .spawn(move || {
                 actix_web::rt::System::new().block_on(Box::pin(run_desktop_history_case(
                     true,
-                    "inspect_desktop_ui",
+                    "desktop_inspect_ui",
                     false,
                     true,
                     true,

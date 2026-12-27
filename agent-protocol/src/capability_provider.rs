@@ -43,8 +43,8 @@ pub enum CapabilityEffect {
     WriteExternalDraft,
     CaptureScreen,
     InputFallback,
-    ExecuteCommand,
-    LaunchApplication,
+    RunCommand,
+    LaunchApp,
 }
 
 impl CapabilityEffect {
@@ -55,8 +55,8 @@ impl CapabilityEffect {
                 | Self::MutateApplication
                 | Self::WriteExternalDraft
                 | Self::InputFallback
-                | Self::ExecuteCommand
-                | Self::LaunchApplication
+                | Self::RunCommand
+                | Self::LaunchApp
         )
     }
 }
@@ -894,9 +894,9 @@ mod tests {
 
     fn capability(policy: ExecutionPolicy) -> CapabilityWireDescriptor {
         CapabilityWireDescriptor {
-            capability_id: "desktop.session.inspect".into(),
-            tool_name: "inspect_desktop_session".into(),
-            display_name_key: "agent.capability.desktopSession".into(),
+            capability_id: "desktop.inspect.session".into(),
+            tool_name: crate::tool_names::DESKTOP_INSPECT_SESSION.into(),
+            display_name_key: "agent.capability.desktop_inspect_session".into(),
             input_schema_version: 1,
             output_schema_version: 1,
             effect: CapabilityEffect::ReadDevice,
@@ -933,7 +933,8 @@ mod tests {
     #[test]
     fn effect_set_contains_all_mutating_authorities_as_side_effects() {
         assert!(CapabilityEffect::WriteExternalDraft.is_side_effecting());
-        assert!(CapabilityEffect::ExecuteCommand.is_side_effecting());
+        assert!(CapabilityEffect::RunCommand.is_side_effecting());
+        assert!(CapabilityEffect::LaunchApp.is_side_effecting());
         assert!(!CapabilityEffect::ReadDevice.is_side_effecting());
         assert!(serde_json::from_str::<CapabilityEffect>("\"future_effect\"").is_err());
     }
@@ -970,11 +971,11 @@ mod tests {
     fn provider_rejects_duplicate_tool_names() {
         let first = capability(ExecutionPolicy::InlineOnly);
         let mut second = first.clone();
-        second.capability_id = "desktop.ui.inspect".into();
+        second.capability_id = "desktop.inspect.ui".into();
         let provider = ProviderWireDescriptor {
             schema_version: CAPABILITY_PROVIDER_SCHEMA_VERSION,
-            provider_id: "desktop".into(),
-            display_name_key: "agent.provider.desktop".into(),
+            provider_id: "desktop.ui".into(),
+            display_name_key: "agent.provider.desktop.ui".into(),
             provider_version: 1,
             capabilities: vec![first, second],
         };
@@ -988,8 +989,8 @@ mod tests {
     fn ready_requires_all_prerequisites_and_no_reason() {
         let readiness = CapabilityReadinessReport {
             schema_version: CAPABILITY_PROVIDER_SCHEMA_VERSION,
-            provider_id: "desktop".into(),
-            capability_id: "desktop.ui.inspect".into(),
+            provider_id: "desktop.ui".into(),
+            capability_id: "desktop.inspect.ui".into(),
             adapter_id: Some("windows.uia".into()),
             adapter_version: Some("1".into()),
             revision: 1,

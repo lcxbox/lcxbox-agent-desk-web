@@ -117,7 +117,7 @@ describe('native file receipts', () => {
         const args = JSON.stringify({ file_result_call_id: 'read', expected_sha256: 'a'.repeat(64),
             change: { kind: 'edit', edits: [{ old_text: 'port = 80', new_text: 'port = 8080', replace_all: false }] } });
         const text = JSON.stringify(mutation(true, 'update'));
-        const { container } = render(<AgentCommandResult text={text} tool={{ callId: 'call', name: 'update_text_file', argumentsJson: args } as never} />);
+        const { container } = render(<AgentCommandResult text={text} tool={{ callId: 'call', name: 'file_update_text', argumentsJson: args } as never} />);
         expect(container.querySelector('pre[data-diff="removed"]')?.textContent).toBe('port = 80');
         expect(container.querySelector('pre[data-diff="added"] mark')?.textContent).toBe('8080');
         expect(container.textContent).toContain('pages.aiAgent.fileReceipt.restorable');

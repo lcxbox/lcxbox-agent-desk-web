@@ -632,8 +632,8 @@ async fn a_device_bound_activation_keeps_its_frozen_read_scope() {
     // The read tool was enabled only after the message was queued.
     let mut frozen = main_request::FrozenRequestInput::decode(&row).unwrap();
     let enabled_later = [
-        desk_diagnose_core::web_research::WEB_SEARCH_TOOL_NAME,
-        desk_diagnose_core::web_research::WEB_FETCH_TOOL_NAME,
+        desk_agent_protocol::tool_names::WEB_SEARCH,
+        desk_agent_protocol::tool_names::WEB_FETCH_PAGE,
     ]
     .into_iter()
     .find(|name| frozen.reads.tool_names.iter().any(|tool| tool == name))
@@ -864,17 +864,17 @@ fn the_frozen_read_cap_keeps_planning_desktop_reads() {
             .find(|tool| tool.name() == name)
             .unwrap_or_else(|| panic!("{name} is registered"))
     };
-    let recorded = vec![desk_diagnose_core::web_research::WEB_FETCH_TOOL_NAME.to_string()];
+    let recorded = vec![desk_agent_protocol::tool_names::WEB_FETCH_PAGE.to_string()];
     assert!(crate::ai_agent_orchestrator::exposed_for_frozen_reads(
-        tool(desk_diagnose_core::web_research::WEB_FETCH_TOOL_NAME),
+        tool(desk_agent_protocol::tool_names::WEB_FETCH_PAGE),
         &recorded
     ));
     assert!(!crate::ai_agent_orchestrator::exposed_for_frozen_reads(
-        tool(desk_diagnose_core::web_research::WEB_SEARCH_TOOL_NAME),
+        tool(desk_agent_protocol::tool_names::WEB_SEARCH),
         &recorded
     ));
     assert!(crate::ai_agent_orchestrator::exposed_for_frozen_reads(
-        tool("read_current_screen"),
+        tool("desktop_capture_screen"),
         &recorded
     ));
 }

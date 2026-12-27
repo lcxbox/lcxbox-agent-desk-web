@@ -51,7 +51,7 @@ async fn read_page(
         &desk_diagnose_core::ai_agent::ai_agent_provider_registry(),
         &desk_diagnose_core::chat::ToolCall {
             id: "fetch".into(),
-            name: desk_diagnose_core::web_research::WEB_FETCH_TOOL_NAME.into(),
+            name: desk_agent_protocol::tool_names::WEB_FETCH_PAGE.into(),
             arguments_json: r#"{"url":"https://example.com/docs"}"#.into(),
         },
         &ToolRunOutput {
@@ -356,7 +356,7 @@ fn redirects_allow_same_host_protocols_and_ports_but_reject_other_authority() {
     let validated = desk_diagnose_core::web_research::validate_fetch_arguments(
         &desk_diagnose_core::chat::ToolCall {
             id: "fetch".into(),
-            name: desk_diagnose_core::web_research::WEB_FETCH_TOOL_NAME.into(),
+            name: desk_agent_protocol::tool_names::WEB_FETCH_PAGE.into(),
             arguments_json: r#"{"url":"https://example.com/docs"}"#.into(),
         },
     )

@@ -207,7 +207,7 @@ impl ConversationSearchRequest {
             limits.relevance_hits
         };
         if self.limit > maximum
-            || self.conversation_ids.len() > limits.search_conversations as usize
+            || self.conversation_ids.len() > limits.max_search_conversations as usize
         {
             return Err("invalid agent history search".into());
         }

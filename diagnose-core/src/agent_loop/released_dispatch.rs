@@ -280,7 +280,7 @@ fn record_failure<F: FnMut() -> String>(
     // A background command may already hold its durable task id: the failed
     // turn's recovery answers its call from that record, keeping the task
     // running, or closes it as not executed when nothing was dispatched.
-    if call.name == crate::exec_tools::EXEC_TOOL_NAME
+    if call.name == crate::tool_names::COMMAND_RUN
         && crate::exec_tools::call_run_mode(call).is_background()
         && recovers_failed_turn(session)
     {
@@ -483,8 +483,7 @@ pub(super) async fn dispatch<F: FnMut() -> String>(
         } else {
             0
         },
-        (call.name == crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL)
-            .then_some(request_id),
+        (call.name == crate::tool_names::FILE_RESTORE_CHANGES).then_some(request_id),
     );
     let resolved = match resolved {
         Ok(resolved)
@@ -939,7 +938,7 @@ mod tests {
 
     #[test]
     fn a_release_that_never_ran_is_closed_once_and_frees_the_slot() {
-        let mut session = session_with_call("read_text_file");
+        let mut session = session_with_call("file_read_text");
         session.input_revision = 1;
         session.pause_for_permission(crate::session::AwaitingPermission {
             tool_call_id: "call".into(),
@@ -961,7 +960,7 @@ mod tests {
     fn a_failed_released_read_reports_its_error_and_a_write_an_unknown_outcome() {
         let call = crate::chat::ToolCall {
             id: "call".into(),
-            name: "read_text_file".into(),
+            name: "file_read_text".into(),
             arguments_json: "{}".into(),
         };
         let mut ids = 0;
@@ -970,8 +969,8 @@ mod tests {
             format!("m{ids}")
         };
 
-        let mut read = session_with_call("read_text_file");
-        let exposed = tool("read_text_file", ToolEffect::ReadOnly);
+        let mut read = session_with_call("file_read_text");
+        let exposed = tool("file_read_text", ToolEffect::ReadOnly);
         record_failure(
             &mut read,
             &[&exposed],
@@ -991,8 +990,8 @@ mod tests {
         );
 
         // A write may have taken effect: never report it as a plain failure.
-        let mut write = session_with_call("read_text_file");
-        let exposed = tool("read_text_file", ToolEffect::Mutating);
+        let mut write = session_with_call("file_read_text");
+        let exposed = tool("file_read_text", ToolEffect::Mutating);
         record_failure(
             &mut write,
             &[&exposed],
@@ -1006,7 +1005,7 @@ mod tests {
         assert_eq!(results(&write), [crate::session::RECOVER_OUTCOME_UNKNOWN]);
 
         // A call no longer exposed was handled by dispatch itself.
-        let mut gone = session_with_call("read_text_file");
+        let mut gone = session_with_call("file_read_text");
         record_failure(
             &mut gone,
             &[],
@@ -1027,7 +1026,7 @@ mod tests {
     fn a_failed_released_background_command_is_left_to_turn_recovery() {
         let command = |background: bool| crate::chat::ToolCall {
             id: "call".into(),
-            name: crate::exec_tools::EXEC_TOOL_NAME.into(),
+            name: crate::tool_names::COMMAND_RUN.into(),
             arguments_json: serde_json::json!({
                 "shell": "bash",
                 "command": "npm run dev",
@@ -1035,7 +1034,7 @@ mod tests {
             })
             .to_string(),
         };
-        let exposed = tool(crate::exec_tools::EXEC_TOOL_NAME, ToolEffect::Mutating);
+        let exposed = tool(crate::tool_names::COMMAND_RUN, ToolEffect::Mutating);
         let mut ids = 0;
         let mut mint = || {
             ids += 1;
@@ -1054,16 +1053,16 @@ mod tests {
             .unwrap();
         };
 
-        let mut service = session_with_call(crate::exec_tools::EXEC_TOOL_NAME);
+        let mut service = session_with_call(crate::tool_names::COMMAND_RUN);
         fail(&mut service, true);
         assert!(results(&service).is_empty());
         assert_eq!(service.unclosed_tool_call_ids(), ["call"]);
 
-        let mut short = session_with_call(crate::exec_tools::EXEC_TOOL_NAME);
+        let mut short = session_with_call(crate::tool_names::COMMAND_RUN);
         fail(&mut short, false);
         assert_eq!(results(&short), [crate::session::RECOVER_OUTCOME_UNKNOWN]);
 
-        let mut goal = session_with_call(crate::exec_tools::EXEC_TOOL_NAME);
+        let mut goal = session_with_call(crate::tool_names::COMMAND_RUN);
         goal.trigger_origin = crate::session::TriggerOrigin::GoalContinuation;
         fail(&mut goal, true);
         assert_eq!(results(&goal), [crate::session::RECOVER_OUTCOME_UNKNOWN]);
@@ -1129,7 +1128,7 @@ mod tests {
             Some(ApprovalReasonCode::ExceedsTask)
         );
 
-        let mut session = session_with_call("read_text_file");
+        let mut session = session_with_call("file_read_text");
         session.input_revision = 1;
         let registry = crate::ai_agent::ai_agent_provider_registry();
         let mut req = crate::permission_tools::build_permission_request(
@@ -1139,7 +1138,7 @@ mod tests {
                 arguments_json: serde_json::json!({
                     "items": [{
                         "item_id": "call",
-                        "tool_name": "read_current_screen",
+                        "tool_name": "desktop_capture_screen",
                         "exact_input": {"display": "main"},
                         "suggested_max_uses": 1,
                         "reason": "Inspect"
@@ -1217,7 +1216,7 @@ mod tests {
 
         let wait_call = |id: &str, device: Option<&str>| ToolCall {
             id: id.into(),
-            name: crate::tool_names::INSPECT_DESKTOP_UI.into(),
+            name: crate::tool_names::DESKTOP_INSPECT_UI.into(),
             arguments_json: match device {
                 Some(dev) => {
                     serde_json::json!({"target_ref": dev, "wait": {"kind": "unique_match"}})
@@ -1228,12 +1227,12 @@ mod tests {
         };
         let ui_write = |id: &str| ToolCall {
             id: id.into(),
-            name: "execute_ui_actions".into(),
+            name: "desktop_run_ui_actions".into(),
             arguments_json: "{}".into(),
         };
         let plain_read = |id: &str| ToolCall {
             id: id.into(),
-            name: "inspect_desktop_session".into(),
+            name: "desktop_inspect_session".into(),
             arguments_json: "{}".into(),
         };
 

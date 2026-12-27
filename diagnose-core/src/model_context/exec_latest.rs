@@ -75,12 +75,7 @@ pub(crate) fn select(
     allow_retirement: bool,
 ) -> Vec<ActiveReplacement> {
     let mut changes = Vec::new();
-    if !allow_retirement
-        || !view
-            .messages
-            .iter()
-            .any(|m| name(m) == Some("exec_command"))
-    {
+    if !allow_retirement || !view.messages.iter().any(|m| name(m) == Some("command_run")) {
         return changes;
     }
     let Ok(groups) = group_messages_for_policy(&view.messages, policy) else {
@@ -96,7 +91,7 @@ pub(crate) fn select(
     for m in &view.messages {
         if m.role == ChatRole::Assistant {
             for c in &m.tool_calls {
-                if c.name == "exec_command" {
+                if c.name == "command_run" {
                     calls.insert(c.id.as_str(), c);
                 }
             }
@@ -115,7 +110,7 @@ pub(crate) fn select(
         for m in batch
             .iter()
             .rev()
-            .filter(|m| name(m) == Some("exec_command"))
+            .filter(|m| name(m) == Some("command_run"))
         {
             if !eligible(m) || !locator_ids.contains(m.message_id.as_str()) {
                 continue;
@@ -209,7 +204,7 @@ mod tests {
             },
             provenance: desk_agent_protocol::data_lineage::DataProvenance {
                 source_provider_id: "p".into(),
-                source_tool_name: "exec_command".into(),
+                source_tool_name: "command_run".into(),
                 source_object_id: Some("dev1:c1".into()),
                 source_envelope_ids: vec![],
             },
@@ -222,7 +217,7 @@ mod tests {
         });
         let call = |args: &str| ToolCallRef {
             id: "c1".into(),
-            name: "exec_command".into(),
+            name: "command_run".into(),
             arguments_json: args.into(),
         };
         let k_none = command_key(&msg, &call(r#"{"command":"cargo test"}"#)).unwrap();
@@ -274,7 +269,7 @@ mod tests {
                 "",
                 vec![ToolCallRef {
                     id: cid.clone(),
-                    name: "exec_command".into(),
+                    name: "command_run".into(),
                     arguments_json: args.into(),
                 }],
                 crate::replay::ReplayDisposition::NotRequired {
@@ -324,7 +319,7 @@ mod tests {
                 },
                 provenance: desk_agent_protocol::data_lineage::DataProvenance {
                     source_provider_id: "p".into(),
-                    source_tool_name: "exec_command".into(),
+                    source_tool_name: "command_run".into(),
                     source_object_id: Some(format!("dev1:{cid}")),
                     source_envelope_ids: vec![],
                 },

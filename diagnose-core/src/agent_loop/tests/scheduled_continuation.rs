@@ -191,7 +191,7 @@ async fn exercise_preclaimed(permission: bool) {
         session.permission_requests.push(serde_json::from_value(serde_json::json!({
             "schema_version":crate::dynamic_run::PERMISSION_REQUEST_SCHEMA_VERSION, "request_id":"decision", "input_revision":1,
             "state":"denied", "created_at":"2026-09-06T00:00:00Z", "items":[{
-                "item_id":"read", "provider_id":"desktop.session", "tool_name":"inspect_desktop_session",
+                "item_id":"read", "provider_id":"desktop.session", "tool_name":"desktop_inspect_session",
                 "expected_effect":"read_device", "resource_scope":["target:current_device"],
                 "operation_scope":["observe"], "suggested_max_uses":1, "reason":"Inspect current device"
             }]
@@ -442,7 +442,7 @@ async fn lease_loss_during_model_response_cannot_dispatch_its_tool_proposal() {
         calls: Rc::new(RefCell::new(vec![])),
         reply: "unused".into(),
     };
-    let registry = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let registry = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "2026-09-06T00:00:01Z".to_string();
     let scheduled_model = ScheduledModel(&model);
     let mut deps = deps(&mem, &scheduled_model, &tools, &registry, &clock);
@@ -516,7 +516,7 @@ async fn lease_loss_between_tools_closes_unexecuted_calls_without_dispatching_th
         calls: Cell::new(0),
         heartbeat: &heartbeat,
     };
-    let registry = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let registry = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "2026-09-06T00:00:01Z".to_string();
     let scheduled_model = ScheduledModel(&model);
     let mut deps = deps(&mem, &scheduled_model, &tools, &registry, &clock);
@@ -792,8 +792,8 @@ async fn a_scheduled_turn_that_runs_out_of_steps_fails_with_its_reason() {
         reply: "observed".into(),
     };
     let registry = vec![
-        read_tool("sysinfo", Capability::SystemInfo),
-        read_tool("logs", Capability::ContainerLogs),
+        read_tool("sysinfo", Capability::SystemReadInfo),
+        read_tool("logs", Capability::SystemReadContainerLogs),
     ];
     let clock = || "2026-09-06T00:00:01Z".to_string();
     let heartbeat = ScheduledHeartbeat {
@@ -897,7 +897,7 @@ async fn every_request_of_a_bound_turn_ends_with_the_current_run_context() {
         calls: Rc::new(RefCell::new(vec![])),
         reply: "observed".into(),
     };
-    let registry = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let registry = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "2026-09-06T00:00:01Z".to_string();
     let heartbeat = ScheduledHeartbeat {
         healthy: Cell::new(true),

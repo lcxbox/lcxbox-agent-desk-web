@@ -756,7 +756,7 @@ mod wait_tests {
         };
         let projected = project_reported(
             &bg_plan,
-            "send_background_input",
+            "desktop_send_background_input",
             "run-1",
             "{}",
             &bg_completed,
@@ -785,7 +785,7 @@ mod wait_tests {
         assert!(
             project_reported(
                 &ui_plan,
-                "execute_ui_actions",
+                "desktop_run_ui_actions",
                 "run-1",
                 "{}",
                 &oversized_ui_completed,

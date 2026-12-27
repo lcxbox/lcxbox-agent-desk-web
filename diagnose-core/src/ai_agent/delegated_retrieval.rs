@@ -266,7 +266,6 @@ mod tests {
         for denied in [
             ToolEffect::GoalOpenPlanning,
             ToolEffect::GoalControl,
-            ToolEffect::SubAgentPlanning,
             ToolEffect::SubAgentControl,
         ] {
             assert!(!child.agent_role.allows_effect(denied), "{denied:?}");

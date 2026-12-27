@@ -504,7 +504,7 @@ impl SignalCapabilityGrantStore {
         };
         let (work_status, outbox_status, result) = if let Some(projection) = projection {
             let directory_registration = if payload.tool_name
-                == desk_diagnose_core::work_directory::TOOL
+                == desk_agent_protocol::tool_names::DIRECTORY_CREATE
                 && work.status == CAPABILITY_WORK_DISPATCHING
                 && outbox.state == DISPATCH_OUTBOX_SENDING
                 && record.unknown.is_none()

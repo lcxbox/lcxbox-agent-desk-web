@@ -32,7 +32,7 @@ pub async fn test_connection(config: &SearchConfig) -> Result<SearchTestResult, 
     let started = std::time::Instant::now();
     let call = desk_diagnose_core::chat::ToolCall {
         id: uuid::Uuid::new_v4().to_string(),
-        name: desk_diagnose_core::web_research::WEB_SEARCH_TOOL_NAME.into(),
+        name: desk_agent_protocol::tool_names::WEB_SEARCH.into(),
         arguments_json: serde_json::json!({"query": CONNECTION_TEST_QUERY, "max_results": 1})
             .to_string(),
     };
@@ -504,7 +504,7 @@ mod tests {
     fn call(arguments: serde_json::Value) -> ToolCall {
         ToolCall {
             id: "search-1".into(),
-            name: desk_diagnose_core::web_research::WEB_SEARCH_TOOL_NAME.into(),
+            name: desk_agent_protocol::tool_names::WEB_SEARCH.into(),
             arguments_json: arguments.to_string(),
         }
     }

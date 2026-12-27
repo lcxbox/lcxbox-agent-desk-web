@@ -479,7 +479,10 @@ mod tests {
             }],
             next_steps: vec!["Decide whether to stop the conflicting service".into()],
             missing_info: vec![],
-            collected: vec!["network.ports".into(), "process.list".into()],
+            collected: vec![
+                "system.list.network_ports".into(),
+                "system.list.processes".into(),
+            ],
         }
     }
 
@@ -560,11 +563,18 @@ mod tests {
         let config = unbounded_config();
         let frames = [
             DiagnoseEvent::turn_started("req_1", 0, "turn-1"),
-            DiagnoseEvent::tool_started("req_1", 1, "read_system_info", "c1", false, "{}"),
+            DiagnoseEvent::tool_started(
+                "req_1",
+                1,
+                crate::tool_names::SYSTEM_READ_INFO,
+                "c1",
+                false,
+                "{}",
+            ),
             DiagnoseEvent::tool_started(
                 "req_1",
                 2,
-                "exec_command",
+                crate::tool_names::COMMAND_RUN,
                 "c2",
                 true,
                 r#"{"command":"uptime"}"#,
@@ -604,7 +614,7 @@ mod tests {
         let exec = DiagnoseEvent::tool_started(
             "r",
             0,
-            "exec_command",
+            crate::tool_names::COMMAND_RUN,
             "c",
             true,
             r#"{"command":"uptime"}"#,

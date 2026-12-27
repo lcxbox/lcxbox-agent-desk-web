@@ -42,7 +42,7 @@ impl DenialKeys {
         // The terminal reader uses the server-issued attachment id as its item id.
         let terminal = match &candidate.source {
             ApprovalSource::PermissionItem { item_id, .. }
-                if candidate.tool_name == "read_terminal_output" =>
+                if candidate.tool_name == "terminal_read_output" =>
             {
                 Some(item_id)
             }
@@ -203,7 +203,7 @@ mod tests {
     }
     fn keys(mut steps: Vec<Value>) -> DenialKeys {
         let mut candidate = super::super::tests::candidate();
-        candidate.tool_name = "send_background_input".into();
+        candidate.tool_name = "desktop_send_background_input".into();
         candidate.input_kind = ApprovalInputKind::ConcreteCall;
         let mut action = steps.remove(0);
         action["remaining_steps"] = json!(steps);
@@ -256,7 +256,7 @@ mod tests {
             DenialKeys::from_action(candidate, "turn", "device")
         };
         for (tool, kind) in [
-            ("read_text_file", "file"),
+            ("file_read_text", "file"),
             ("inspect_browser", "browser_surface"),
             ("inspect_document", "document"),
         ] {
@@ -269,7 +269,7 @@ mod tests {
             candidate.action_json = version("new");
             assert_ne!(first, identity(&candidate));
         }
-        candidate.tool_name = "read_terminal_output".into();
+        candidate.tool_name = "terminal_read_output".into();
         candidate.action_json = "{}".into();
         let terminal = identity(&candidate);
         candidate.source = ApprovalSource::PermissionItem {
@@ -306,7 +306,7 @@ mod tests {
     #[test]
     fn ui_denial_keys_distinguish_actions_and_merge_equivalent_application_scopes() {
         let mut candidate = super::super::tests::candidate();
-        candidate.tool_name = "execute_ui_actions".into();
+        candidate.tool_name = "desktop_run_ui_actions".into();
         let app = json!({"token":"a","object_kind":"application","snapshot_id":"worker-1"});
         let identity = |candidate: &ApprovalReviewCandidate| {
             DenialKeys::from_action(candidate, "turn", "device")
@@ -353,7 +353,7 @@ mod tests {
         candidate.source = ApprovalSource::GoalProposal {
             request_id: "r1".into(),
         };
-        candidate.tool_name = "request_goal".into();
+        candidate.tool_name = "goal_request".into();
         let identity = |candidate: &ApprovalReviewCandidate| {
             DenialKeys::from_action(candidate, "turn", "device")
         };

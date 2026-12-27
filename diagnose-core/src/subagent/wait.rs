@@ -120,9 +120,9 @@ pub fn resolve(
         .ok_or_else(|| invalid("the wait receipt is unlabelled"))?;
     let text = wait.receipt_text(status);
     let tool = match wait.target {
-        WaitTarget::SkillFork { .. } => crate::skills::LOAD_TOOL,
-        WaitTarget::Updates { .. } => super::tools::WAIT_UPDATES,
-        WaitTarget::Device { .. } => super::tools::WAIT_DEVICE,
+        WaitTarget::SkillFork { .. } => crate::tool_names::SKILL_LOAD,
+        WaitTarget::Updates { .. } => crate::tool_names::SUBAGENT_WAIT,
+        WaitTarget::Device { .. } => crate::tool_names::SUBAGENT_WAIT_DEVICE,
     };
     let resolved_id = format!("{}-resolved", wait.wait_id);
     let resolved =
@@ -281,7 +281,7 @@ mod tests {
             "",
             vec![crate::chat::ToolCallRef {
                 id: w.tool_call_id.clone(),
-                name: super::super::tools::WAIT_UPDATES.into(),
+                name: crate::tool_names::SUBAGENT_WAIT.into(),
                 arguments_json: "{}".into(),
             }],
             ReplayDisposition::NotRequired {
@@ -289,7 +289,7 @@ mod tests {
             },
         );
         call.set_label(Some(issuing_env.clone()));
-        let receipt = pending_receipt(&w, super::super::tools::WAIT_UPDATES, &issuing_env).unwrap();
+        let receipt = pending_receipt(&w, crate::tool_names::SUBAGENT_WAIT, &issuing_env).unwrap();
         session.conversation = vec![issuing, call, receipt.clone()];
         session.subagent_wait = Some(w);
 

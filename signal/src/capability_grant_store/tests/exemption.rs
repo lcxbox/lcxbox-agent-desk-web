@@ -37,7 +37,7 @@ async fn insert_command_session(db: &DatabaseConnection, recorded: bool) {
         "",
         vec![ToolCallRef {
             id: "c1".into(),
-            name: "exec_command".into(),
+            name: "command_run".into(),
             arguments_json: CANONICAL.into(),
         }],
     ));
@@ -84,11 +84,11 @@ fn command_request<'a>(
             surface: ProductSurface::OssPersonalOwner,
             target_device_id: "device-1",
             target_session_id: None,
-            provider_id: "system.command",
+            provider_id: "command.exec",
             capability_id: "system.command.exec",
-            tool_name: "exec_command",
+            tool_name: "command_run",
             tool_schema_version: 1,
-            effect: CapabilityEffect::ExecuteCommand,
+            effect: CapabilityEffect::RunCommand,
             risk_tier: CapabilityRiskTier::R3,
             resource_scope: resources,
             operation_scope: operations,
@@ -132,7 +132,7 @@ async fn a_recorded_call_issues_its_own_grant_once_and_replays_it() {
     let confirmation = confirmation();
     let digest = confirmation.canonical_input_digest_sha256.clone();
     let resources = confirmation.resource_scope().unwrap();
-    let operations = vec!["exec_command".to_string()];
+    let operations = vec!["command_run".to_string()];
     let call_id = desk_diagnose_core::native_ids::background_action("run-1", "turn-1", "c1");
     let grant_id = exemption_grant::identity("run-1", &call_id);
     let request = || command_request(&call_id, &grant_id, &digest, &resources, &operations);
@@ -207,7 +207,7 @@ async fn a_call_without_its_record_or_own_id_gets_no_grant() {
     let confirmation = confirmation();
     let digest = confirmation.canonical_input_digest_sha256.clone();
     let resources = confirmation.resource_scope().unwrap();
-    let operations = vec!["exec_command".to_string()];
+    let operations = vec!["command_run".to_string()];
     let call_id = desk_diagnose_core::native_ids::background_action("run-1", "turn-1", "c1");
     let grant_id = exemption_grant::identity("run-1", &call_id);
     assert!(
@@ -460,7 +460,7 @@ async fn unprepared(db: DatabaseConnection, source: Source) -> Selected {
         "",
         vec![ToolCallRef {
             id: "c1".into(),
-            name: "exec_command".into(),
+            name: "command_run".into(),
             arguments_json: arguments,
         }],
     );
@@ -523,7 +523,7 @@ async fn unprepared(db: DatabaseConnection, source: Source) -> Selected {
         call_id,
         digest: confirmation.canonical_input_digest_sha256.clone(),
         resources: confirmation.resource_scope().unwrap(),
-        operations: vec!["exec_command".into()],
+        operations: vec!["command_run".into()],
     }
 }
 

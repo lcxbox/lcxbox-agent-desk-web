@@ -2,8 +2,7 @@ use super::delegation_budget::BudgetSessions;
 use super::*;
 use crate::external_tools::{IssueAccess, IssueTarget};
 use crate::issue_reply::{
-    PREPARE_TOOL_NAME, ReplyGeneration, ReplyGenerationInput, ReplyOrigin, ReplyPublication,
-    ReplyToolReceipt,
+    ReplyGeneration, ReplyGenerationInput, ReplyOrigin, ReplyPublication, ReplyToolReceipt,
 };
 
 fn access() -> IssueAccess {
@@ -93,7 +92,7 @@ impl ToolSeam for PublishingTools {
     ) -> Result<Vec<IssueAccess>, AgentError> {
         Ok(vec![access()])
     }
-    async fn prepare_issue_reply(
+    async fn issue_prepare_reply(
         &self,
         session: &PersistedAgentSession,
         call: &ToolCall,
@@ -116,7 +115,7 @@ impl ToolSeam for PublishingTools {
         }
         let read = ToolCall {
             id: format!("{}-source", call.id),
-            name: crate::external_tools::TOOL_NAME.into(),
+            name: crate::tool_names::ISSUE_READ.into(),
             arguments_json:
                 serde_json::json!({"tool_ref":issue.tool_ref(),"args":{"method":"get"}}).to_string(),
         };
@@ -193,7 +192,7 @@ async fn publication_uses_original_physical_budget_and_replay_skips_generation()
             deny_publication: denied,
             ..Default::default()
         };
-        let mut first = tool_use("publish-1", PREPARE_TOOL_NAME);
+        let mut first = tool_use("publish-1", crate::tool_names::ISSUE_PREPARE_REPLY);
         first.tool_calls[0].arguments_json =
             serde_json::json!({"tool_ref":access().tool_ref()}).to_string();
         let turns = if existing || denied {
@@ -255,7 +254,7 @@ async fn publication_uses_original_physical_budget_and_replay_skips_generation()
             requests[0]
                 .tools
                 .iter()
-                .any(|t| t.name == PREPARE_TOOL_NAME)
+                .any(|t| t.name == crate::tool_names::ISSUE_PREPARE_REPLY)
         );
         assert_eq!(
             requests.iter().filter(|r| r.issue_reply.is_some()).count(),
@@ -331,7 +330,7 @@ fn publication_exposure_and_arguments_use_the_same_role_boundary() {
     assert!(
         crate::registry::lookup_for_session(
             std::slice::from_ref(&tool),
-            PREPARE_TOOL_NAME,
+            crate::tool_names::ISSUE_PREPARE_REPLY,
             &session
         )
         .is_some()
@@ -344,7 +343,7 @@ fn publication_exposure_and_arguments_use_the_same_role_boundary() {
     assert!(
         crate::registry::lookup_for_session(
             std::slice::from_ref(&tool),
-            PREPARE_TOOL_NAME,
+            crate::tool_names::ISSUE_PREPARE_REPLY,
             &session
         )
         .is_none()
@@ -357,7 +356,7 @@ fn publication_exposure_and_arguments_use_the_same_role_boundary() {
     ] {
         let call = ToolCall {
             id: "publish-1".into(),
-            name: PREPARE_TOOL_NAME.into(),
+            name: crate::tool_names::ISSUE_PREPARE_REPLY.into(),
             arguments_json: args.to_string(),
         };
         assert!(crate::issue_reply::resolve(std::slice::from_ref(&access), &call).is_err());
@@ -369,7 +368,7 @@ async fn incomplete_generation_and_content_rejection_never_freeze_a_comment() {
     use desk_agent_protocol::content_safety::{ContentSafetyDecision, ContentSafetyStage};
     for case in 0..4 {
         let sessions = BudgetSessions::default();
-        let mut first = tool_use("publish-1", PREPARE_TOOL_NAME);
+        let mut first = tool_use("publish-1", crate::tool_names::ISSUE_PREPARE_REPLY);
         first.tool_calls[0].arguments_json =
             serde_json::json!({"tool_ref":access().tool_ref()}).to_string();
         let mut reply = answer("PUBLICATION_TEXT");
@@ -460,7 +459,7 @@ async fn forged_coordinator_publication_never_reaches_the_generation_port() {
     initial.focus_epoch.input_revision = 1;
     input.conversation_id = initial.conversation_id.clone();
     *sessions.sessions.inner.borrow_mut() = Some(initial);
-    let mut forged = tool_use("publish-1", PREPARE_TOOL_NAME);
+    let mut forged = tool_use("publish-1", crate::tool_names::ISSUE_PREPARE_REPLY);
     forged.tool_calls[0].arguments_json =
         serde_json::json!({"tool_ref":access().tool_ref()}).to_string();
     let model = PublishingModel {
@@ -494,7 +493,7 @@ async fn forged_coordinator_publication_never_reaches_the_generation_port() {
         request
             .tools
             .iter()
-            .all(|tool| tool.name != PREPARE_TOOL_NAME)
+            .all(|tool| tool.name != crate::tool_names::ISSUE_PREPARE_REPLY)
             && request.issue_reply.is_none()
     }));
 }
@@ -522,7 +521,7 @@ async fn a_worker_cannot_generate_without_its_durable_original_budget() {
     session.agent_role = crate::subagent::AgentRole::subagent_for_test("root");
     let call = ToolCall {
         id: "publish-1".into(),
-        name: PREPARE_TOOL_NAME.into(),
+        name: crate::tool_names::ISSUE_PREPARE_REPLY.into(),
         arguments_json: serde_json::json!({"tool_ref":access().tool_ref()}).to_string(),
     };
     let error = super::super::issue_reply::run(&deps, &mut session, &call)

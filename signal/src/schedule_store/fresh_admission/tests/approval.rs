@@ -16,7 +16,7 @@ use desk_diagnose_core::{
 };
 
 const HELD_CALL: &str = "held-call";
-const TOOL: &str = desk_diagnose_core::command_confirmation::COMMAND_TOOL;
+const TOOL: &str = desk_agent_protocol::tool_names::COMMAND_RUN;
 
 #[actix_web::test]
 async fn approved_fresh_task_claim_releases_the_held_call_for_the_server_to_run() {

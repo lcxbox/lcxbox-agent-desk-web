@@ -412,7 +412,7 @@ pub fn build_permission_grants(
             .registry
             .provider(&requested.provider_id)
             .ok_or_else(|| internal("approved permission Provider is no longer registered"))?;
-        if requested.tool_name == "launch_application" {
+        if requested.tool_name == "app_launch" {
             let binding = requested.launch_confirmation.as_ref().ok_or_else(|| {
                 internal("application identity is missing; request permission again")
             })?;
@@ -455,7 +455,7 @@ pub fn build_permission_grants(
                     session.input_revision,
                 )?;
         }
-        if requested.tool_name == crate::tool_names::MATERIALIZE_SKILL_BUNDLE {
+        if requested.tool_name == crate::tool_names::SKILL_MATERIALIZE_BUNDLE {
             let confirmation = requested
                 .skill_materialize_confirmation
                 .as_ref()
@@ -467,7 +467,7 @@ pub fn build_permission_grants(
             })?;
             if *max_uses != 1 {
                 return Err(internal(
-                    "materialize_skill_bundle requires a single-use exact approval",
+                    "skill_materialize_bundle requires a single-use exact approval",
                 ));
             }
             let call = crate::chat::ToolCall {
@@ -476,7 +476,7 @@ pub fn build_permission_grants(
                 arguments_json: requested
                     .canonical_input_json
                     .clone()
-                    .ok_or_else(|| internal("materialize_skill_bundle requires exact input"))?,
+                    .ok_or_else(|| internal("skill_materialize_bundle requires exact input"))?,
             };
             let dir = crate::file_scope::select_device_directory(
                 session,
@@ -616,7 +616,7 @@ pub fn build_permission_grants(
                 .or_else(|| original.object_attachments.first())
                 .and_then(|object| object.envelope.allowed_destinations.first())
                 .ok_or_else(|| internal("original object destination is missing"))?;
-            if requested.tool_name == "read_terminal_output" {
+            if requested.tool_name == "terminal_read_output" {
                 original.validate_terminal(session, destination, context.now_unix_ms)?;
             }
             crate::input_read_context::validate_current_device_objects(
@@ -664,8 +664,8 @@ pub fn build_permission_grants(
         );
         if matches!(
             capability.required_capability,
-            desk_agent_protocol::Capability::DesktopUiActionConfirmed
-                | desk_agent_protocol::Capability::DesktopBackgroundInputConfirmed
+            desk_agent_protocol::Capability::DesktopRunUiActionsConfirmed
+                | desk_agent_protocol::Capability::DesktopSendBackgroundInputConfirmed
         ) && application_scope.is_none()
         {
             return Err(internal(
@@ -673,14 +673,13 @@ pub fn build_permission_grants(
             ));
         }
         let exact_output_input = capability.required_capability
-            == desk_agent_protocol::Capability::DesktopOutputInputConfirmed;
+            == desk_agent_protocol::Capability::DesktopSendOutputInputConfirmed;
         let exact_raw_input = capability.required_capability
-            == desk_agent_protocol::Capability::DesktopInputFallbackConfirmed;
+            == desk_agent_protocol::Capability::DesktopSendRawInputConfirmed;
         let text_mutation = crate::provider_preflight::text_file::TextMutationPreflight::supports(
             &requested.tool_name,
         );
-        let restore_changes =
-            requested.tool_name == crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL;
+        let restore_changes = requested.tool_name == crate::tool_names::FILE_RESTORE_CHANGES;
         let external_web_host = capability.wire.authorization_hint.resources
             == [AuthorizationResourceKind::ExternalWebHost];
         let resource_scope = if external_web_host {
@@ -792,7 +791,7 @@ pub fn build_permission_grants(
             let input: DesktopActionTarget = serde_json::from_str(canonical)
                 .map_err(|_| internal("approved desktop action input is invalid"))?;
             let expected_kind = match capability.required_capability {
-                desk_agent_protocol::Capability::DesktopInputFallbackConfirmed => {
+                desk_agent_protocol::Capability::DesktopSendRawInputConfirmed => {
                     ObjectKind::Application
                 }
                 _ => unreachable!(),
@@ -801,7 +800,7 @@ pub fn build_permission_grants(
                 return Err(internal("approved desktop action target kind is invalid"));
             }
             if capability.required_capability
-                == desk_agent_protocol::Capability::DesktopInputFallbackConfirmed
+                == desk_agent_protocol::Capability::DesktopSendRawInputConfirmed
             {
                 #[derive(serde::Deserialize)]
                 struct RawInputOnly {
@@ -918,8 +917,8 @@ pub fn build_permission_grants(
         } else if risk_tier == desk_agent_protocol::capability_grant::CapabilityRiskTier::R3
             || exact_raw_input
             || requested.operation_scope == [crate::permission_tools::UI_WAIT_OPERATION]
-            || requested.tool_name == crate::work_directory::TOOL
-            || requested.tool_name == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
+            || requested.tool_name == crate::tool_names::DIRECTORY_CREATE
+            || requested.tool_name == crate::tool_names::SKILL_MATERIALIZE_BUNDLE
         {
             if *max_uses != 1 || requested.canonical_input_json.is_none() {
                 return Err(internal(
@@ -1019,26 +1018,26 @@ fn object_ref_matches_fresh_object_capability(
 ) -> bool {
     (matches!(
         capability,
-        desk_agent_protocol::Capability::BrowserPageObserve
-            | desk_agent_protocol::Capability::BrowserPageNavigateConfirmed
-            | desk_agent_protocol::Capability::BrowserInputFallbackConfirmed
+        desk_agent_protocol::Capability::BrowserObserve
+            | desk_agent_protocol::Capability::BrowserNavigateConfirmed
+            | desk_agent_protocol::Capability::BrowserInputConfirmed
     ) && object_ref.object_kind == ObjectKind::BrowserSurface)
-        || (capability == desk_agent_protocol::Capability::CommunicationOutlookNewHandoffConfirmed
+        || (capability == desk_agent_protocol::Capability::DraftPrepareEmailConfirmed
             && object_ref.object_kind == ObjectKind::Application)
         || (matches!(
             capability,
-            desk_agent_protocol::Capability::SpreadsheetLiveInspect
-                | desk_agent_protocol::Capability::SpreadsheetLivePatchConfirmed
+            desk_agent_protocol::Capability::SpreadsheetInspectLive
+                | desk_agent_protocol::Capability::SpreadsheetUpdateLiveConfirmed
         ) && object_ref.object_kind == ObjectKind::Range)
         || (matches!(
             capability,
-            desk_agent_protocol::Capability::DocumentLiveInspect
-                | desk_agent_protocol::Capability::DocumentLivePatchConfirmed
+            desk_agent_protocol::Capability::DocumentInspectLive
+                | desk_agent_protocol::Capability::DocumentReplaceLiveBodyConfirmed
         ) && object_ref.object_kind == ObjectKind::Document)
         || (matches!(
             capability,
-            desk_agent_protocol::Capability::PresentationLiveInspect
-                | desk_agent_protocol::Capability::PresentationLivePatchConfirmed
+            desk_agent_protocol::Capability::PresentationInspectLive
+                | desk_agent_protocol::Capability::PresentationUpdateLiveConfirmed
         ) && object_ref.object_kind == ObjectKind::Slide)
 }
 
@@ -1259,8 +1258,8 @@ pub fn permission_request_can_renew(
                         // Included observation can outlive a consumed one-shot action.
                         // A renewed action still requires a new owner decision.
                         || (item.item_id == format!("included-{}", item.tool_name)
-                            && matches!(item.tool_name.as_str(), crate::tool_names::INSPECT_DESKTOP_SESSION | crate::tool_names::INSPECT_DESKTOP_UI)
-                            && request.items.iter().any(|item| matches!(item.tool_name.as_str(), "execute_ui_actions" | "send_raw_input" | "send_background_input"))))
+                            && matches!(item.tool_name.as_str(), crate::tool_names::DESKTOP_INSPECT_SESSION | crate::tool_names::DESKTOP_INSPECT_UI)
+                            && request.items.iter().any(|item| matches!(item.tool_name.as_str(), "desktop_run_ui_actions" | "desktop_send_raw_input" | "desktop_send_background_input"))))
             })
         })
 }

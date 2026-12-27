@@ -7,23 +7,23 @@ const SCHEMA_REMINDER: &str = "Follow schema limits.";
 pub(crate) fn project(tool: &mut ToolSpec) {
     let schema = &mut tool.parameters_schema;
     match tool.name.as_str() {
-        crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME => {
+        crate::tool_names::CONVERSATION_LOAD_HISTORY => {
             schema["allOf"] = json!([
                 {"if":{"anyOf":[{"required":["result_message_id"]},{"required":["file_index"]}]},"then":{"not":{"anyOf":[{"required":["limit"]},{"required":["before_message_id"]},{"required":["around_message_id"]},{"required":["include_tool_results"]},{"required":["result_message_id","file_index"]}]}}},
                 {"if":{"required":["query"]},"then":{"required":["result_message_id","field"],"not":{"anyOf":[{"required":["start_line"]},{"required":["max_lines"]}]}}},
                 {"if":{"required":["file"]},"then":{"required":["file_index"],"properties":{"file_index":{"const":true}}}}
             ]);
         }
-        crate::tool_names::READ_CURRENT_SCREEN => {
+        crate::tool_names::DESKTOP_CAPTURE_SCREEN => {
             schema["not"] = json!({"required":["display","window_id"]})
         }
-        crate::tool_names::INSPECT_FILES => {
+        crate::tool_names::FILE_LIST => {
             schema["allOf"] = json!([
                 {"if":{"required":["cursor"]},"then":{"required":["paginate"],"properties":{"paginate":{"const":true}}}},
                 {"if":{"required":["paginate"],"properties":{"paginate":{"const":true}}},"then":{"properties":{"max_entries":{"minimum":2},"max_depth":{"const":1}},"not":{"required":["relative_path"]}}}
             ])
         }
-        crate::tool_names::READ_TEXT_FILE => {
+        crate::tool_names::FILE_READ_TEXT => {
             schema["anyOf"] = json!([
                 {"required":["file"]},
                 {"required":["directory","relative_path"]}
@@ -33,7 +33,7 @@ pub(crate) fn project(tool: &mut ToolSpec) {
                 {"if":{"required":["ranges"]},"then":{"not":{"anyOf":[{"required":["query"]},{"required":["start_line"]},{"required":["max_lines"]},{"required":["start_byte"]},{"required":["max_matches"]},{"required":["regex"]},{"required":["context_lines"]},{"required":["case_sensitive"]}]}}}
             ]);
         }
-        crate::tool_names::INSPECT_DESKTOP_UI => {
+        crate::tool_names::DESKTOP_INSPECT_UI => {
             schema["anyOf"] = json!([
                 {"required":["query"]},
                 {"required":["roles"],"properties":{"roles":{"minItems":1}}},
@@ -48,28 +48,28 @@ pub(crate) fn project(tool: &mut ToolSpec) {
                 {"if":{"required":["focused_only"],"properties":{"focused_only":{"const":true}}},"then":{"properties":{"element_only":{"const":false},"allow_unfiltered":{"const":false},"scope":{"const":"content"},"roles":{"maxItems":0}},"not":{"anyOf":[{"required":["element_id"]},{"required":["wait"]},{"required":["query"]}]}}}
             ]);
         }
-        "list_applications" | "read_process_list" => {
+        "app_list" | "system_list_processes" => {
             schema["anyOf"] = json!([
                 {"required":["query"]},
                 {"required":["allow_unfiltered"],"properties":{"allow_unfiltered":{"const":true}}}
             ])
         }
-        "read_conversation_attachment" => {
+        "conversation_read_attachment" => {
             schema["not"] = json!({"required":["query"],"anyOf":[{"required":["start_line"]},{"required":["end_line"]}]});
             schema["allOf"] = json!([{"if":{"not":{"required":["query"]}},"then":{"properties":{"regex":{"const":true},"case_sensitive":{"const":true},"context_lines":{"const":0}}}}]);
         }
-        crate::tool_names::CONVERT_DOCUMENT => {
+        crate::tool_names::DOCUMENT_CONVERT => {
             schema["properties"]["conversion"]["allOf"] = json!([
                 {"if":{"required":["kind"],"properties":{"kind":{"enum":["markdown_to_pdf","text_to_pdf","typst_to_pdf"]}}},"then":{"not":{"anyOf":[{"required":["pages"]},{"required":["page_markers"]}]}}}
             ])
         }
-        crate::task_status_tools::UPDATE_TASK_STATUS_TOOL_NAME => {
+        crate::tool_names::PLAN_UPDATE => {
             schema["allOf"] = json!([{
                 "if": {"not": {"required": ["merge"], "properties": {"merge": {"const": true}}}},
                 "then": {"properties": {"items": {"items": {"required": ["item_id", "description", "status"]}}}}
             }]);
         }
-        "launch_application" => {
+        "app_launch" => {
             schema["allOf"] = json!([{
                 "if":{"required":["target"],"properties":{"target":{"required":["kind"],"properties":{"kind":{"enum":["macos_bundle","windows_app_id"]}}}}},
                 "then":{"properties":{"cwd":{"type":"null"},"run_as_admin":{"const":false}}}
@@ -92,35 +92,34 @@ fn add_byte_budgets(schema: &mut Value, tool: &str) {
                 "subject" => Some(998),
                 "address" | "display_name" => Some(512),
                 "command" => Some(16384),
-                "text" if matches!(tool, "send_raw_input" | "execute_wayland_output_input") => {
+                "text"
+                    if matches!(tool, "desktop_send_raw_input" | "desktop_send_output_input") =>
+                {
                     Some(512)
                 }
                 "text" | "value"
                     if matches!(
                         tool,
-                        "execute_ui_actions"
-                            | "send_background_input"
-                            | "patch_live_spreadsheet_cell"
-                            | "patch_spreadsheet_copy"
+                        "desktop_run_ui_actions"
+                            | "desktop_send_background_input"
+                            | "spreadsheet_update_live"
+                            | "spreadsheet_update_copy"
                     ) =>
                 {
                     Some(16384)
                 }
                 "formula"
-                    if matches!(
-                        tool,
-                        "patch_live_spreadsheet_cell" | "patch_spreadsheet_copy"
-                    ) =>
+                    if matches!(tool, "spreadsheet_update_live" | "spreadsheet_update_copy") =>
                 {
                     Some(4096)
                 }
                 "text"
                     if matches!(
                         tool,
-                        "replace_live_document_body"
-                            | "replace_document_copy_body"
-                            | "patch_live_presentation_slide"
-                            | "patch_presentation_copy"
+                        "document_replace_live_body"
+                            | "document_replace_copy_body"
+                            | "presentation_update_live"
+                            | "presentation_update_copy"
                     ) =>
                 {
                     Some(65536)

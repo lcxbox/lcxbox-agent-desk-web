@@ -9,7 +9,7 @@ pub(super) async fn run(
     call: &crate::chat::ToolCall,
 ) -> Result<ReplyToolReceipt, AgentError> {
     ensure_lease_healthy(deps).await?;
-    let generation = deps.tools.prepare_issue_reply(session, call).await?;
+    let generation = deps.tools.issue_prepare_reply(session, call).await?;
     let input = match generation {
         ReplyGeneration::Existing(receipt) => return Ok(receipt),
         ReplyGeneration::Generate(input) => *input,

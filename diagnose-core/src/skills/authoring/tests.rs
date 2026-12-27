@@ -44,7 +44,8 @@ fn child_session(
 }
 
 fn exposed(session: &PersistedAgentSession) -> bool {
-    crate::registry::lookup_for_session(&registry(), PROPOSE_TOOL, session).is_some()
+    crate::registry::lookup_for_session(&registry(), crate::tool_names::SKILL_PROPOSE, session)
+        .is_some()
 }
 
 #[test]
@@ -79,7 +80,7 @@ fn only_owner_directed_turns_can_propose_a_skill() {
 fn call(arguments: serde_json::Value) -> ToolCall {
     ToolCall {
         id: "call-private-id".into(),
-        name: PROPOSE_TOOL.into(),
+        name: crate::tool_names::SKILL_PROPOSE.into(),
         arguments_json: arguments.to_string(),
     }
 }
@@ -194,7 +195,7 @@ fn waiting_session_on(device: &str) -> PersistedAgentSession {
         "I propose a skill",
         vec![ToolCallRef {
             id: "call-private-id".into(),
-            name: PROPOSE_TOOL.into(),
+            name: crate::tool_names::SKILL_PROPOSE.into(),
             arguments_json: json!({"name":"disk-report"}).to_string(),
         }],
     );
@@ -379,8 +380,11 @@ fn authoring_needs_owner_data_but_not_a_model_archive() {
         parse(&session, &draft, &Default::default()).unwrap_err(),
         UNAVAILABLE
     );
-    assert!(temporary_call(&session, PROPOSE_TOOL));
-    assert!(!temporary_call(&session, REMOVE_TOOL));
+    assert!(temporary_call(&session, crate::tool_names::SKILL_PROPOSE));
+    assert!(!temporary_call(
+        &session,
+        crate::tool_names::SKILL_PROPOSE_REMOVAL
+    ));
     session.agent_data = None;
     assert!(!exposed(&session));
     assert!(parse(&session, &draft, &Default::default()).is_err());
@@ -433,7 +437,7 @@ fn a_decision_is_projected_onto_the_original_call_for_the_model() {
 fn removal_call(arguments: serde_json::Value) -> ToolCall {
     ToolCall {
         id: "call-private-id".into(),
-        name: REMOVE_TOOL.into(),
+        name: crate::tool_names::SKILL_PROPOSE_REMOVAL.into(),
         arguments_json: arguments.to_string(),
     }
 }
@@ -441,9 +445,23 @@ fn removal_call(arguments: serde_json::Value) -> ToolCall {
 #[test]
 fn the_removal_tool_follows_the_proposal_exposure_and_parses_strictly() {
     let session = main_session(TriggerOrigin::User);
-    assert!(crate::registry::lookup_for_session(&registry(), REMOVE_TOOL, &session).is_some());
+    assert!(
+        crate::registry::lookup_for_session(
+            &registry(),
+            crate::tool_names::SKILL_PROPOSE_REMOVAL,
+            &session
+        )
+        .is_some()
+    );
     let continuation = main_session(TriggerOrigin::ProposalDecision);
-    assert!(crate::registry::lookup_for_session(&registry(), REMOVE_TOOL, &continuation).is_none());
+    assert!(
+        crate::registry::lookup_for_session(
+            &registry(),
+            crate::tool_names::SKILL_PROPOSE_REMOVAL,
+            &continuation
+        )
+        .is_none()
+    );
     let draft = parse_removal(
         &session,
         &removal_call(json!({"skill_ref":"personal/disk-report","version":3,"action":"delete","reason":"Owner asked"})),
@@ -497,8 +515,15 @@ fn a_removal_is_reviewed_as_its_own_operation() {
         proposal.kind = kind;
         proposal.base_version = Some(2);
         let candidate = candidate(&session, &proposal, &delegation(), NOW).unwrap();
-        assert_eq!(candidate.tool_name, REMOVE_TOOL);
-        assert!(candidate.descriptor_json.contains(REMOVE_TOOL));
+        assert_eq!(
+            candidate.tool_name,
+            crate::tool_names::SKILL_PROPOSE_REMOVAL
+        );
+        assert!(
+            candidate
+                .descriptor_json
+                .contains(crate::tool_names::SKILL_PROPOSE_REMOVAL)
+        );
         let view = crate::approval_review::ReviewModelView::from_candidate(&candidate).unwrap();
         let value = serde_json::to_value(&view).unwrap();
         let action: serde_json::Value =
@@ -514,7 +539,7 @@ fn a_removal_is_reviewed_as_its_own_operation() {
         text: "df -h".into(),
     });
     let candidate = candidate(&session, &update, &delegation(), NOW).unwrap();
-    assert_eq!(candidate.tool_name, PROPOSE_TOOL);
+    assert_eq!(candidate.tool_name, crate::tool_names::SKILL_PROPOSE);
     let view = crate::approval_review::ReviewModelView::from_candidate(&candidate).unwrap();
     let wire = serde_json::to_value(view).unwrap();
     let action: serde_json::Value =

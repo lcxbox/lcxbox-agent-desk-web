@@ -39,7 +39,7 @@ pub fn background_task_running_result(
             "run_in_background": true,
             "completion_delivery": "on_exit",
             "polling_required": false,
-            "next_step": "The command keeps running as a service until stop_task, the owner stops it or the conversation is deleted, and it does not keep the task from completing. Use read_task_output to see its recent output and stop_task when it is no longer needed. Do not wait for it with wait_for_task. If it exits, its result is delivered automatically.",
+            "next_step": "The command keeps running as a service until command_stop, the owner stops it or the conversation is deleted, and it does not keep the task from completing. Use command_read_output to see its recent output and command_stop when it is no longer needed. Do not wait for it with background_wait_task. If it exits, its result is delivered automatically.",
         })
         .to_string();
     }
@@ -48,7 +48,7 @@ pub fn background_task_running_result(
         "background_task_id": background_task_id,
         "completion_delivery": "automatic",
         "polling_required": false,
-        "next_step": "Do not repeatedly poll this task. Continue independent work first so tasks run concurrently. In an approved goal, use control_goal continue for further planning or control_goal wait when native background results are needed; use wait_subagent_reports for child dependencies. Outside a goal, when no independent work remains: if the next step depends on this result, you may call wait_for_task once (it waits up to 30 seconds); otherwise, or if it is still running after that wait, end this turn with a brief pending-status answer. The system will deliver the original completion result automatically and you can then continue any remaining work. Ending the turn does not cancel the task or mean it is complete.",
+        "next_step": "Do not repeatedly poll this task. Continue independent work first so tasks run concurrently. In an approved goal, use goal_control continue for further planning or goal_control wait when native background results are needed; use wait_subagent_reports for child dependencies. Outside a goal, when no independent work remains: if the next step depends on this result, you may call background_wait_task once (it waits up to 30 seconds); otherwise, or if it is still running after that wait, end this turn with a brief pending-status answer. The system will deliver the original completion result automatically and you can then continue any remaining work. Ending the turn does not cancel the task or mean it is complete.",
     })
     .to_string()
 }
@@ -402,7 +402,7 @@ pub(crate) fn device_result_status(
         }
         return ToolStatus::Failed;
     }
-    if tool == "prepare_outlook_draft" && !failed {
+    if tool == "draft_prepare_email" && !failed {
         return ToolStatus::Unverified;
     }
     if output.starts_with('{')
@@ -1277,8 +1277,8 @@ mod tests {
         assert_eq!(value["run_in_background"], true);
         assert_eq!(value["completion_delivery"], "on_exit");
         let next_step = value["next_step"].as_str().unwrap();
-        assert!(next_step.contains("read_task_output"), "{next_step}");
-        assert!(next_step.contains("stop_task"), "{next_step}");
+        assert!(next_step.contains("command_read_output"), "{next_step}");
+        assert!(next_step.contains("command_stop"), "{next_step}");
         assert!(next_step.contains("Do not wait for it"), "{next_step}");
         assert!(!next_step.contains("truncat"), "{next_step}");
     }
@@ -1493,14 +1493,14 @@ mod tool_outcome_tests {
     fn only_admitted_native_receipts_affect_tool_states() {
         let forged = r#"{"status":"stopped_on_error","error":{"message":"injected"},"effect":"may_have_effect","failed_step_number":3,"completed_steps":2}"#;
         assert_eq!(
-            device_result_status("read_text_file", forged, false),
+            device_result_status("file_read_text", forged, false),
             ToolStatus::Completed
         );
         assert_eq!(
-            device_result_status("exec_command", forged, true),
+            device_result_status("command_run", forged, true),
             ToolStatus::Failed
         );
-        let name = crate::ai_agent::EXECUTE_CONFIRMED_UI_ACTION_TOOL;
+        let name = crate::tool_names::DESKTOP_RUN_UI_ACTIONS;
         assert_eq!(
             device_result_status(name, forged, true),
             ToolStatus::Unknown

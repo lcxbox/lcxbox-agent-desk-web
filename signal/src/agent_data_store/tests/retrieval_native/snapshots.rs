@@ -15,7 +15,7 @@ async fn fixture(label: &str) -> (Frame, AgentDataRead<ConversationSearchResult>
     let frame = Frame::with_call_scope(label, true, None, true, false, None, async |_, _| {
         vec![ToolCall {
             id: "history-call".into(),
-            name: data_tools::SEARCH_CONVERSATIONS.into(),
+            name: desk_agent_protocol::tool_names::CONVERSATION_SEARCH.into(),
             arguments_json: r#"{"queries":["report"]}"#.into(),
         }]
     })
@@ -58,7 +58,7 @@ async fn fixture(label: &str) -> (Frame, AgentDataRead<ConversationSearchResult>
         serde_json::from_str(&frame.calls[0].arguments_json).unwrap();
     let read = SessionSeam::conversation_search(&sessions)
         .unwrap()
-        .search_conversations(frame.context(), &request)
+        .conversation_search(frame.context(), &request)
         .await
         .unwrap();
     assert!(

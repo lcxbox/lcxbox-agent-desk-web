@@ -864,7 +864,7 @@ impl GrantRequestItem {
                     .as_ref()
                     .is_some_and(|binding| binding.subject().device_id != target.device_id)
                 || self.skill_materialize_confirmation.is_some()
-                    && self.tool_name != crate::tool_names::MATERIALIZE_SKILL_BUNDLE
+                    && self.tool_name != crate::tool_names::SKILL_MATERIALIZE_BUNDLE
             {
                 return Err(DynamicRunContractError::InvalidCanonicalPermissionInput);
             }
@@ -877,8 +877,8 @@ impl GrantRequestItem {
             let request: desk_agent_protocol::application_launch::LaunchApplicationRequest =
                 serde_json::from_str(canonical)
                     .map_err(|_| DynamicRunContractError::InvalidCanonicalPermissionInput)?;
-            if self.tool_name != "launch_application"
-                || self.expected_effect != CapabilityEffect::LaunchApplication
+            if self.tool_name != "app_launch"
+                || self.expected_effect != CapabilityEffect::LaunchApp
                 || self.command_confirmation.is_some()
                 || self.skill_materialize_confirmation.is_some()
                 || self.suggested_max_uses != 1
@@ -900,7 +900,7 @@ impl GrantRequestItem {
                 name: self.tool_name.clone(),
                 arguments_json: canonical.to_owned(),
             };
-            if self.tool_name != crate::tool_names::MATERIALIZE_SKILL_BUNDLE
+            if self.tool_name != crate::tool_names::SKILL_MATERIALIZE_BUNDLE
                 || self.expected_effect != CapabilityEffect::WriteArtifact
                 || self.command_confirmation.is_some()
                 || self.launch_confirmation.is_some()

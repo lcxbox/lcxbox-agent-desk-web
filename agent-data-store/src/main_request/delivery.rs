@@ -197,8 +197,10 @@ pub fn at_result_position(
                 arguments_json: call.arguments_json.clone(),
             };
             let named = match call.name.as_str() {
-                STOP_TASK_TOOL_NAME => parse_stop_task(&call),
-                READ_TASK_OUTPUT_TOOL_NAME => parse_read_task_output(&call).map(|req| req.task_id),
+                desk_agent_protocol::tool_names::COMMAND_STOP => parse_stop_task(&call),
+                desk_agent_protocol::tool_names::COMMAND_READ_OUTPUT => {
+                    parse_read_task_output(&call).map(|req| req.task_id)
+                }
                 _ => return false,
             };
             named.is_ok_and(|name| {

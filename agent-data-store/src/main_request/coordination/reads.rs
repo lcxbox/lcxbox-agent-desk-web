@@ -152,7 +152,8 @@ impl Batch {
         let mut skill_bytes = 0;
         for (index, call) in turn.tool_calls.iter().enumerate() {
             let mut labels = vec![label.clone()];
-            let body = if self.workbench && call.name == desk_diagnose_core::skills::LOAD_TOOL {
+            let body = if self.workbench && call.name == desk_agent_protocol::tool_names::SKILL_LOAD
+            {
                 let mut next = skills.clone();
                 match next.apply(0, call, &catalog) {
                     // This catalogue lists bundled skills only, so no receipt
@@ -196,7 +197,7 @@ impl Batch {
                     Some(_) => r#"{"status":"exceeds_batch_context"}"#.into(),
                     None => r#"{"status":"unavailable"}"#.into(),
                 }
-            } else if call.name == desk_diagnose_core::external_tools::TOOL_NAME {
+            } else if call.name == desk_agent_protocol::tool_names::ISSUE_READ {
                 match self
                     .issue_call(db, issue_reader, call)
                     .await
@@ -220,10 +221,12 @@ impl Batch {
             let id = format!("{}-read-{index}", self.id);
             let mut message = ChatMessage::tool_result(&id, &call.id, &body);
             let tool = match call.name.as_str() {
-                desk_diagnose_core::skills::LOAD_TOOL => desk_diagnose_core::skills::LOAD_TOOL,
+                desk_agent_protocol::tool_names::SKILL_LOAD => {
+                    desk_agent_protocol::tool_names::SKILL_LOAD
+                }
                 READ_PENDING => READ_PENDING,
-                desk_diagnose_core::external_tools::TOOL_NAME => {
-                    desk_diagnose_core::external_tools::TOOL_NAME
+                desk_agent_protocol::tool_names::ISSUE_READ => {
+                    desk_agent_protocol::tool_names::ISSUE_READ
                 }
                 _ => "coordination_read",
             };

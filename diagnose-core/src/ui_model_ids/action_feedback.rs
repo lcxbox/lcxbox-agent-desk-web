@@ -41,7 +41,7 @@ fn with_actions(
     let original = issuer
         .tool_calls
         .iter()
-        .find(|c| c.id == *id && c.name == "execute_ui_actions")?;
+        .find(|c| c.id == *id && c.name == "desktop_run_ui_actions")?;
     let call = ToolCall {
         id: id.clone(),
         name: original.name.clone(),
@@ -53,7 +53,7 @@ fn with_actions(
     let (source, actions) = failure.unsupported?;
     let observation = earlier[..at].iter().find(|m| m.message_id == source)?;
     if !observation.is_tool_evidence()
-        || tool_history::name(observation) != Some(crate::tool_names::INSPECT_DESKTOP_UI)
+        || tool_history::name(observation) != Some(crate::tool_names::DESKTOP_INSPECT_UI)
         || !request.result_locators.iter().any(|entry| {
             entry.message_id == source && matches!(entry.replay, Replay::Observation | Replay::Full)
         })
@@ -143,7 +143,7 @@ mod tests {
     fn observation() -> PersistedAgentSession {
         let mut session = crate::ai_agent::test_support::personal_session("owner", "run", "device");
         session.conversation = crate::result_model_ids::test_fixtures::evidence(
-            "inspect_desktop_ui",
+            "desktop_inspect_ui",
             "inspect",
             json!({}),
             json!({"ReadContext":{"DesktopUiInspect":{
@@ -186,7 +186,7 @@ mod tests {
     fn rejection(session: &mut PersistedAgentSession) -> ModelRequest {
         let call = ToolCall {
             id: "write".into(),
-            name: "execute_ui_actions".into(),
+            name: "desktop_run_ui_actions".into(),
             arguments_json: json!({"application_id":"a1","steps":[
                 {"element_id":"e1","action":{"kind":"focus"}},
                 {"element_id":"e1","action":{"kind":"select"}},
@@ -340,7 +340,8 @@ mod tests {
     fn native_action_grants_never_preflight_an_exact_control() {
         let session = observation();
         for exact in [false, true] {
-            let mut item = json!({"item_id":"act","tool_name":"execute_ui_actions","reason":"Act"});
+            let mut item =
+                json!({"item_id":"act","tool_name":"desktop_run_ui_actions","reason":"Act"});
             if exact {
                 item["exact_input"] = json!({"application_id":"a1","steps":[{"element_id":"e1","action":{"kind":"select"}}]});
             } else {

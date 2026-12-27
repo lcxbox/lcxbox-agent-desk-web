@@ -153,6 +153,8 @@ pub mod test_timing;
 mod text_parse;
 pub mod token_estimate;
 pub mod tool_names;
+#[cfg(test)]
+mod tool_naming_tests;
 pub mod trim;
 pub mod visual_evidence;
 pub mod wait_tools;

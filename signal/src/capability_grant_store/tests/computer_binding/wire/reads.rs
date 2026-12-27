@@ -175,8 +175,8 @@ async fn browser_wire_case_inner() {
                 local_ceiling_revision: 1,
                 unattended_command_execution: false,
                 capabilities: [
-                    Capability::BrowserPageObserve,
-                    Capability::BrowserPageNavigateConfirmed,
+                    Capability::BrowserObserve,
+                    Capability::BrowserNavigateConfirmed,
                 ]
                 .into_iter()
                 .map(|capability| ComputerUseCapabilityReadiness {
@@ -222,19 +222,19 @@ async fn browser_wire_case_inner() {
     let element = json!({"page_id":"page-1", "page_incarnation":"page-1-first", "document_revision":1,
         "element_id":"field-1", "role":"textbox", "accessible_name":"approved field", "value":null, "element_revision":1});
     for name in [
-        "browser_take_snapshot",
-        "browser_wait_for",
+        "browser_snapshot_page",
+        "browser_wait",
         "browser_wait_for_background",
-        "browser_open_page",
-        "browser_open_page_late",
-        "browser_open_page_background",
+        "browser_navigate",
+        "browser_navigate_late",
+        "browser_navigate_background",
     ] {
-        let mutating = name.starts_with("browser_open_page");
-        let waiting = name.starts_with("browser_wait_for");
-        let late = name == "browser_open_page_late";
+        let mutating = name.starts_with("browser_navigate");
+        let waiting = name.starts_with("browser_wait");
+        let late = name == "browser_navigate_late";
         let background = name.ends_with("_background");
         let foreground_closed = Arc::new(tokio::sync::Notify::new());
-        let arguments = if name == "browser_take_snapshot" {
+        let arguments = if name == "browser_snapshot_page" {
             json!({"page":page,"max_elements":10})
         } else if mutating {
             serde_json::from_str(&fixture.call.arguments_json).unwrap()
@@ -244,9 +244,9 @@ async fn browser_wire_case_inner() {
         let call = ToolCall {
             id: name.into(),
             name: if mutating {
-                "browser_open_page"
+                "browser_navigate"
             } else if waiting {
-                "browser_wait_for"
+                "browser_wait"
             } else {
                 name
             }
@@ -304,7 +304,7 @@ async fn browser_wire_case_inner() {
             ));
             let output: BrowserActionResult = serde_json::from_value(json!({
                 "schema_version":1, "call_id":plan.action_request_id,
-                "outcome":if name == "browser_take_snapshot" { "snapshot_captured" } else if mutating { "page_opened" } else { "wait_satisfied" },
+                "outcome":if name == "browser_snapshot_page" { "snapshot_captured" } else if mutating { "page_opened" } else { "wait_satisfied" },
                 "page":page, "snapshot":{"schema_version":1,"page":page,"elements":[element],"truncated":false,"captured_at_unix_ms":now.timestamp_millis()},
                 "form_readback":[], "completed_at_unix_ms":now.timestamp_millis()
             })).unwrap();
@@ -685,7 +685,7 @@ async fn browser_wire_case_inner() {
             assert_eq!(original.original_call_id, call.id);
             let event = original.work.completion_event_id.clone();
             let outcome = tools
-                .wait_for_task(
+                .background_wait_task(
                     &fixture.session,
                     &original.receipt.action.action_request_id,
                     &original.receipt.action.execution_id,

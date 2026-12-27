@@ -33,10 +33,7 @@ async fn pending_read_is_durable_and_completed_response_replays_without_reopenin
     let clock = || clock_value.borrow().to_string();
     let deps = deps(&store, &model, &tools, &[], &clock);
     let mut session = personal_session("actor", "root", "device");
-    let call = read(
-        "call-1",
-        crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME,
-    );
+    let call = read("call-1", crate::tool_names::CONVERSATION_LOAD_HISTORY);
     session.conversation.push(ChatMessage::agent_tool_calls(
         "producer",
         "",
@@ -141,10 +138,10 @@ async fn legacy_attachment_and_cross_conversation_reads_share_one_twelve_call_ep
     let deps = deps(&store, &model, &tools, &[], &clock);
     let mut session = personal_session("actor", "root", "device");
     let names = [
-        crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME,
-        crate::conversation_attachment::READ_ATTACHMENT_TOOL,
-        crate::ai_agent::data_tools::READ_CONVERSATION,
-        crate::ai_agent::data_tools::READ_MEMORY_SOURCE,
+        crate::tool_names::CONVERSATION_LOAD_HISTORY,
+        crate::tool_names::CONVERSATION_READ_ATTACHMENT,
+        crate::tool_names::CONVERSATION_READ,
+        crate::tool_names::MEMORY_READ,
     ];
     for index in 0..12 {
         let call = read(&format!("call-{index}"), names[index % names.len()]);
@@ -201,7 +198,7 @@ async fn admitted_invalid_history_input_settles_only_the_small_framed_failure() 
     let mut session = personal_session("actor", "root", "device");
     let mut call = read(
         "invalid-input",
-        crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME,
+        crate::tool_names::CONVERSATION_LOAD_HISTORY,
     );
     call.arguments_json = "{\"limit\":0}".into();
     let mut attachment_budget = 32768;
@@ -242,10 +239,7 @@ async fn other_surfaces_keep_their_original_local_history_limits() {
     let mut session = personal_session("actor", "root", "device");
     session.surface = crate::session::AgentSessionSurface::Unknown;
     session.agent_data = None;
-    let call = read(
-        "legacy",
-        crate::conversation_attachment::READ_ATTACHMENT_TOOL,
-    );
+    let call = read("legacy", crate::tool_names::CONVERSATION_READ_ATTACHMENT);
     let Admission::New(reserved) = accounting::reserve(&deps, &mut session, "producer", &call)
         .await
         .unwrap()
@@ -275,10 +269,7 @@ async fn exercise_positive_remaining_read_bytes() {
             .retrieval_budget
             .limits
             .read_bytes = remaining;
-        let call = read(
-            "small-budget",
-            crate::ai_agent::data_tools::READ_CONVERSATION,
-        );
+        let call = read("small-budget", crate::tool_names::CONVERSATION_READ);
         let result =
             crate::future::boxed(|| accounting::reserve(&deps, &mut session, "producer", &call))
                 .await;
@@ -408,10 +399,7 @@ async fn load_conversation_history_refuses_1_byte_reservation_and_accepts_exact_
             last_used_session_version: 1,
         });
 
-    let call = read(
-        "h-min",
-        crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME,
-    );
+    let call = read("h-min", crate::tool_names::CONVERSATION_LOAD_HISTORY);
     session.conversation.push(ChatMessage::agent_tool_calls(
         "producer",
         "",
@@ -563,7 +551,7 @@ async fn load_conversation_history_refuses_1_byte_reservation_and_accepts_exact_
 
 #[tokio::test]
 async fn history_page_reports_accurate_remaining_calls_across_surfaces() {
-    use crate::conversation_history::{HistoryPage, LOAD_CONVERSATION_HISTORY_TOOL_NAME};
+    use crate::conversation_history::HistoryPage;
     let obs = crate::model_observability::tool::ToolObservation::default();
 
     // 1) AiAgent session with unified retrieval_budget (12 default read_calls -> 11 after 1st, 10 after 2nd).
@@ -624,7 +612,10 @@ async fn history_page_reports_accurate_remaining_calls_across_surfaces() {
     non_ai.agent_data = None;
 
     for (idx, expected_rem) in [(1, 11u16), (2, 10u16)] {
-        let call = read(&format!("call-{idx}"), LOAD_CONVERSATION_HISTORY_TOOL_NAME);
+        let call = read(
+            &format!("call-{idx}"),
+            crate::tool_names::CONVERSATION_LOAD_HISTORY,
+        );
         ai_session.conversation.push(ChatMessage::agent_tool_calls(
             format!("prod-{idx}"),
             "",
@@ -655,7 +646,7 @@ async fn history_page_reports_accurate_remaining_calls_across_surfaces() {
     // 2) Non-AiAgent session (agent_data = None) uses MAX_HISTORY_LOOKUPS_PER_FOCUS (12 -> 11 after 1st).
     let store2 = MemSession::default();
     let deps2 = super::deps(&store2, &model, &tools, &[], &clock);
-    let call_non = read("call-non-1", LOAD_CONVERSATION_HISTORY_TOOL_NAME);
+    let call_non = read("call-non-1", crate::tool_names::CONVERSATION_LOAD_HISTORY);
     let res_non = accounting::dispatch_legacy(
         None,
         &deps2,
@@ -719,7 +710,7 @@ fn egress_policy(
             model_id: model_id.into(),
             profile_revision: 1,
         },
-        selected_source_tools: [crate::tool_names::READ_CURRENT_SCREEN.to_owned()]
+        selected_source_tools: [crate::tool_names::DESKTOP_CAPTURE_SCREEN.to_owned()]
             .into_iter()
             .collect(),
         export_authorization_id: "send".into(),
@@ -764,8 +755,8 @@ fn prepared_image_attachment(
             expires_at_unix_ms: 600_000,
         },
         provenance: DataProvenance {
-            source_provider_id: "screen.current".into(),
-            source_tool_name: crate::tool_names::READ_CURRENT_SCREEN.into(),
+            source_provider_id: "desktop.screen".into(),
+            source_tool_name: crate::tool_names::DESKTOP_CAPTURE_SCREEN.into(),
             source_object_id: Some(session.device_id.clone()),
             source_envelope_ids: vec![],
         },
@@ -824,10 +815,7 @@ fn push_read_attachment_call(
     call_id: &str,
     attachment_id: &str,
 ) -> ToolCall {
-    let mut call = read(
-        call_id,
-        crate::conversation_attachment::READ_ATTACHMENT_TOOL,
-    );
+    let mut call = read(call_id, crate::tool_names::CONVERSATION_READ_ATTACHMENT);
     call.arguments_json = serde_json::json!({ "attachment_id": attachment_id }).to_string();
     session.conversation.push(ChatMessage::agent_tool_calls(
         producer_id,
@@ -1125,8 +1113,8 @@ fn part_envelope_for_text(
             media_type: "text/plain".into(),
         },
         provenance: DataProvenance {
-            source_provider_id: "screen.current".into(),
-            source_tool_name: crate::tool_names::READ_CURRENT_SCREEN.into(),
+            source_provider_id: "desktop.screen".into(),
+            source_tool_name: crate::tool_names::DESKTOP_CAPTURE_SCREEN.into(),
             source_object_id: Some("device".into()),
             source_envelope_ids: vec![],
         },
@@ -1154,7 +1142,7 @@ async fn read_attachment_enforces_effective_upper_floor_and_image_error_fallback
         let min_err = serialized_tool_response_bytes(
             call_id,
             &crate::model_input::describe_error(
-                crate::conversation_attachment::READ_ATTACHMENT_TOOL,
+                crate::tool_names::CONVERSATION_READ_ATTACHMENT,
                 "budget exhausted",
             ),
             None,
@@ -1297,7 +1285,7 @@ async fn read_attachment_enforces_effective_upper_floor_and_image_error_fallback
     let narrow_bytes = serialized_tool_response_bytes(
         "a",
         &crate::model_input::describe_error(
-            crate::conversation_attachment::READ_ATTACHMENT_TOOL,
+            crate::tool_names::CONVERSATION_READ_ATTACHMENT,
             "Response exceeds the framed byte limit; narrow the source window. No source content was returned.",
         ),
         None,
@@ -1306,7 +1294,7 @@ async fn read_attachment_enforces_effective_upper_floor_and_image_error_fallback
     let img_err_bytes = serialized_tool_response_bytes(
         "a",
         &crate::model_input::describe_error(
-            crate::conversation_attachment::READ_ATTACHMENT_TOOL,
+            crate::tool_names::CONVERSATION_READ_ATTACHMENT,
             crate::agent_loop::IMAGE_ATTACHMENT_METADATA_BUDGET_ERROR,
         ),
         None,

@@ -113,7 +113,7 @@ fn acceptance_capability_mapping_is_frozen() {
     assert_eq!(readonly.effect, Some(ExecEffect::ReadOnly));
     assert_eq!(
         OperationInput::required_capability(&readonly),
-        Some(Capability::ShellExecReadonly)
+        Some(Capability::CommandRunReadonly)
     );
 
     let mutating = classify_command_with_policy(
@@ -126,7 +126,7 @@ fn acceptance_capability_mapping_is_frozen() {
     assert_eq!(mutating.effect, Some(ExecEffect::Mutating));
     assert_eq!(
         OperationInput::required_capability(&mutating),
-        Some(Capability::ShellExecConfirmed)
+        Some(Capability::CommandRunConfirmed)
     );
 }
 

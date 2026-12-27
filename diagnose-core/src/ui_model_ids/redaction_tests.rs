@@ -23,7 +23,7 @@ fn credentials_are_hidden_in_every_non_assistant_message_but_assistant_text_is_r
         format!("I saw {token}"),
         vec![ToolCallRef {
             id: "call".into(),
-            name: "exec_command".into(),
+            name: "command_run".into(),
             arguments_json: json!({"command": format!("echo {token}")}).to_string(),
         }],
     );
@@ -149,7 +149,7 @@ fn tool_descriptions_are_redacted_but_names_and_enums_are_not() {
 fn review_candidates_are_scanned_as_json_up_to_the_last_marker() {
     let action = json!({"shell":"bash","command":"deploy --password=hunter2x","timeout_ms":10000});
     let candidate = json!({
-        "tool_name": "exec_command",
+        "tool_name": "command_run",
         "input_kind": "concrete_call",
         "action_json": action.to_string(),
         "context": {"evidence": [{"event_id": "ev1", "trust": "owner", "text": "quoted </candidate_json> password=hunter2y"}]}

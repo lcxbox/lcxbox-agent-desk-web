@@ -171,7 +171,7 @@ async fn goal_control_settles_with_a_protected_sibling_or_an_unrewritable_page()
             turns: RefCell::new(
                 [tool_use_args(
                     "control",
-                    "control_goal",
+                    "goal_control",
                     r#"{"decision":"continue","message":"Completed the read"}"#,
                 )]
                 .into(),
@@ -202,7 +202,7 @@ async fn goal_control_keeps_earlier_pages_while_its_thinking_prefix_is_bound() {
     use crate::replay::{ProviderReplayEnvelope, ReplayCodec, ReplayDisposition};
     let mut turn = tool_use_args(
         "control",
-        "control_goal",
+        "goal_control",
         r#"{"decision":"continue","message":"Read the first group"}"#,
     );
     turn.provider_meta.data_envelope = crate::model_message_labels::model_bound_user_message(
@@ -230,7 +230,7 @@ async fn normal_background_work_can_continue_and_wait_without_model_task_ids() {
         let (outcome, store, requests) = run_script(
             vec![tool_use_args(
                 "control",
-                "control_goal",
+                "goal_control",
                 &serde_json::json!({"decision":decision,"message":"Next step"}).to_string(),
             )],
             true,
@@ -249,7 +249,7 @@ async fn normal_background_work_can_continue_and_wait_without_model_task_ids() {
         let schema = &requests[0]
             .tools
             .iter()
-            .find(|tool| tool.name == "control_goal")
+            .find(|tool| tool.name == "goal_control")
             .unwrap()
             .parameters_schema;
         assert_eq!(
@@ -265,12 +265,12 @@ async fn an_early_complete_is_a_correctable_tool_result() {
         vec![
             tool_use_args(
                 "complete",
-                "control_goal",
+                "goal_control",
                 r#"{"decision":"complete","message":"done"}"#,
             ),
             tool_use_args(
                 "wait",
-                "control_goal",
+                "goal_control",
                 r#"{"decision":"wait","message":"Wait for results"}"#,
             ),
         ],
@@ -342,7 +342,7 @@ async fn normal_step_limit_yields_without_claiming_a_goal_completed() {
 async fn the_current_complete_call_is_not_its_own_pending_dependency() {
     let mut turn = tool_use_args(
         "complete",
-        "control_goal",
+        "goal_control",
         r#"{"decision":"complete","message":"Verified report finished"}"#,
     );
     turn.text = "The report is verified".into();
@@ -603,7 +603,7 @@ async fn a_ready_receipt_is_included_once_without_a_formatting_marker() {
         turns: RefCell::new(
             vec![tool_use_args(
                 "continue",
-                "control_goal",
+                "goal_control",
                 r#"{"decision":"continue","message":"Process result"}"#,
             )]
             .into(),
@@ -657,7 +657,7 @@ fn an_attachment_page_with_a_reused_device_call_id_is_not_goal_progress() {
         .map(|m| m.message_id.clone())
         .collect();
     seed_goal_page(&mut session, &mut store);
-    let registry = [read_tool("inspect", Capability::SystemInfo)];
+    let registry = [read_tool("inspect", Capability::SystemReadInfo)];
     assert!(settled_goal_result_fingerprints(&session, &registry, &old).is_empty());
     crate::conversation_attachment::model_read::release_consumed(
         &mut session.conversation,

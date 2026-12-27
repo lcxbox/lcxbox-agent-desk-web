@@ -11,10 +11,10 @@ const review = {
 };
 describe('exact text file approval', () => {
     it('blocks missing, malformed and mismatched operation reviews', () => {
-        expect(fileApprovalBlocked({ toolName: 'update_text_file', textFileConfirmation: review })).toBe(false);
-        expect(fileApprovalBlocked({ toolName: 'delete_text_file', textFileConfirmation: review })).toBe(true);
-        expect(fileApprovalBlocked({ toolName: 'update_text_file' })).toBe(true);
-        expect(fileApprovalBlocked({ toolName: 'read_text_file' })).toBe(false);
+        expect(fileApprovalBlocked({ toolName: 'file_update_text', textFileConfirmation: review })).toBe(false);
+        expect(fileApprovalBlocked({ toolName: 'file_delete_text', textFileConfirmation: review })).toBe(true);
+        expect(fileApprovalBlocked({ toolName: 'file_update_text' })).toBe(true);
+        expect(fileApprovalBlocked({ toolName: 'file_read_text' })).toBe(false);
         for (const invalid of [null, {}, { ...review, expectedSha256: 'bad' }, { ...review, recoverable: false },
             { ...review, oneShot: false }, { ...review, edits: null }, { ...review, edits: [] },
             { ...review, edits: [{ old_text: '', new_text: 'x' }] }, { ...review, write: 'both' },

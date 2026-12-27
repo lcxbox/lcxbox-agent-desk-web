@@ -64,7 +64,7 @@ export function parseFileReceipt(text: string): FileReceipt | null {
 
 export type TextFileChange = { edits?: TextEditReview[]; write?: string };
 
-/** The exact change of an `update_text_file` call, from its arguments. */
+/** The exact change of an `file_update_text` call, from its arguments. */
 export function parseTextFileChange(argumentsJson: string): TextFileChange | null {
     try {
         const args: unknown = JSON.parse(argumentsJson);

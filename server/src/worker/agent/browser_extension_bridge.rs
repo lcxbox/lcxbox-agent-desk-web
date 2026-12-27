@@ -1185,11 +1185,11 @@ impl BrowserExtensionBridgeError {
     pub(crate) fn model_message(&self) -> &'static str {
         match self {
             Self::StaleSurface => {
-                "browser_reference_stale: refresh the known page with browser_take_snapshot; if the profile reconnected obtain a newly authorized page. Do not repeat a mutation."
+                "browser_reference_stale: refresh the known page with browser_snapshot_page; if the profile reconnected obtain a newly authorized page. Do not repeat a mutation."
             }
             Self::ExtensionRejected(code) => match code.as_str() {
                 "stale_page_ref" | "stale_element_ref" => {
-                    "browser_reference_stale: read browser_take_snapshot with page and max_elements, then use its new page/element references. Do not repeat a mutation."
+                    "browser_reference_stale: read browser_snapshot_page with page and max_elements, then use its new page/element references. Do not repeat a mutation."
                 }
                 "page_scope_changed" | "origin_mismatch" => {
                     "browser_scope_changed: the tab changed origin or account. Obtain fresh authorization; do not reuse the old grant or repeat a mutation."
@@ -1281,7 +1281,7 @@ mod tests {
         assert!(
             BrowserExtensionBridgeError::ExtensionRejected("stale_page_ref".into())
                 .model_message()
-                .contains("browser_take_snapshot")
+                .contains("browser_snapshot_page")
         );
         assert!(
             BrowserExtensionBridgeError::ExtensionRejected("page_scope_changed".into())

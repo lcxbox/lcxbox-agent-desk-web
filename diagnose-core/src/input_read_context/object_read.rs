@@ -27,12 +27,12 @@ pub struct ObjectReadBinding<'a> {
 pub fn is_batch_document_read(name: &str) -> bool {
     matches!(
         name,
-        "inspect_presentation_file" | "inspect_document_file" | "inspect_spreadsheet_cell"
+        "presentation_inspect_file" | "document_inspect_file" | "spreadsheet_inspect_cell"
     )
 }
 
 pub fn requires_objects(name: &str) -> bool {
-    super::live_read::target_kind(name).is_some() || name == "read_terminal_output"
+    super::live_read::target_kind(name).is_some() || name == "terminal_read_output"
 }
 
 /// Most object tools always require an owner selection. Current-screen capture
@@ -40,7 +40,7 @@ pub fn requires_objects(name: &str) -> bool {
 /// ordinary display capture remains valid without a window attachment.
 pub fn uses_selected_objects(name: &str, objects: &[ContextAttachment], device_id: &str) -> bool {
     requires_objects(name)
-        || (name == crate::tool_names::READ_CURRENT_SCREEN
+        || (name == crate::tool_names::DESKTOP_CAPTURE_SCREEN
             && objects.iter().any(|object| {
                 object.device_id == device_id
                     && object.kind == ContextAttachmentKind::WindowSelection
@@ -57,8 +57,8 @@ pub fn implicit_object_tool(name: &str, objects: &[ContextAttachment]) -> bool {
 
 pub(crate) fn supports_implicit_object(name: &str, kind: ContextAttachmentKind) -> bool {
     match name {
-        "read_terminal_output" => kind == ContextAttachmentKind::TerminalSessionRef,
-        crate::tool_names::READ_CURRENT_SCREEN => kind == ContextAttachmentKind::WindowSelection,
+        "terminal_read_output" => kind == ContextAttachmentKind::TerminalSessionRef,
+        crate::tool_names::DESKTOP_CAPTURE_SCREEN => kind == ContextAttachmentKind::WindowSelection,
         _ => false,
     }
 }
@@ -68,7 +68,7 @@ impl ObjectReadBinding<'_> {
         if !self.original.tool_names.contains(&call.name) {
             return Err(denied());
         }
-        if call.name == "read_terminal_output" && !self.original.terminal_outputs.is_empty() {
+        if call.name == "terminal_read_output" && !self.original.terminal_outputs.is_empty() {
             let item = self
                 .original
                 .terminal_outputs
@@ -86,8 +86,8 @@ impl ObjectReadBinding<'_> {
             return Ok(vec![item]);
         }
         let kind = match call.name.as_str() {
-            "read_terminal_output" => ContextAttachmentKind::TerminalSessionRef,
-            crate::tool_names::READ_CURRENT_SCREEN => ContextAttachmentKind::WindowSelection,
+            "terminal_read_output" => ContextAttachmentKind::TerminalSessionRef,
+            crate::tool_names::DESKTOP_CAPTURE_SCREEN => ContextAttachmentKind::WindowSelection,
             _ => return Err(denied()),
         };
         let selected: Vec<_> = self
@@ -149,7 +149,7 @@ impl ObjectReadBinding<'_> {
             return Err(denied());
         };
         match (call.name.as_str(), kind) {
-            ("read_terminal_output", ContextKind::TerminalOutputInspect(params)) => {
+            ("terminal_read_output", ContextKind::TerminalOutputInspect(params)) => {
                 params.selection_ids = selected
                     .iter()
                     .map(|item| item.attachment_id.clone())
@@ -157,7 +157,10 @@ impl ObjectReadBinding<'_> {
                 params.roots = refs;
                 params.max_bytes = params.max_bytes.min(bytes);
             }
-            (crate::tool_names::READ_CURRENT_SCREEN, ContextKind::ScreenCaptureCurrent(params)) => {
+            (
+                crate::tool_names::DESKTOP_CAPTURE_SCREEN,
+                ContextKind::ScreenCaptureCurrent(params),
+            ) => {
                 if refs[0].object_kind != ObjectKind::Window
                     || params
                         .window
@@ -241,13 +244,14 @@ impl ObjectReadBinding<'_> {
                 .ok_or_else(denied)?,
             _ => return Err(denied()),
         });
-        if (call.name != crate::tool_names::READ_CURRENT_SCREEN && output.image_data_url.is_some())
+        if (call.name != crate::tool_names::DESKTOP_CAPTURE_SCREEN
+            && output.image_data_url.is_some())
             || output.content.len() as u64 > max_bytes
         {
             return Err(denied());
         }
         let expiry = self.expiry(call)?;
-        if call.name != crate::tool_names::READ_CURRENT_SCREEN {
+        if call.name != crate::tool_names::DESKTOP_CAPTURE_SCREEN {
             envelope.provenance.source_object_id = None;
         }
         envelope.provenance.source_envelope_ids = selected

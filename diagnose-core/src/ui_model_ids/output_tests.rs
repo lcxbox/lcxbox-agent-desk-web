@@ -76,7 +76,7 @@ fn project(tool: &str, value: Value) -> Value {
 #[test]
 fn public_web_keeps_sources_and_trust_but_hides_network_evidence() {
     let result = project(
-        "search_public_web",
+        "web_search",
         json!({"schema_version":1,"configuration_revision":9,"web_search_call_id":"long-call","query_sha256":"query-hash","response_sha256":"response-hash","response_bytes":200,"untrusted_external_content":true,"connector":{"connector_id":"test","display_name":"Search","requires_api_key":true,"experimental":false},"searched_at":42,"results":[{"title":"Business sha256","url":"https://example.test/a","snippet":"schema_version=9"}]}),
     );
     for field in [
@@ -95,7 +95,7 @@ fn public_web_keeps_sources_and_trust_but_hides_network_evidence() {
     assert_eq!(result["untrusted_external_content"], true);
     assert!(result["connector"].get("requires_api_key").is_none());
     let result = project(
-        "fetch_public_web_page",
+        "web_fetch_page",
         json!({"sha256":"hash","body_bytes":100,"untrusted_external_content":true,"requested_url":"https://example.test/a","final_url":"https://example.test/b","excerpt":"sha256: user data","fetched_at":42}),
     );
     assert!(result.get("sha256").is_none());
@@ -130,7 +130,7 @@ fn source_and_memory_versions_have_distinct_model_purposes() {
         statement_timezone: Some("Asia/Shanghai".into()),
         notice: Some("Partial source".into()),
     };
-    let messages = history("read_memory_source", json!(source));
+    let messages = history("memory_read", json!(source));
     let mut refs = crate::ui_references::UiReferenceState::default();
     refs.observe(&messages).unwrap();
     let mut request = ModelRequest::text_only(messages.clone(), ResponseFormatSpec::None);
@@ -165,7 +165,7 @@ fn source_and_memory_versions_have_distinct_model_purposes() {
             .is_err()
     );
     let view = project(
-        "manage_memories",
+        "memory_manage",
         json!({"outcome":"applied","memory":{"memory_id":"mem_compact","revision":7,"content":"sha256 is useful","context":null},"control_receipt":{"operation_id":"native-op","outcome":"applied","reason":"memory_forget","affected_count":1,"control_generation":8,"memory_state_generation":9,"cleanup_pending":true}}),
     );
     assert_eq!(view["memory"]["revision"], 7);
@@ -208,7 +208,7 @@ fn live_document_protocol_data_gets_aliases_without_touching_business_data() {
     let value = json!(desk_agent_protocol::OperationOutput::ReadContext(
         desk_agent_protocol::ReadContextOutput::DocumentLiveInspect(inspect)
     ));
-    let messages = history("inspect_live_document", value);
+    let messages = history("document_inspect_live", value);
     let mut refs = crate::ui_references::UiReferenceState::default();
     refs.observe(&messages).unwrap();
     let mut request = ModelRequest::text_only(messages, ResponseFormatSpec::None);
@@ -228,14 +228,14 @@ fn live_document_protocol_data_gets_aliases_without_touching_business_data() {
 #[test]
 fn capacity_status_and_preview_do_not_imply_business_completion() {
     let view = project(
-        "exec_command",
+        "command_run",
         json!({"status":"attachment_capacity","result_stored":false,"original_result_sha256":"hash","notice":"Do not repeat the action"}),
     );
     assert!(view.get("original_result_sha256").is_none());
     assert_eq!(view["result_stored"], false);
     assert_eq!(view["status"], "attachment_capacity");
     let view = project(
-        "preview_computer_action",
+        "desktop_preview_action",
         json!({"schema_version":1,"adapter":{"kind":"macos_accessibility","version":1},"risk":"high","reversible":false,"data_egress":true,"actions":[{"before_summary":"Before","after_intent":"After"}]}),
     );
     assert!(view.get("adapter").is_none());
@@ -243,12 +243,12 @@ fn capacity_status_and_preview_do_not_imply_business_completion() {
     assert_eq!(view["risk"], "high");
     assert_eq!(view["reversible"], false);
     let view = project(
-        "load_conversation_history",
+        "conversation_load_history",
         json!({"unavailable_count":0,"availability_notice":"Repeated notice","messages":[],"has_more":false}),
     );
     assert!(view.get("availability_notice").is_none());
     let view = project(
-        "load_conversation_history",
+        "conversation_load_history",
         json!({"unavailable_count":1,"availability_notice":"Missing authorization","messages":[],"has_more":false}),
     );
     assert_eq!(view["availability_notice"], "Missing authorization");
@@ -294,9 +294,9 @@ fn native_completion_keeps_business_hash_and_false_verification() {
         output: Some(ComputerActionOutput::FileArtifact(artifact.clone())),
     };
     for tool in [
-        "patch_spreadsheet_copy",
-        "replace_document_copy_body",
-        "patch_presentation_copy",
+        "spreadsheet_update_copy",
+        "document_replace_copy_body",
+        "presentation_update_copy",
     ] {
         let view = project(tool, json!(completed));
         for key in ["work_id", "action_request_id", "execution_generation"] {
@@ -344,7 +344,7 @@ fn typed_live_sheet_references_roundtrip() {
         },
         batch_source: None,
     };
-    let tool = "inspect_live_spreadsheet";
+    let tool = "spreadsheet_inspect_live";
     let output = ReadContextOutput::SpreadsheetLiveInspect(sheet);
     let path = "/ReadContext/SpreadsheetLiveInspect/projection/data";
     let original = json!(OperationOutput::ReadContext(output));
@@ -374,7 +374,7 @@ fn typed_live_sheet_references_roundtrip() {
 #[test]
 fn failed_call_status_and_background_business_results_keep_their_meaning() {
     let mut messages = history(
-        "exec_command",
+        "command_run",
         json!({"result":"outcome_unknown","diagnostic":{"code":"EIO","message":"No conclusive receipt"},"stdout":"user sha256 field","exit_code":null}),
     );
     messages.last_mut().unwrap().tool_ok = Some(false);
@@ -410,7 +410,7 @@ fn browser_completion_header_is_hidden_after_nested_browser_projection() {
         output: Some(ComputerActionOutput::Browser(browser)),
     };
     for role in [ChatRole::Tool, ChatRole::UntrustedOutput] {
-        let mut messages = history("browser_take_snapshot", json!(completed));
+        let mut messages = history("browser_snapshot_page", json!(completed));
         messages.last_mut().unwrap().role = role;
         let request = ModelRequest::text_only(messages, ResponseFormatSpec::None);
         let view = project_request(&request);
@@ -504,7 +504,7 @@ fn typed_history_inventory_and_memory_search_keep_uncertainty_coverage_and_fact_
         scope_changed: true,
         coverage: coverage.clone(),
     };
-    let view = project("search_conversations", json!(search));
+    let view = project("conversation_search", json!(search));
     let summary = &view["hits"][0]["native_status_summary"];
     assert!(summary.get("source_revision").is_none());
     assert!(summary["items"][0].get("revision").is_none());
@@ -528,7 +528,7 @@ fn typed_history_inventory_and_memory_search_keep_uncertainty_coverage_and_fact_
         partial: true,
         reasons: vec!["missing source".into()],
     };
-    let view = project("read_conversation", json!(read));
+    let view = project("conversation_read", json!(read));
     assert!(view["related_results"][0].get("revision").is_none());
     assert_eq!(view["related_results"][0]["state"], "unknown");
     assert_eq!(view["partial"], true);
@@ -557,7 +557,7 @@ fn typed_history_inventory_and_memory_search_keep_uncertainty_coverage_and_fact_
         memory_state_generation: 99,
         coverage: coverage.clone(),
     };
-    let view = project("search_memories", json!(memories));
+    let view = project("memory_search", json!(memories));
     assert!(view.get("memory_state_generation").is_none());
     assert_eq!(view["memories"][0]["revision"], 8);
     assert_eq!(view["memories"][0]["status"], "pending_conflict");
@@ -571,7 +571,7 @@ fn attachment_pages_share_inline_projection_and_keep_original_proof_on_small_sta
         std::thread::Builder::new().stack_size(bytes).spawn(|| {
             use crate::conversation_attachment::{batch::*, model_read, read::ReadPage};
             let raw=json!({"conversation_id":"a".repeat(64),"messages":[{"source_id":"src_compact","message_id":"long-message","revision":3,"role":"assistant","content":"零".repeat(6000),"recorded_at_unix_ms":42,"statement_timezone":"Asia/Shanghai","source_device":{"device_ref":"dev_compact","recorded_name":null,"current_name":"Laptop","historical":true}}],"related_results":[],"previous_cursor":null,"next_cursor":null,"source_observed_through_unix_ms":42,"actual_bytes":6000,"has_more":false,"partial":false,"reasons":[]});
-            let history=history("read_conversation",raw.clone());
+            let history=history("conversation_read",raw.clone());
             let result=history.last().unwrap();
             let mut delivery=prepare_delivery_with_forced(&DeliveryIdentity {conversation_id:"run",actor_id:"owner",device_id:"device",message_id:"result",tool_call_id:"call"},vec![OutputPart {name:"result".into(),content:PartContent::Json(result.text.clone()),source_truncated:false}],&[true],1).unwrap();
             let mut part=delivery.attachments.remove(0);part.metadata.source_envelope=result.data_envelope.clone();
@@ -586,7 +586,7 @@ fn attachment_pages_share_inline_projection_and_keep_original_proof_on_small_sta
                 body.push_str(&page.content.unwrap().text);
                 pages+=1;
                 let Some(cursor)=page.cursor else { break; };
-                let call=crate::chat::ToolCall {id:"next".into(),name:"read_conversation_attachment".into(),arguments_json:json!({"attachment_id":input.attachment_id,"cursor":cursor}).to_string()};
+                let call=crate::chat::ToolCall {id:"next".into(),name:"conversation_read_attachment".into(),arguments_json:json!({"attachment_id":input.attachment_id,"cursor":cursor}).to_string()};
                 let (expanded,_)=refs.expand_call(&call).unwrap();
                 input.cursor=serde_json::from_str::<Value>(&expanded.arguments_json).unwrap()["cursor"].as_str().map(str::to_owned);
             }
@@ -611,7 +611,7 @@ fn memory_history_model_view_keeps_native_ids_versions_and_recording_times() {
         "revision":1,"content":"Call me sss","context":null,"status":"superseded",
         "recorded_at_unix_ms":1234,"source_ids":[source]}],"has_more":false,"next_cursor":null,"partial":false,"reasons":[]});
     let request = crate::seam::ModelRequest::text_only(
-        history("read_memory_history", raw),
+        history("memory_read", raw),
         crate::prompt::ResponseFormatSpec::None,
     );
     let view = project_request(&request);
@@ -652,12 +652,12 @@ fn the_gateway_sees_original_arguments_and_paired_notices_on_the_wire_only() {
         vec![
             crate::chat::ToolCallRef {
                 id: "json".into(),
-                name: "inspect_desktop_ui".into(),
+                name: "desktop_inspect_ui".into(),
                 arguments_json: "{}".into(),
             },
             crate::chat::ToolCallRef {
                 id: "text".into(),
-                name: "read_terminal_output".into(),
+                name: "terminal_read_output".into(),
                 arguments_json: "{}".into(),
             },
         ],
@@ -742,7 +742,7 @@ fn desktop_ui_inspect_final_result_view_keeps_hints_negative_facts_and_short_ids
         }));
     let empty_serialized = serde_json::to_string(&empty_truncated).unwrap();
     let mut empty_msgs = history(
-        "inspect_desktop_ui",
+        "desktop_inspect_ui",
         serde_json::from_str(&empty_serialized).unwrap(),
     );
     let mut empty_refs = crate::ui_references::UiReferenceState::default();
@@ -800,7 +800,7 @@ fn desktop_ui_inspect_final_result_view_keeps_hints_negative_facts_and_short_ids
         }));
     let cat_serialized = serde_json::to_string(&catalog).unwrap();
     let mut cat_msgs = history(
-        "inspect_desktop_ui",
+        "desktop_inspect_ui",
         serde_json::from_str(&cat_serialized).unwrap(),
     );
     let mut cat_refs = crate::ui_references::UiReferenceState::default();
@@ -827,9 +827,9 @@ fn project_tool_is_idempotent_and_guides_set_value_for_background_input() {
     let registry = crate::ai_agent::ai_agent_provider_registry();
     let tools = registry.registered_tools();
     for name in [
-        crate::tool_names::INSPECT_DESKTOP_UI,
-        "execute_ui_actions",
-        "send_background_input",
+        crate::tool_names::DESKTOP_INSPECT_UI,
+        "desktop_run_ui_actions",
+        "desktop_send_background_input",
     ] {
         let mut spec = tools
             .iter()
@@ -842,8 +842,11 @@ fn project_tool_is_idempotent_and_guides_set_value_for_background_input() {
         project_tool(&mut spec);
         let twice = serde_json::to_value(&spec).unwrap();
         assert_eq!(twice, once, "project_tool must be idempotent for {name}");
-        if name == "send_background_input" {
-            assert!(spec.description.contains("execute_ui_actions set_value"));
+        if name == "desktop_send_background_input" {
+            assert!(
+                spec.description
+                    .contains("desktop_run_ui_actions set_value")
+            );
             assert!(spec.description.contains("NUL rejected"));
         }
     }
@@ -855,7 +858,7 @@ fn inspect_desktop_ui_projection_does_not_induce_wait_and_preserves_negative_fac
     let base_spec = registry
         .registered_tools()
         .into_iter()
-        .find(|t| t.spec.name == crate::tool_names::INSPECT_DESKTOP_UI)
+        .find(|t| t.spec.name == crate::tool_names::DESKTOP_INSPECT_UI)
         .unwrap()
         .spec;
     let mut with_wait = base_spec.clone();
@@ -904,7 +907,7 @@ fn sent_model_output_freezes_first_send_skips_attachments_and_respects_mutators(
     use crate::model_content::{Labelling, ModelContent, Unverified};
 
     let raw = r#"{"schema_version":1,"configuration_revision":9,"web_search_call_id":"long-call","query_sha256":"query-hash","response_sha256":"response-hash","response_bytes":200,"untrusted_external_content":true,"connector":{"connector_id":"test","display_name":"Search","requires_api_key":true,"experimental":false},"searched_at":42,"results":[{"title":"Business","url":"https://example.test/a","snippet":"ok"}]}"#;
-    let msgs = history("search_public_web", serde_json::from_str(raw).unwrap());
+    let msgs = history("web_search", serde_json::from_str(raw).unwrap());
     let result_id = msgs.last().unwrap().message_id.clone();
 
     let mut attach_msg = ChatMessage::tool_result("attach-result", "call-attach", "ephemeral body");

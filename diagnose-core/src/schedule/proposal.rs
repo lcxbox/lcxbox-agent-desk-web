@@ -11,8 +11,6 @@ use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-pub const REQUEST_SCHEDULE: &str = "request_scheduled_task";
-
 /// Trusted clock context only. Locale and device location are never timezones.
 pub fn clock_prompt(session: &PersistedAgentSession, now_unix_ms: u64) -> String {
     if !session.owner_direct_planning() || session.surface != AgentSessionSurface::AiAgent {
@@ -25,7 +23,7 @@ pub fn clock_prompt(session: &PersistedAgentSession, now_unix_ms: u64) -> String
         return String::new();
     };
     format!(
-        "\nSCHEDULE PROPOSAL TIME CONTEXT (server clock): current UTC time is {now:.0}. Never derive a user timezone from language, location, browser, or tool output; ask when local date/time lacks a timezone/offset or is DST-ambiguous. 1m=60s, 1h=3600s; fixed UTC rules shift across DST. Check live state with list_scheduled_tasks.\n"
+        "\nSCHEDULE PROPOSAL TIME CONTEXT (server clock): current UTC time is {now:.0}. Never derive a user timezone from language, location, browser, or tool output; ask when local date/time lacks a timezone/offset or is DST-ambiguous. 1m=60s, 1h=3600s; fixed UTC rules shift across DST. Check live state with schedule_list.\n"
     )
 }
 
@@ -33,7 +31,7 @@ pub fn registry() -> Vec<crate::registry::RegisteredTool> {
     std::iter::once(spec())
         .chain(super::management_tools::specs())
         .map(|spec| crate::registry::RegisteredTool {
-            effect: if spec.name == super::management_tools::LIST {
+            effect: if spec.name == crate::tool_names::SCHEDULE_LIST {
                 crate::registry::ToolEffect::ScheduleQuery
             } else {
                 crate::registry::ToolEffect::SchedulePlanning
@@ -46,7 +44,7 @@ pub fn registry() -> Vec<crate::registry::RegisteredTool> {
 
 pub fn spec() -> ToolSpec {
     ToolSpec {
-        name: REQUEST_SCHEDULE.into(),
+        name: crate::tool_names::SCHEDULE_REQUEST.into(),
         description: "Schedule a task for the current owner, device and conversation. conversation_resume creates immediately and runs once or repeatedly at least 60 seconds apart until max_runs, end_at, or retention limit (each run is told whether it is the last; it cannot be edited—only cancel its current run or delete it). fresh_task starts a new conversation per run once enabled. Chat replies cannot enable it. Neither kind grants execution permissions. Provide exactly one of time_input (explicit local timezone) or rule (explicit UTC/RFC3339 offset, or after_confirmation + delay_seconds; after_confirmation is only for conversation_resume, as is until).".into(),
         parameters_schema: json!({"type":"object","additionalProperties":false,"required":["kind","title","prompt"],"oneOf":[{"required":["rule"],"not":{"required":["time_input"]}},{"required":["time_input"],"not":{"required":["rule"]}}],
             "if":{"properties":{"kind":{"const":"conversation_resume"}}},
@@ -122,7 +120,7 @@ pub fn creation(
     observation: &crate::model_observability::tool::ToolObservation,
 ) -> Result<ScheduleCreation, &'static str> {
     use crate::model_observability::{InputIssue, PermissionOutcome, Stage, StageOutcome};
-    if call.name != REQUEST_SCHEDULE
+    if call.name != crate::tool_names::SCHEDULE_REQUEST
         || call.id.is_empty()
         || call.id.len() > 256
         || !session.owner_direct_planning()
@@ -132,7 +130,7 @@ pub fn creation(
         || session.actor_id.is_empty()
         || call.arguments_json.len() > 96 * 1024
     {
-        if call.name != REQUEST_SCHEDULE {
+        if call.name != crate::tool_names::SCHEDULE_REQUEST {
             observation.reject(Stage::Exposure, InputIssue::UnknownTool);
         } else if call.id.is_empty() || call.id.len() > 256 {
             observation.reject(Stage::Protocol, InputIssue::InvalidProtocol);
@@ -187,7 +185,7 @@ pub fn creation(
     if continuation && session.agent_role.subagent().is_some() {
         observation.reject(Stage::Preflight, InputIssue::Combination);
         return Err(
-            "a subagent cannot propose conversation_resume; propose fresh_task, or use message_main so the main agent proposes the timer",
+            "a subagent cannot propose conversation_resume; propose fresh_task, or use subagent_report so the main agent proposes the timer",
         );
     }
     if let Some(error) = timing_error(continuation, &spec) {
@@ -352,7 +350,7 @@ mod tests {
                 .unwrap()
                 .extend(timing.as_object().unwrap().clone());
             let schema_error = crate::model_input::validate_format_with_schema(
-                REQUEST_SCHEDULE,
+                crate::tool_names::SCHEDULE_REQUEST,
                 &spec().parameters_schema,
                 &input,
             )
@@ -360,7 +358,7 @@ mod tests {
             assert!(schema_error.contains("once"), "{schema_error}");
             let mut call = ToolCall {
                 id: "call".into(),
-                name: REQUEST_SCHEDULE.into(),
+                name: crate::tool_names::SCHEDULE_REQUEST.into(),
                 arguments_json: input.to_string(),
             };
             let error = creation(&session, &call, &Default::default())
@@ -373,7 +371,7 @@ mod tests {
             );
             input["kind"] = json!("fresh_task");
             crate::model_input::validate_format_with_schema(
-                REQUEST_SCHEDULE,
+                crate::tool_names::SCHEDULE_REQUEST,
                 &spec().parameters_schema,
                 &input,
             )
@@ -390,7 +388,7 @@ mod tests {
         ] {
             let input = json!({"kind":"conversation_resume","title":"Report","prompt":"Report","rule":rule});
             crate::model_input::validate_format_with_schema(
-                REQUEST_SCHEDULE,
+                crate::tool_names::SCHEDULE_REQUEST,
                 &spec().parameters_schema,
                 &input,
             )
@@ -407,13 +405,13 @@ mod tests {
         session.turn_state = crate::session::TurnState::Running;
         let check = |input: &serde_json::Value| {
             let schema = crate::model_input::validate_format_with_schema(
-                REQUEST_SCHEDULE,
+                crate::tool_names::SCHEDULE_REQUEST,
                 &spec().parameters_schema,
                 input,
             );
             let call = ToolCall {
                 id: "call".into(),
-                name: REQUEST_SCHEDULE.into(),
+                name: crate::tool_names::SCHEDULE_REQUEST.into(),
                 arguments_json: input.to_string(),
             };
             (schema, creation(&session, &call, &Default::default()))
@@ -500,7 +498,7 @@ mod tests {
         assert!(created.unwrap_err().contains("until needs"));
         let prompt = clock_prompt(&session, 1_794_477_143_202);
         assert!(prompt.contains("server clock"));
-        assert!(prompt.contains("list_scheduled_tasks"));
+        assert!(prompt.contains("schedule_list"));
         assert!(
             prompt.len() <= 360,
             "clock_prompt should stay deduplicated: {}",
@@ -528,14 +526,14 @@ mod tests {
         let input = json!({"kind":"fresh_task","title":"Check","prompt":"Check the tests",
             "rule":{"kind":"after_confirmation","delay_seconds":3600}});
         crate::model_input::validate_format_with_schema(
-            REQUEST_SCHEDULE,
+            crate::tool_names::SCHEDULE_REQUEST,
             &spec().parameters_schema,
             &input,
         )
         .unwrap_err();
         let call = ToolCall {
             id: "call".into(),
-            name: REQUEST_SCHEDULE.into(),
+            name: crate::tool_names::SCHEDULE_REQUEST.into(),
             arguments_json: input.to_string(),
         };
         // The model is told what to change, not that it lacks authority.
@@ -602,14 +600,14 @@ mod tests {
         for kind in ["conversation_resume", "fresh_task"] {
             let input = json!({"kind":kind,"target_ref":"ref-b","title":"Later","prompt":"Check B","rule":{"kind":"once","at":"2099-01-01T00:00:00Z"}});
             crate::model_input::validate_format_with_schema(
-                REQUEST_SCHEDULE,
+                crate::tool_names::SCHEDULE_REQUEST,
                 &spec().parameters_schema,
                 &input,
             )
             .unwrap();
             let mut call = ToolCall {
                 id: "proposal".into(),
-                name: REQUEST_SCHEDULE.into(),
+                name: crate::tool_names::SCHEDULE_REQUEST.into(),
                 arguments_json: input.to_string(),
             };
             assert_eq!(
@@ -664,7 +662,7 @@ mod tests {
         let call = |kind: &str| {
             ToolCall {
             id: "proposal".into(),
-            name: REQUEST_SCHEDULE.into(),
+            name: crate::tool_names::SCHEDULE_REQUEST.into(),
             arguments_json: json!({"kind":kind,"target_ref":"ref-b","title":"Later","prompt":"Check B","rule":{"kind":"once","at":"2099-01-01T00:00:00Z"}}).to_string(),
         }
         };
@@ -693,12 +691,20 @@ mod tests {
                 .map(|tool| tool.name().to_string())
                 .collect::<Vec<_>>()
         };
-        assert!(names(&child).iter().any(|name| name == REQUEST_SCHEDULE));
-        assert!(!names(&issue).iter().any(|name| name == REQUEST_SCHEDULE));
+        assert!(
+            names(&child)
+                .iter()
+                .any(|name| name == crate::tool_names::SCHEDULE_REQUEST)
+        );
+        assert!(
+            !names(&issue)
+                .iter()
+                .any(|name| name == crate::tool_names::SCHEDULE_REQUEST)
+        );
         // Cancelling AI-created tasks follows the same rule as proposing them.
         let cancel = ToolCall {
             id: "cancel".into(),
-            name: super::super::management_tools::CANCEL.into(),
+            name: crate::tool_names::SCHEDULE_CANCEL.into(),
             arguments_json: json!({"schedule_id":"sc1"}).to_string(),
         };
         let unavailable = "schedule management is unavailable";

@@ -3979,7 +3979,7 @@ impl PersistedAgentSession {
             .as_ref()
             .map_or("", |label| label.provenance.source_tool_name.as_str());
         let mut status = crate::chat::device_result_status(tool, &result_text, metadata.failed);
-        let created = tool == crate::work_directory::TOOL
+        let created = tool == crate::tool_names::DIRECTORY_CREATE
             && status == desk_agent_protocol::agent_event::ToolStatus::Completed;
         if created {
             status = desk_agent_protocol::agent_event::ToolStatus::CreatedWithoutAccess;
@@ -4973,7 +4973,7 @@ mod tests {
         let mut state = session();
         let call = |id: &str| crate::chat::ToolCallRef {
             id: id.into(),
-            name: "inspect_desktop_session".into(),
+            name: "desktop_inspect_session".into(),
             arguments_json: "{}".into(),
         };
         state.conversation.push(ChatMessage::agent_tool_calls(
@@ -5296,7 +5296,7 @@ mod tests {
         call.role = ChatRole::Assistant;
         call.tool_calls.push(ToolCallRef {
             id: "call".into(),
-            name: "execute_ui_actions".into(),
+            name: "desktop_run_ui_actions".into(),
             arguments_json: "{}".into(),
         });
         let bytes = crate::model_egress::message_content_bytes(&call).unwrap();
@@ -5332,7 +5332,7 @@ mod tests {
             "actor-1",
             "device-1",
             7,
-            scope(&[Capability::SystemInfo]),
+            scope(&[Capability::SystemReadInfo]),
             "2026-06-20T00:00:00Z",
         )
     }
@@ -5381,7 +5381,7 @@ mod tests {
         });
         value.capability_disclosure.focus_input_revision = 1;
         value.capability_disclosure.updated_input_revision = 1;
-        value.capability_disclosure.loaded_tool_names = vec!["read_system_info".into()];
+        value.capability_disclosure.loaded_tool_names = vec!["system_read_info".into()];
         value.task_status_projection = Some(crate::dynamic_run::TaskStatusProjection {
             schema_version: crate::dynamic_run::TASK_STATUS_PROJECTION_SCHEMA_VERSION,
             revision: 1,
@@ -5437,7 +5437,7 @@ mod tests {
         });
         value.capability_disclosure.focus_input_revision = 1;
         value.capability_disclosure.updated_input_revision = 1;
-        value.capability_disclosure.loaded_tool_names = vec!["read_system_info".into()];
+        value.capability_disclosure.loaded_tool_names = vec!["system_read_info".into()];
         let disclosure = value.capability_disclosure.clone();
         value.lifetime_steps = 5;
         value.lifetime_tokens.input_tokens = Some(500);
@@ -5554,7 +5554,7 @@ mod tests {
                 opaque_token: format!("token-{id}"),
                 object_incarnation: format!("document-{id}"),
                 source_provider_id: "document.live".into(),
-                source_capability_id: "document.live.inspect".into(),
+                source_capability_id: "document.inspect.live".into(),
             },
             bounds: AttachmentBounds {
                 max_bytes: 1024,
@@ -5574,7 +5574,7 @@ mod tests {
                 },
                 provenance: DataProvenance {
                     source_provider_id: "document.live".into(),
-                    source_tool_name: "inspect_live_document".into(),
+                    source_tool_name: "document_inspect_live".into(),
                     source_object_id: Some(id.into()),
                     source_envelope_ids: Vec::new(),
                 },
@@ -5632,7 +5632,7 @@ mod tests {
         let mut s = session();
         s.current_turn_steps = 5;
         s.lifetime_steps = 9;
-        let new_scope = scope(&[Capability::SystemInfo, Capability::ProcessList]);
+        let new_scope = scope(&[Capability::SystemReadInfo, Capability::SystemListProcesses]);
         s.begin_turn(
             "turn-1",
             Some("req-1".into()),
@@ -5985,16 +5985,22 @@ mod tests {
             None,
             None,
             7,
-            scope(&[Capability::SystemInfo, Capability::ProcessList]),
+            scope(&[Capability::SystemReadInfo, Capability::SystemListProcesses]),
             "t",
         )
         .unwrap();
         // Latest policy tries to add NetworkPorts (ignored — only intersection).
         s.narrow_for_revision(
             9,
-            &scope(&[Capability::ProcessList, Capability::NetworkPorts]),
+            &scope(&[
+                Capability::SystemListProcesses,
+                Capability::SystemListNetworkPorts,
+            ]),
         );
-        assert_eq!(s.scope_snapshot.granted, vec![Capability::ProcessList]);
+        assert_eq!(
+            s.scope_snapshot.granted,
+            vec![Capability::SystemListProcesses]
+        );
         assert_eq!(s.policy_revision, 9);
     }
 
@@ -6065,7 +6071,7 @@ mod tests {
             String::new(),
             vec![ToolCallRef {
                 id: "call-1".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: "{}".into(),
             }],
         ));
@@ -6119,7 +6125,7 @@ mod tests {
             String::new(),
             vec![ToolCallRef {
                 id: "call-1".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: "{}".into(),
             }],
         ));
@@ -6194,7 +6200,7 @@ mod tests {
             "",
             vec![crate::chat::ToolCallRef {
                 id: call_id.into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: "{}".into(),
             }],
         );
@@ -6495,7 +6501,7 @@ mod tests {
                 },
                 ToolCallRef {
                     id: "dangling".into(),
-                    name: "exec_command".into(),
+                    name: "command_run".into(),
                     arguments_json: "{}".into(),
                 },
             ],
@@ -6524,7 +6530,7 @@ mod tests {
             String::new(),
             vec![ToolCallRef {
                 id: "call-x".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: "{}".into(),
             }],
         ));
@@ -6580,7 +6586,7 @@ mod tests {
         use crate::chat::{ChatMessage, ToolCallRef};
         let call = |id: &str| ToolCallRef {
             id: id.into(),
-            name: "exec_command".into(),
+            name: "command_run".into(),
             arguments_json: "{}".into(),
         };
         let mut s = session();
@@ -6645,14 +6651,14 @@ mod tests {
             s.conversation.push(ChatMessage::agent_tool_calls(
                 "a1",
                 String::new(),
-                vec![call("call-exec", "exec_command")],
+                vec![call("call-exec", "command_run")],
             ));
             s.conversation
                 .push(ChatMessage::tool_result("r1", "call-exec", "background j1"));
             s.conversation.push(ChatMessage::agent_tool_calls(
                 "a2",
                 String::new(),
-                vec![call("call-wait", "wait_for_task")],
+                vec![call("call-wait", "background_wait_task")],
             ));
             let complete = |s: &mut PersistedAgentSession| {
                 assert!(s.apply_completion(
@@ -6692,8 +6698,8 @@ mod tests {
             "a1",
             String::new(),
             vec![
-                call("call-exec", "exec_command"),
-                call("call-wait", "wait_for_task"),
+                call("call-exec", "command_run"),
+                call("call-wait", "background_wait_task"),
             ],
         ));
         s.conversation
@@ -6719,8 +6725,8 @@ mod tests {
             "a1",
             String::new(),
             vec![
-                call("call-exec", "exec_command"),
-                call("call-paused", "exec_command"),
+                call("call-exec", "command_run"),
+                call("call-paused", "command_run"),
             ],
         ));
         s.conversation
@@ -6752,7 +6758,7 @@ mod tests {
             String::new(),
             vec![ToolCallRef {
                 id: "call-y".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: "{}".into(),
             }],
         ));
@@ -6780,7 +6786,7 @@ mod tests {
                 },
                 ToolCallRef {
                     id: "call-z".into(),
-                    name: "exec_command".into(),
+                    name: "command_run".into(),
                     arguments_json: "{}".into(),
                 },
             ],
@@ -6814,7 +6820,7 @@ mod tests {
             let mut turn = ModelTurn {
                 tool_calls: vec![ToolCall {
                     id: "x".into(),
-                    name: "exec_command".into(),
+                    name: "command_run".into(),
                     arguments_json: "{}".into(),
                 }],
                 ..Default::default()
@@ -6882,7 +6888,7 @@ mod tests {
             vec![
                 ToolCallRef {
                     id: "call-bg".into(),
-                    name: "exec_command".into(),
+                    name: "command_run".into(),
                     arguments_json: "{}".into(),
                 },
                 ToolCallRef {
@@ -6910,7 +6916,7 @@ mod tests {
             .unwrap();
         assert_eq!(receipt.background_task_id.as_deref(), Some("rq-9"));
         assert!(
-            receipt.text.contains("read_task_output"),
+            receipt.text.contains("command_read_output"),
             "{}",
             receipt.text
         );
@@ -7479,7 +7485,7 @@ mod tests {
         state.input_revision = 1;
         let call = |id: &str| crate::chat::ToolCallRef {
             id: id.into(),
-            name: "inspect_desktop_session".into(),
+            name: "desktop_inspect_session".into(),
             arguments_json: "{}".into(),
         };
         state.conversation.push(ChatMessage::agent_tool_calls(
@@ -7692,7 +7698,7 @@ mod tests {
         let mut state = session();
         let call = |id: &str| crate::chat::ToolCallRef {
             id: id.into(),
-            name: "inspect_desktop_session".into(),
+            name: "desktop_inspect_session".into(),
             arguments_json: "{}".into(),
         };
         // An older message is never the step's source.
@@ -7906,7 +7912,7 @@ mod tests {
             "",
             vec![crate::chat::ToolCallRef {
                 id: "call-1".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: "{}".into(),
             }],
             ReplayDisposition::NotRequired {
@@ -8391,12 +8397,12 @@ mod stage1_wp4_and_contract_tests {
             vec![
                 ToolCallRef {
                     id: "held".into(),
-                    name: "execute_ui_actions".into(),
+                    name: "desktop_run_ui_actions".into(),
                     arguments_json: "{}".into(),
                 },
                 ToolCallRef {
                     id: "wait".into(),
-                    name: "inspect_desktop_ui".into(),
+                    name: "desktop_inspect_ui".into(),
                     arguments_json: "{}".into(),
                 },
             ],
@@ -8435,7 +8441,7 @@ mod stage1_wp4_and_contract_tests {
             "",
             vec![ToolCallRef {
                 id: "wait-2".into(),
-                name: "inspect_desktop_ui".into(),
+                name: "desktop_inspect_ui".into(),
                 arguments_json: "{}".into(),
             }],
         ));
@@ -8465,7 +8471,7 @@ mod stage1_wp4_and_contract_tests {
             "",
             vec![ToolCallRef {
                 id: "w-held".into(),
-                name: "inspect_desktop_ui".into(),
+                name: "desktop_inspect_ui".into(),
                 arguments_json: "{}".into(),
             }],
         ));
@@ -8517,12 +8523,12 @@ mod stage1_wp4_and_contract_tests {
             vec![
                 ToolCallRef {
                     id: "open-running".into(),
-                    name: "exec_command".into(),
+                    name: "command_run".into(),
                     arguments_json: "{}".into(),
                 },
                 ToolCallRef {
                     id: "awaiting-wait".into(),
-                    name: "inspect_desktop_ui".into(),
+                    name: "desktop_inspect_ui".into(),
                     arguments_json: "{}".into(),
                 },
             ],

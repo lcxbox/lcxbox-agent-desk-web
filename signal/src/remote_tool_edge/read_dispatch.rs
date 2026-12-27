@@ -238,7 +238,7 @@ impl SignalAiAgentTools {
         };
         let store = SignalCapabilityGrantStore::new(self.db.clone());
         use desk_diagnose_core::file_model_input::CallAuthority;
-        let window_digest = if call.name == desk_diagnose_core::tool_names::READ_TEXT_FILE {
+        let window_digest = if call.name == desk_diagnose_core::tool_names::FILE_READ_TEXT {
             let window=desk_diagnose_core::provider_preflight::text_file::read_window::selection_with_max_bytes(call)?;
             Some(format!(
                 "{:x}",
@@ -543,7 +543,7 @@ impl SignalAiAgentTools {
 
         desk_diagnose_core::future::phase(|| async {
         let result: Result<ToolRunOutput, ProviderInvokeError> =
-            if call.name == PREVIEW_COMPUTER_ACTION_TOOL {
+            if call.name == DESKTOP_PREVIEW_ACTION {
                 validate_preview_call(call)
                     .map(|content| ToolRunOutput {
                         ui_retirements: vec![],

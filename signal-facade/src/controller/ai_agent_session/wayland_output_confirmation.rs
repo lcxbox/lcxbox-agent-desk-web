@@ -14,7 +14,7 @@ pub struct WaylandOutputConfirmationDto {
 }
 
 pub(super) fn project(item: &GrantRequestItem) -> Option<WaylandOutputConfirmationDto> {
-    if item.tool_name != linux::OUTPUT_TOOL
+    if item.tool_name != desk_agent_protocol::tool_names::DESKTOP_SEND_OUTPUT_INPUT
         || item.provider_id != linux::OUTPUT_PROVIDER_ID
         || item.suggested_max_uses != 1
         || item.validate().is_err()

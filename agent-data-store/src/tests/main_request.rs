@@ -46,7 +46,6 @@ async fn terminal_adjustments_recover_each_snapshot_without_changing_the_receipt
                 token: format!("ref-{id}"),
                 snapshot_id: "worker".into(),
                 object_kind: ObjectKind::TerminalOutput,
-                expires_at: "2030-01-01T00:00:00Z".into(),
             };
             member
                 .reads
@@ -63,7 +62,15 @@ async fn terminal_adjustments_recover_each_snapshot_without_changing_the_receipt
             member.ask.terminal_output_ref = Some(reference);
             assert!(!member.authorization_expired(1001));
             assert!(!member.authorization_expired(1_893_456_000_000));
+            // ObjectRef no longer carries expires_at (lifetime is bound to the
+            // object itself); authorization expires only when reads.expires_at passes.
+            assert!(!member.authorization_expired(1_893_456_000_000 + 55 * 60 * 1000));
+            let previous_expiry = member
+                .reads
+                .expires_at
+                .replace("2030-01-01T00:00:00Z".into());
             assert!(member.authorization_expired(1_893_456_000_000 + 55 * 60 * 1000));
+            member.reads.expires_at = previous_expiry;
             expected.include_terminal_outputs(member.reads.terminal_outputs.clone());
         }
         let txn = db.begin().await.unwrap();
@@ -256,7 +263,7 @@ fn a_subagent_wait_retains_the_original_slot() {
             "",
             vec![desk_diagnose_core::chat::ToolCallRef {
                 id: "call".into(),
-                name: "read_text_file".into(),
+                name: "file_read_text".into(),
                 arguments_json: "{}".into(),
             }],
             desk_diagnose_core::replay::ReplayDisposition::legacy_unknown(),
@@ -1067,7 +1074,7 @@ async fn steering_queued_during_approval_follows_its_release_but_not_a_new_wait(
         String::new(),
         vec![ToolCallRef {
             id: "paused".into(),
-            name: "list_applications".into(),
+            name: "app_list".into(),
             arguments_json: "{}".into(),
         }],
     ));

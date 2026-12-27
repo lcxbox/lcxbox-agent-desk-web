@@ -29,9 +29,9 @@ async fn frame(label: &str, accepted: bool, maximum: u32, unknown: bool) -> Fram
         };
         vec![ToolCall {
             id: "memory-source-call".into(),
-            name: data_tools::READ_MEMORY_SOURCE.into(),
+            name: desk_agent_protocol::tool_names::MEMORY_READ.into(),
             arguments_json: serde_json::to_string(
-                &serde_json::json!({ "source_id": source_id, "max_bytes": maximum }),
+                &serde_json::json!({"target": "source", "source_id": source_id, "max_bytes": maximum }),
             )
             .unwrap(),
         }]
@@ -46,8 +46,9 @@ async fn frame_after_body_read(label: &str, maximum: u32) -> Frame {
             .clone();
         vec![ToolCall {
             id: "memory-read-for-source".into(),
-            name: data_tools::READ_MEMORIES.into(),
-            arguments_json: serde_json::json!({ "memory_ids": [memory_id] }).to_string(),
+            name: desk_agent_protocol::tool_names::MEMORY_READ.into(),
+            arguments_json: serde_json::json!({"target": "current", "memory_ids": [memory_id] })
+                .to_string(),
         }]
     })
     .await;
@@ -71,9 +72,9 @@ async fn frame_after_body_read(label: &str, maximum: u32) -> Frame {
         .after_search(read, None, move |_, _| {
             vec![ToolCall {
                 id: "memory-source-call".into(),
-                name: data_tools::READ_MEMORY_SOURCE.into(),
+                name: desk_agent_protocol::tool_names::MEMORY_READ.into(),
                 arguments_json: serde_json::to_string(
-                    &serde_json::json!({ "source_id": source_id, "max_bytes": maximum }),
+                    &serde_json::json!({"target": "source", "source_id": source_id, "max_bytes": maximum }),
                 )
                 .unwrap(),
             }]
@@ -105,7 +106,7 @@ async fn an_unavailable_evidence_handle_returns_a_model_safe_tool_error() {
         .await
         .unwrap();
     let error = port
-        .read_memory_source(frame.context(), &source_id)
+        .memory_read_source(frame.context(), &source_id)
         .await
         .err()
         .expect("unavailable source must be rejected");
@@ -114,7 +115,7 @@ async fn an_unavailable_evidence_handle_returns_a_model_safe_tool_error() {
         error.kind,
         desk_agent_protocol::AgentErrorKind::InvalidInput
     );
-    assert!(error.message.contains("read_conversation"));
+    assert!(error.message.contains("conversation_read"));
     assert_eq!(
         projection_row::Entity::find()
             .count(&frame.store.db)
@@ -146,7 +147,7 @@ async fn an_actual_native_producer_can_expand_its_exact_retained_evidence_handle
         .await
         .unwrap();
     let first = port
-        .read_memory_source(frame.context(), &source_id)
+        .memory_read_source(frame.context(), &source_id)
         .await
         .unwrap();
     assert_eq!(first.result.source_id, source.source_id());
@@ -176,7 +177,7 @@ async fn an_actual_native_producer_can_expand_its_exact_retained_evidence_handle
         .unwrap()
         .unwrap();
     let replay = port
-        .read_memory_source(frame.context(), &source_id)
+        .memory_read_source(frame.context(), &source_id)
         .await
         .unwrap();
     assert_eq!(first.result, replay.result);
@@ -352,7 +353,7 @@ async fn summary_index_alone_does_not_observe_evidence_sources_for_read_memory_s
         .await
         .unwrap();
     let error = port
-        .read_memory_source(frame.context(), &source_id)
+        .memory_read_source(frame.context(), &source_id)
         .await
         .err()
         .expect("SummaryIndex alone must not expose evidence source");
@@ -361,7 +362,7 @@ async fn summary_index_alone_does_not_observe_evidence_sources_for_read_memory_s
         error.kind,
         desk_agent_protocol::AgentErrorKind::InvalidInput
     );
-    assert!(error.message.contains("read_conversation"));
+    assert!(error.message.contains("conversation_read"));
     assert_eq!(
         projection_row::Entity::find()
             .count(&frame.store.db)

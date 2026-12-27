@@ -1,0 +1,1 @@
+{"type":"object","required":["targetCell","formula","locale"],"properties":{"formula":{"type":"string"},"locale":{"type":"string"},"targetCell":{"type":"string"}},"x-readme-ref-name":"FormulaCellSummaryDto"}

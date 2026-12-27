@@ -140,7 +140,7 @@ async fn execute(
         "",
         vec![ToolCallRef {
             id: "c1".into(),
-            name: "exec_command".into(),
+            name: "command_run".into(),
             arguments_json: r#"{"shell":"bash","command":"pwd","timeout_ms":10000}"#.into(),
         }],
     ));
@@ -165,7 +165,7 @@ async fn execute(
         "turn",
         &crate::resolved_call::ResolvedCall::plain(ToolCall {
             id: "c1".into(),
-            name: "exec_command".into(),
+            name: "command_run".into(),
             arguments_json: r#"{"shell":"bash","command":"pwd","timeout_ms":10000}"#.into(),
         }),
         &[],

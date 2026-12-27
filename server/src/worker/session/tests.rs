@@ -1015,7 +1015,7 @@ fn remote_read_envelope() -> desk_agent_protocol::ReadonlyAgentEnvelope {
             adapter: None,
         },
         scope: AgentScope {
-            granted: vec![Capability::SystemInfo],
+            granted: vec![Capability::SystemReadInfo],
             expires_at: None,
             policy_name: None,
         },

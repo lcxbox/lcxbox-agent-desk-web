@@ -5,7 +5,7 @@
   "schema_version": "evidence-v1",
   "contexts": [
     {
-      "capability": "system.info",
+      "capability": "system.read.info",
       "outcome": {
         "status": "Ok",
         "data": {
@@ -39,7 +39,7 @@
       "size_bytes": 342
     },
     {
-      "capability": "process.list",
+      "capability": "system.list.processes",
       "outcome": {
         "status": "Ok",
         "data": {

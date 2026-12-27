@@ -30,7 +30,7 @@ export const permissionReasonLabel = (t: TFunction, reason: string) =>
     reason === SYNTHESIZED_REASON ? t('pages.aiAgent.permissionSynthesizedReason') : reason;
 
 export function isReusableWebHost(value: { toolName: string; resourceScope: string[] }): boolean {
-    return value.toolName === 'fetch_public_web_page'
+    return value.toolName === 'web_fetch_page'
         && value.resourceScope.some((scope) => scope.startsWith('external_web_host:'));
 }
 
@@ -48,7 +48,7 @@ export function permissionOperationLabel(t: TFunction, value: string, toolName?:
 
 /**
  * Operation scopes worth showing next to the tool: an operation that only
- * names the tool itself (exec_command's single `exec_command`) repeats the
+ * names the tool itself (command_run's single `command_run`) repeats the
  * tool label. Display-only; submitted scopes are unchanged.
  */
 export function distinctOperationScopes(t: TFunction, value: { toolName: string; operationScope: string[] }): string[] {

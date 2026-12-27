@@ -551,7 +551,7 @@ pub fn conversation_history_result_envelope_from_envelopes(
         call_id,
         content,
         crate::dynamic_run::RUN_CONTROL_PROVIDER_ID,
-        crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME,
+        crate::tool_names::CONVERSATION_LOAD_HISTORY,
         None,
     )
 }
@@ -981,8 +981,8 @@ mod tests {
             .envelope_id
         };
         assert_eq!(receipt(name.as_str()), server.envelope_id);
-        assert_ne!(receipt("search_memories"), server.envelope_id);
-        assert!(ServerResultSource::parse("search_memories").is_none());
+        assert_ne!(receipt("memory_search"), server.envelope_id);
+        assert!(ServerResultSource::parse("memory_search").is_none());
     }
 
     #[test]
@@ -993,7 +993,7 @@ mod tests {
                 "",
                 vec![crate::chat::ToolCallRef {
                     id: id.into(),
-                    name: "exec_command".into(),
+                    name: "command_run".into(),
                     arguments_json: "{}".into(),
                 }],
             );
@@ -1061,7 +1061,7 @@ mod tests {
             &[a.clone(), b.clone()],
             "call",
             "{}",
-            "search_memories",
+            "memory_search",
             "episode-1",
         )
         .unwrap()
@@ -1071,7 +1071,7 @@ mod tests {
             &[b.clone(), a.clone(), a.clone()],
             "call",
             "{}",
-            "search_memories",
+            "memory_search",
             "episode-1",
         )
         .unwrap()
@@ -1082,7 +1082,7 @@ mod tests {
             &[a.clone(), b.clone()],
             "call",
             "{}",
-            "search_conversations",
+            "conversation_search",
             "episode-1",
         )
         .unwrap()
@@ -1092,7 +1092,7 @@ mod tests {
             &[a.clone(), b.clone()],
             "call",
             "{}",
-            "search_memories",
+            "memory_search",
             "episode-2",
         )
         .unwrap()
@@ -1106,7 +1106,7 @@ mod tests {
             &[restricted.clone(), b],
             "call",
             "{}",
-            "search_memories",
+            "memory_search",
             "episode-1",
         )
         .unwrap()
@@ -1119,7 +1119,7 @@ mod tests {
                 &[a, restricted],
                 "call",
                 "{}",
-                "search_memories",
+                "memory_search",
                 "episode-1"
             )
             .is_err()
@@ -1135,7 +1135,7 @@ mod tests {
             std::slice::from_ref(&read),
             "read-call",
             "source text",
-            "search_memories",
+            "memory_search",
             "original-episode",
         )
         .unwrap()
@@ -1147,7 +1147,7 @@ mod tests {
                 &parent_entry,
                 &read,
                 "read-call",
-                "search_memories",
+                "memory_search",
                 "original-episode"
             )
             .unwrap(),
@@ -1157,14 +1157,14 @@ mod tests {
             let mut producer = parent.clone();
             let mut projection = read.clone();
             let mut call = "read-call";
-            let mut tool = "search_memories";
+            let mut tool = "memory_search";
             let mut episode = "original-episode";
             match case {
                 0 => producer.allowed_destinations.clear(),
                 1 => producer.retention.expires_at_unix_ms = Some(5000),
                 2 => projection.provenance.source_object_id = Some("other-object".into()),
                 3 => call = "other-call",
-                4 => tool = "search_conversations",
+                4 => tool = "conversation_search",
                 5 => episode = "other-episode",
                 _ => {
                     if let ContentRef::ImmutableBlob { size_bytes, .. }
@@ -1203,7 +1203,7 @@ mod tests {
             std::slice::from_ref(&input),
             "call",
             "{}",
-            "search_memories",
+            "memory_search",
             "episode",
         )
         .unwrap()
@@ -1308,7 +1308,7 @@ mod tests {
         };
         let envelope = read_result_envelope(
             &crate::ai_agent::ai_agent_provider_registry(),
-            &call("inspect_desktop_session"),
+            &call("desktop_inspect_session"),
             &output,
             label(),
         )
@@ -1346,7 +1346,7 @@ mod tests {
         assert!(
             read_result_envelope(
                 &registry,
-                &call("inspect_desktop_session"),
+                &call("desktop_inspect_session"),
                 &ToolRunOutput::default(),
                 label()
             )

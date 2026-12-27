@@ -54,22 +54,22 @@ use desk_agent_protocol::remote_tool::{
     MAX_REMOTE_TOOL_RESULT_BYTES, REMOTE_TOOL_TIMEOUT_SECS, RemoteToolOutput, RemoteToolRequest,
     RemoteToolResponse, RemoteToolResponseChunk,
 };
+use desk_agent_protocol::tool_names::{
+    DESKTOP_PREVIEW_ACTION, DESKTOP_RUN_UI_ACTIONS, DESKTOP_SEND_BACKGROUND_INPUT,
+    DESKTOP_SEND_RAW_INPUT, FILE_RESTORE_CHANGES,
+};
 use desk_agent_protocol::{
     ActorRef, ActorType, AgentEnvelope, AgentError, AgentErrorKind, AgentOperation, AgentOutcome,
     AgentScope, AuditMeta, CallerRef, CallerType, ContextKind, OperationInput, ProtocolVersion,
     ReadContextInput, RequestId, TargetRef,
 };
-use desk_diagnose_core::ai_agent::{
-    EXECUTE_BACKGROUND_INPUT_TOOL, EXECUTE_CONFIRMED_RAW_INPUT_TOOL,
-    EXECUTE_CONFIRMED_UI_ACTION_TOOL, PREVIEW_COMPUTER_ACTION_TOOL, validate_preview_call,
-};
+use desk_diagnose_core::ai_agent::validate_preview_call;
 use desk_diagnose_core::capability_grant::{
     CapabilityGrantCall, canonical_compiled_scope, fresh_object_resource_scope,
 };
 use desk_diagnose_core::chat::ToolCall;
 use desk_diagnose_core::chunk::ByteReassembler;
 use desk_diagnose_core::permission_tools::canonical_tool_permission_input_json;
-use desk_diagnose_core::provider_preflight::text_file::RESTORE_CHANGES_TOOL;
 use desk_diagnose_core::provider_registry::ProviderRegistry;
 use desk_diagnose_core::read_tools::build_read_operation;
 use desk_diagnose_core::seam::{
@@ -91,8 +91,8 @@ use crate::capability_grant_store::{
 };
 use crate::entity::agent_session;
 use crate::web_research::{
-    WEB_FETCH_TOOL_NAME, WEB_SEARCH_TOOL_NAME, fetch_public_web_page, search_public_web,
-    validate_fetch_arguments, validate_search_arguments,
+    WEB_FETCH_PAGE, WEB_SEARCH, fetch_public_web_page, search_public_web, validate_fetch_arguments,
+    validate_search_arguments,
 };
 
 pub(crate) mod completion;
@@ -542,53 +542,51 @@ impl SignalAiAgentTools {
         call: &desk_diagnose_core::resolved_call::ResolvedCall,
         ctx: &ExecContext,
     ) -> Result<ExecOutcome, AgentError> {
-        if call.name == desk_diagnose_core::exec_tools::EXEC_TOOL_NAME {
+        if call.name == desk_agent_protocol::tool_names::COMMAND_RUN {
             return self.authorize_and_execute_command(call, ctx, None).await;
         }
         if matches!(
             call.name.as_str(),
-            EXECUTE_CONFIRMED_UI_ACTION_TOOL
-                | EXECUTE_BACKGROUND_INPUT_TOOL
-                | EXECUTE_CONFIRMED_RAW_INPUT_TOOL
-                | desk_diagnose_core::ai_agent::linux::OUTPUT_TOOL
-                | "patch_live_spreadsheet_cell"
-                | "replace_live_document_body"
-                | "patch_live_presentation_slide"
-                | "patch_presentation_copy"
-                | "replace_document_copy_body"
-                | "patch_spreadsheet_copy"
-                | desk_diagnose_core::provider_preflight::text_file::UPDATE_TEXT_TOOL
-                | desk_diagnose_core::provider_preflight::text_file::DELETE_TEXT_TOOL
-                | RESTORE_CHANGES_TOOL
-                | desk_diagnose_core::tool_names::MATERIALIZE_SKILL_BUNDLE
-                | "launch_application"
+            DESKTOP_RUN_UI_ACTIONS
+                | DESKTOP_SEND_BACKGROUND_INPUT
+                | DESKTOP_SEND_RAW_INPUT
+                | desk_agent_protocol::tool_names::DESKTOP_SEND_OUTPUT_INPUT
+                | "spreadsheet_update_live"
+                | "document_replace_live_body"
+                | "presentation_update_live"
+                | "presentation_update_copy"
+                | "document_replace_copy_body"
+                | "spreadsheet_update_copy"
+                | desk_agent_protocol::tool_names::FILE_UPDATE_TEXT
+                | desk_agent_protocol::tool_names::FILE_DELETE_TEXT
+                | FILE_RESTORE_CHANGES
+                | desk_diagnose_core::tool_names::SKILL_MATERIALIZE_BUNDLE
+                | "app_launch"
         ) {
             return self.authorize_and_execute_semantic_action(call, ctx).await;
         }
         if matches!(
             call.name.as_str(),
-            "browser_open_page"
-                | "browser_navigate_page"
-                | "browser_take_snapshot"
-                | "browser_wait_for"
+            "browser_navigate"
+                | "browser_snapshot_page"
+                | "browser_wait"
                 | "browser_fill_form"
                 | "browser_upload_file"
                 | "browser_activate_element"
         ) {
             return self.authorize_and_execute_browser(call).await;
         }
-        if call.name == "prepare_outlook_draft" {
+        if call.name == "draft_prepare_email" {
             return self.authorize_and_execute_outlook_handoff(call).await;
         }
         if !matches!(
             call.name.as_str(),
-            desk_diagnose_core::work_directory::TOOL
-                | desk_diagnose_core::tool_names::CREATE_TEXT_FILE
-                | "create_workbook"
-                | "create_formula_workbook"
-                | "create_word_report"
-                | "create_local_message_draft"
-                | desk_diagnose_core::tool_names::CONVERT_DOCUMENT
+            desk_agent_protocol::tool_names::DIRECTORY_CREATE
+                | desk_diagnose_core::tool_names::FILE_CREATE_TEXT
+                | "spreadsheet_create_file"
+                | "document_create_report"
+                | "draft_create_local"
+                | desk_diagnose_core::tool_names::DOCUMENT_CONVERT
         ) {
             return Ok(ExecOutcome::Rejected {
                 reason: Some(desk_diagnose_core::seam::ExecReason::Server(
@@ -815,15 +813,15 @@ impl SignalAiAgentTools {
         call: &ToolCall,
         capability: desk_agent_protocol::Capability,
     ) -> Result<(), AgentError> {
-        if call.name == PREVIEW_COMPUTER_ACTION_TOOL {
+        if call.name == DESKTOP_PREVIEW_ACTION {
             validate_preview_call(call)?;
             return Ok(());
         }
-        if capability == desk_agent_protocol::Capability::WebResearchFetch {
+        if capability == desk_agent_protocol::Capability::WebFetchPage {
             validate_fetch_arguments(call)?;
             return Ok(());
         }
-        if capability == desk_agent_protocol::Capability::WebResearchSearch {
+        if capability == desk_agent_protocol::Capability::WebSearch {
             validate_search_arguments(call)?;
             return Ok(());
         }
@@ -852,7 +850,7 @@ impl SignalAiAgentTools {
             ));
         }
         match capability {
-            desk_agent_protocol::Capability::SpreadsheetLiveInspect
+            desk_agent_protocol::Capability::SpreadsheetInspectLive
                 if self.selected_live_spreadsheet.is_none() =>
             {
                 Err(error(
@@ -862,7 +860,7 @@ impl SignalAiAgentTools {
                     true,
                 ))
             }
-            desk_agent_protocol::Capability::DocumentLiveInspect
+            desk_agent_protocol::Capability::DocumentInspectLive
                 if self.selected_live_document.is_none() =>
             {
                 Err(error(
@@ -872,7 +870,7 @@ impl SignalAiAgentTools {
                     true,
                 ))
             }
-            desk_agent_protocol::Capability::PresentationLiveInspect
+            desk_agent_protocol::Capability::PresentationInspectLive
                 if self.selected_live_presentation.is_none() =>
             {
                 Err(error(
@@ -1008,7 +1006,7 @@ impl SignalAiAgentTools {
         capability: &desk_diagnose_core::provider_registry::CapabilityDescriptor,
     ) -> Result<(), AgentError> {
         if capability.wire.execution_locality == ExecutionLocality::Central {
-            if capability.wire.tool_name == WEB_SEARCH_TOOL_NAME {
+            if capability.wire.tool_name == WEB_SEARCH {
                 self.current_search_config().await?;
             }
             return Ok(());
@@ -1095,10 +1093,7 @@ impl SignalAiAgentTools {
                 )
             })?
             .remove(&call.id);
-        let browser_read = matches!(
-            call.name.as_str(),
-            "browser_take_snapshot" | "browser_wait_for"
-        );
+        let browser_read = matches!(call.name.as_str(), "browser_snapshot_page" | "browser_wait");
         let result = if browser_read {
             browser_read_outcome(self.authorize_and_execute_browser(call).await?)
         } else {
@@ -1147,7 +1142,7 @@ impl ToolSeam for SignalAiAgentTools {
     ) -> Result<Vec<desk_diagnose_core::external_tools::IssueAccess>, AgentError> {
         desk_diagnose_core::future::boxed(|| self.current_reply_access(session)).await
     }
-    async fn prepare_issue_reply(
+    async fn issue_prepare_reply(
         &self,
         session: &desk_diagnose_core::session::PersistedAgentSession,
         call: &ToolCall,
@@ -1309,7 +1304,7 @@ impl ToolSeam for SignalAiAgentTools {
                 readiness_revision: revision,
                 ready_capabilities,
                 policy_read_capabilities: if self.selected_browser_surface.is_some() {
-                    vec![desk_agent_protocol::Capability::BrowserPageObserve]
+                    vec![desk_agent_protocol::Capability::BrowserObserve]
                 } else {
                     Vec::new()
                 },
@@ -1454,7 +1449,7 @@ impl ToolSeam for SignalAiAgentTools {
     }
 
     fn read_requires_version(&self, call: &ToolCall) -> bool {
-        call.name == "browser_wait_for"
+        call.name == "browser_wait"
     }
 
     async fn run_read_versioned(
@@ -1478,7 +1473,7 @@ impl ToolSeam for SignalAiAgentTools {
                 version_advance: None,
             };
         }
-        if call.name != "browser_wait_for" {
+        if call.name != "browser_wait" {
             return ReadCompletion {
                 outcome: self.resolved_read_outcome(call).await,
                 version_advance: None,
@@ -1513,7 +1508,7 @@ impl ToolSeam for SignalAiAgentTools {
         call: &ToolCall,
         ctx: &ExecContext,
     ) -> Result<ExecOutcome, AgentError> {
-        if call.name == desk_diagnose_core::exec_tools::EXEC_TOOL_NAME {
+        if call.name == desk_agent_protocol::tool_names::COMMAND_RUN {
             return self.authorize_and_execute_command(call, ctx, None).await;
         }
         Err(completion::invalid())
@@ -1556,7 +1551,7 @@ impl ToolSeam for SignalAiAgentTools {
             .await
     }
 
-    async fn wait_for_task(
+    async fn background_wait_task(
         &self,
         session: &desk_diagnose_core::session::PersistedAgentSession,
         action_request_id: &str,
@@ -1618,7 +1613,7 @@ impl ToolSeam for SignalAiAgentTools {
             .exec_tools
             .for_task_target(&original.target_connection_id);
         let outcome = desk_diagnose_core::future::boxed(|| async {
-            <crate::agent_exec::SignalAgentTools as ToolSeam>::wait_for_task(
+            <crate::agent_exec::SignalAgentTools as ToolSeam>::background_wait_task(
                 &original_tools,
                 session,
                 action_request_id,
@@ -1712,7 +1707,7 @@ impl ToolSeam for SignalAiAgentTools {
         Ok(outcome)
     }
 
-    async fn read_task_output(
+    async fn command_read_output(
         &self,
         session: &desk_diagnose_core::session::PersistedAgentSession,
         task_id: &str,
@@ -1724,7 +1719,7 @@ impl ToolSeam for SignalAiAgentTools {
         .await
     }
 
-    async fn stop_task(
+    async fn command_stop(
         &self,
         session: &desk_diagnose_core::session::PersistedAgentSession,
         task_id: &str,
@@ -1763,10 +1758,7 @@ impl ToolSeam for SignalAiAgentTools {
                     false,
                 )
             })?;
-        let browser_read = matches!(
-            call.name.as_str(),
-            "browser_take_snapshot" | "browser_wait_for"
-        );
+        let browser_read = matches!(call.name.as_str(), "browser_snapshot_page" | "browser_wait");
         let verified = if browser_read {
             None
         } else {

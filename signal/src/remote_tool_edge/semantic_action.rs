@@ -175,7 +175,7 @@ impl SignalAiAgentTools {
         .await?;
         // A launch is approved through its own exact request. Without one, a
         // call-time approval session proposes it instead of failing the call.
-        if call.name == desk_diagnose_core::application_launch::TOOL_NAME {
+        if call.name == desk_agent_protocol::tool_names::APP_LAUNCH {
             let session =
                 desk_diagnose_core::future::boxed(|| async { self.authoritative_session().await })
                     .await?;
@@ -194,7 +194,7 @@ impl SignalAiAgentTools {
                 });
             }
         }
-        if call.name == desk_diagnose_core::tool_names::MATERIALIZE_SKILL_BUNDLE {
+        if call.name == desk_diagnose_core::tool_names::SKILL_MATERIALIZE_BUNDLE {
             let _ =
                 desk_diagnose_core::skill_materialize::SkillMaterializeArgs::parse_from_call(call)?;
             let session =
@@ -247,7 +247,7 @@ impl SignalAiAgentTools {
     ) -> Result<Box<SemanticBindings>, AgentError> {
         let mut preflight_ms: u64 = 0;
         let shared_launch = desk_diagnose_core::future::phase(|| async {
-            let shared_launch = if call.name == desk_diagnose_core::application_launch::TOOL_NAME {
+            let shared_launch = if call.name == desk_agent_protocol::tool_names::APP_LAUNCH {
                 Some(
                     desk_diagnose_core::application_launch::approved_binding_on_device(
                         &desk_diagnose_core::future::boxed(|| async {
@@ -311,7 +311,7 @@ impl SignalAiAgentTools {
                 &call.name,
             ) {
                 Some(desk_diagnose_core::provider_preflight::text_file::TextMutationPreflight::from_device_session(&desk_diagnose_core::future::boxed(|| async { self.authoritative_session().await }).await?, &self.target_device_id, ProductSurface::OssPersonalOwner, call, now_unix_ms).inspect_err(|error| { self.observed(call).input_error(error); })?)
-            } else if call.name == RESTORE_CHANGES_TOOL {
+            } else if call.name == desk_agent_protocol::tool_names::FILE_RESTORE_CHANGES {
                 Some(
                     desk_diagnose_core::future::boxed(|| self.restore_changes_preflight(call, now_unix_ms))
                         .await
@@ -326,7 +326,7 @@ impl SignalAiAgentTools {
         }).await?;
         let shared_skill_materialize = desk_diagnose_core::future::phase(|| async {
             let shared_skill_materialize = if call.name
-                == desk_diagnose_core::tool_names::MATERIALIZE_SKILL_BUNDLE
+                == desk_diagnose_core::tool_names::SKILL_MATERIALIZE_BUNDLE
             {
                 let session = desk_diagnose_core::future::boxed(|| async {
                     self.authoritative_session().await
@@ -353,7 +353,8 @@ impl SignalAiAgentTools {
         .await?;
         let (shared_ui, ui_ms) = desk_diagnose_core::future::phase(|| async {
             let sync_start = std::time::Instant::now();
-            let shared_ui = if call.name == EXECUTE_CONFIRMED_UI_ACTION_TOOL {
+            let shared_ui = if call.name == desk_agent_protocol::tool_names::DESKTOP_RUN_UI_ACTIONS
+            {
                 Some(
                     desk_diagnose_core::provider_preflight::UiCallPreflight::build(
                         &self.provider_registry,
@@ -375,8 +376,9 @@ impl SignalAiAgentTools {
         preflight_ms = preflight_ms.saturating_add(ui_ms);
         let (shared_background, bg_ms) = desk_diagnose_core::future::phase(|| async {
             let sync_start = std::time::Instant::now();
-            let shared_background = if call.name == EXECUTE_BACKGROUND_INPUT_TOOL {
-                Some(
+            let shared_background =
+                if call.name == desk_agent_protocol::tool_names::DESKTOP_SEND_BACKGROUND_INPUT {
+                    Some(
                     desk_diagnose_core::provider_preflight::BackgroundInputCallPreflight::build(
                         &self.provider_registry,
                         ProductSurface::OssPersonalOwner,
@@ -387,17 +389,18 @@ impl SignalAiAgentTools {
                         self.observed(call).input_error(error);
                     })?,
                 )
-            } else {
-                None
-            };
+                } else {
+                    None
+                };
             let elapsed = u64::try_from(sync_start.elapsed().as_millis()).unwrap_or(u64::MAX);
             Ok::<_, AgentError>((shared_background.map(Box::new), elapsed))
         })
         .await?;
         preflight_ms = preflight_ms.saturating_add(bg_ms);
         let shared_output = desk_diagnose_core::future::phase(|| async {
-            let shared_output = if call.name == desk_diagnose_core::ai_agent::linux::OUTPUT_TOOL {
-                Some(
+            let shared_output =
+                if call.name == desk_agent_protocol::tool_names::DESKTOP_SEND_OUTPUT_INPUT {
+                    Some(
                 desk_diagnose_core::provider_preflight::WaylandOutputInputPreflight::from_history(
                     &self.provider_registry,
                     ProductSurface::OssPersonalOwner,
@@ -413,24 +416,25 @@ impl SignalAiAgentTools {
                     self.observed(call).input_error(error);
                 })?,
             )
-            } else {
-                None
-            };
+                } else {
+                    None
+                };
             Ok::<_, AgentError>(shared_output.map(Box::new))
         })
         .await?;
         let shared_raw_input = desk_diagnose_core::future::phase(|| async {
-            let shared_raw_input = if call.name == EXECUTE_CONFIRMED_RAW_INPUT_TOOL {
-                let current_readiness =
-                    crate::computer_use_readiness::global_computer_use_readiness_cache()
-                        .get_fresh(&self.target_connection_id, jiff::Timestamp::now())
-                        .filter(|record| record.readiness.revision == self.readiness_revision)
-                        .ok_or_else(desk_diagnose_core::directory_tools::unavailable)?;
-                let session = desk_diagnose_core::future::boxed(|| async {
-                    self.authoritative_session().await
-                })
-                .await?;
-                Some(
+            let shared_raw_input =
+                if call.name == desk_agent_protocol::tool_names::DESKTOP_SEND_RAW_INPUT {
+                    let current_readiness =
+                        crate::computer_use_readiness::global_computer_use_readiness_cache()
+                            .get_fresh(&self.target_connection_id, jiff::Timestamp::now())
+                            .filter(|record| record.readiness.revision == self.readiness_revision)
+                            .ok_or_else(desk_diagnose_core::directory_tools::unavailable)?;
+                    let session = desk_diagnose_core::future::boxed(|| async {
+                        self.authoritative_session().await
+                    })
+                    .await?;
+                    Some(
                     desk_diagnose_core::provider_preflight::RawInputCallPreflight::from_history(
                         &self.provider_registry,
                         ProductSurface::OssPersonalOwner,
@@ -443,9 +447,9 @@ impl SignalAiAgentTools {
                         self.observed(call).input_error(error);
                     })?,
                 )
-            } else {
-                None
-            };
+                } else {
+                    None
+                };
             Ok::<_, AgentError>(shared_raw_input.map(Box::new))
         })
         .await?;
@@ -578,7 +582,7 @@ impl SignalAiAgentTools {
             adapter_kind,
             action_name,
         ) = *match call.name.as_str() {
-            "launch_application" => {
+            "app_launch" => {
                 desk_diagnose_core::future::boxed(|| async {
                     Ok::<_, AgentError>(Box::new({
                         let binding = shared_launch.as_ref().expect("launch preflight");
@@ -587,7 +591,7 @@ impl SignalAiAgentTools {
                             target.clone(),
                             vec![target],
                             ComputerActionKind::LaunchApplication((**binding).clone()),
-                            desk_agent_protocol::Capability::ApplicationLaunchConfirmed,
+                            desk_agent_protocol::Capability::AppLaunchConfirmed,
                             ComputerUseAdapterKind::NativeApplication,
                             "application launch",
                         )
@@ -595,9 +599,9 @@ impl SignalAiAgentTools {
                 })
                 .await?
             }
-            desk_diagnose_core::provider_preflight::text_file::UPDATE_TEXT_TOOL
-            | desk_diagnose_core::provider_preflight::text_file::DELETE_TEXT_TOOL
-            | RESTORE_CHANGES_TOOL => {
+            desk_agent_protocol::tool_names::FILE_UPDATE_TEXT
+            | desk_agent_protocol::tool_names::FILE_DELETE_TEXT
+            | desk_agent_protocol::tool_names::FILE_RESTORE_CHANGES => {
                 desk_diagnose_core::future::boxed(|| async {
                     Ok::<_, AgentError>(Box::new({
                         let input = shared_text.as_ref().expect("text mutation preflight");
@@ -634,7 +638,7 @@ impl SignalAiAgentTools {
                 })
                 .await?
             }
-            desk_diagnose_core::tool_names::MATERIALIZE_SKILL_BUNDLE => {
+            desk_diagnose_core::tool_names::SKILL_MATERIALIZE_BUNDLE => {
                 desk_diagnose_core::future::boxed(|| async {
                     Ok::<_, AgentError>(Box::new({
                         let input = shared_skill_materialize
@@ -652,7 +656,7 @@ impl SignalAiAgentTools {
                 })
                 .await?
             }
-            EXECUTE_CONFIRMED_UI_ACTION_TOOL => {
+            desk_agent_protocol::tool_names::DESKTOP_RUN_UI_ACTIONS => {
                 desk_diagnose_core::future::boxed(|| async {
                     Ok::<_, AgentError>(Box::new({
                         let (target, action) =
@@ -683,7 +687,7 @@ impl SignalAiAgentTools {
                             .iter()
                             .find(|entry| {
                                 entry.capability
-                                    == desk_agent_protocol::Capability::DesktopUiActionConfirmed
+                                    == desk_agent_protocol::Capability::DesktopRunUiActionsConfirmed
                                     && entry.supported
                                     && entry.ready
                             })
@@ -696,7 +700,7 @@ impl SignalAiAgentTools {
                             target.clone(),
                             vec![target],
                             shared_ui.as_ref().expect("UI preflight").computer_action(),
-                            desk_agent_protocol::Capability::DesktopUiActionConfirmed,
+                            desk_agent_protocol::Capability::DesktopRunUiActionsConfirmed,
                             ui_adapter_kind,
                             action_name,
                         )
@@ -704,7 +708,7 @@ impl SignalAiAgentTools {
                 })
                 .await?
             }
-            EXECUTE_BACKGROUND_INPUT_TOOL => {
+            desk_agent_protocol::tool_names::DESKTOP_SEND_BACKGROUND_INPUT => {
                 desk_diagnose_core::future::boxed(|| async {
                     Ok::<_, AgentError>(Box::new({
                         let input = shared_background
@@ -722,7 +726,7 @@ impl SignalAiAgentTools {
                 })
                 .await?
             }
-            desk_diagnose_core::ai_agent::linux::OUTPUT_TOOL => {
+            desk_agent_protocol::tool_names::DESKTOP_SEND_OUTPUT_INPUT => {
                 desk_diagnose_core::future::boxed(|| async {
                     Ok::<_, AgentError>(Box::new({
                         let input = shared_output.as_ref().expect("output input preflight");
@@ -738,7 +742,7 @@ impl SignalAiAgentTools {
                 })
                 .await?
             }
-            EXECUTE_CONFIRMED_RAW_INPUT_TOOL => {
+            desk_agent_protocol::tool_names::DESKTOP_SEND_RAW_INPUT => {
                 desk_diagnose_core::future::checked_boxed(|| async {
                     Ok::<_, AgentError>(Box::new({
                         let input = shared_raw_input.as_ref().expect("raw-input preflight");
@@ -755,7 +759,7 @@ impl SignalAiAgentTools {
                             .iter()
                             .find(|entry| {
                                 entry.capability
-                                    == desk_agent_protocol::Capability::DesktopInputFallbackConfirmed
+                                    == desk_agent_protocol::Capability::DesktopSendRawInputConfirmed
                                     && entry.supported
                                     && entry.ready
                             })
@@ -783,7 +787,7 @@ impl SignalAiAgentTools {
                 })
                 .await?
             }
-            "patch_live_spreadsheet_cell" => desk_diagnose_core::future::boxed(|| async {
+            "spreadsheet_update_live" => desk_diagnose_core::future::boxed(|| async {
                 Ok::<_, AgentError>(Box::new({
                     let args: SpreadsheetActionArgs =
                         serde_json::from_str(&call.arguments_json).map_err(decode)?;
@@ -801,14 +805,14 @@ impl SignalAiAgentTools {
                         args.target.clone(),
                         vec![args.target],
                         ComputerActionKind::SpreadsheetLive(args.action),
-                        desk_agent_protocol::Capability::SpreadsheetLivePatchConfirmed,
+                        desk_agent_protocol::Capability::SpreadsheetUpdateLiveConfirmed,
                         ComputerUseAdapterKind::IworkNumbers,
                         "spreadsheet cell patch",
                     )
                 }))
             })
             .await?,
-            "replace_live_document_body" => desk_diagnose_core::future::boxed(|| async {
+            "document_replace_live_body" => desk_diagnose_core::future::boxed(|| async {
                 Ok::<_, AgentError>(Box::new({
                     let args: DocumentActionArgs =
                         serde_json::from_str(&call.arguments_json).map_err(decode)?;
@@ -828,14 +832,14 @@ impl SignalAiAgentTools {
                         ComputerActionKind::DocumentLive(
                             DocumentLivePatchAction::ReplaceBodyText { text: args.text },
                         ),
-                        desk_agent_protocol::Capability::DocumentLivePatchConfirmed,
+                        desk_agent_protocol::Capability::DocumentReplaceLiveBodyConfirmed,
                         ComputerUseAdapterKind::IworkPages,
                         "document body replacement",
                     )
                 }))
             })
             .await?,
-            "patch_live_presentation_slide" => desk_diagnose_core::future::boxed(|| async {
+            "presentation_update_live" => desk_diagnose_core::future::boxed(|| async {
                 Ok::<_, AgentError>(Box::new({
                     let args: PresentationActionArgs =
                         serde_json::from_str(&call.arguments_json).map_err(decode)?;
@@ -853,14 +857,14 @@ impl SignalAiAgentTools {
                         args.target.clone(),
                         vec![args.target],
                         ComputerActionKind::PresentationLive(args.action),
-                        desk_agent_protocol::Capability::PresentationLivePatchConfirmed,
+                        desk_agent_protocol::Capability::PresentationUpdateLiveConfirmed,
                         ComputerUseAdapterKind::IworkKeynote,
                         "presentation slide patch",
                     )
                 }))
             })
             .await?,
-            "patch_spreadsheet_copy" => {
+            "spreadsheet_update_copy" => {
                 desk_diagnose_core::future::boxed(|| async {
                     Ok::<_, AgentError>(Box::new({
                         let args: SpreadsheetBatchActionArgs =
@@ -874,8 +878,8 @@ impl SignalAiAgentTools {
                                 output: args.output,
                                 action: args.action,
                             }),
-                            desk_agent_protocol::Capability::SpreadsheetLivePatchConfirmed,
-                            if call.name == "patch_spreadsheet_copy" {
+                            desk_agent_protocol::Capability::SpreadsheetUpdateLiveConfirmed,
+                            if call.name == "spreadsheet_update_copy" {
                                 ComputerUseAdapterKind::OfficeExcel
                             } else {
                                 ComputerUseAdapterKind::IworkNumbers
@@ -886,7 +890,7 @@ impl SignalAiAgentTools {
                 })
                 .await?
             }
-            "replace_document_copy_body" => {
+            "document_replace_copy_body" => {
                 desk_diagnose_core::future::boxed(|| async {
                     Ok::<_, AgentError>(Box::new({
                         let args: DocumentBatchActionArgs =
@@ -902,8 +906,8 @@ impl SignalAiAgentTools {
                                     text: args.text,
                                 },
                             }),
-                            desk_agent_protocol::Capability::DocumentLivePatchConfirmed,
-                            if call.name == "replace_document_copy_body" {
+                            desk_agent_protocol::Capability::DocumentReplaceLiveBodyConfirmed,
+                            if call.name == "document_replace_copy_body" {
                                 ComputerUseAdapterKind::OfficeWord
                             } else {
                                 ComputerUseAdapterKind::IworkPages
@@ -914,7 +918,7 @@ impl SignalAiAgentTools {
                 })
                 .await?
             }
-            "patch_presentation_copy" => {
+            "presentation_update_copy" => {
                 desk_diagnose_core::future::boxed(|| async {
                     Ok::<_, AgentError>(Box::new({
                         let args: PresentationBatchActionArgs =
@@ -928,8 +932,8 @@ impl SignalAiAgentTools {
                                 output: args.output,
                                 action: args.action,
                             }),
-                            desk_agent_protocol::Capability::PresentationLivePatchConfirmed,
-                            if call.name == "patch_presentation_copy" {
+                            desk_agent_protocol::Capability::PresentationUpdateLiveConfirmed,
+                            if call.name == "presentation_update_copy" {
                                 ComputerUseAdapterKind::OfficePowerPoint
                             } else {
                                 ComputerUseAdapterKind::IworkKeynote
@@ -1034,7 +1038,7 @@ impl SignalAiAgentTools {
                 |binding| binding.resource_scope(),
             );
             let operation_scope = if shared_launch.is_some() {
-                vec!["launch_application".to_string()]
+                vec!["launch_app".to_string()]
             } else if let Some(preflight) = shared_iwork.as_ref() {
                 preflight.operation_scope().to_vec()
             } else {
@@ -1203,7 +1207,8 @@ impl SignalAiAgentTools {
             };
             if matches!(
                 call.name.as_str(),
-                EXECUTE_CONFIRMED_UI_ACTION_TOOL | EXECUTE_BACKGROUND_INPUT_TOOL
+                desk_agent_protocol::tool_names::DESKTOP_RUN_UI_ACTIONS
+                    | desk_agent_protocol::tool_names::DESKTOP_SEND_BACKGROUND_INPUT
             ) && !desk_diagnose_core::future::boxed(|| async {
                 store
                     .prepared_has_dispatch_intent(&server_call_id, prepared.work_id)
@@ -1449,9 +1454,9 @@ impl SignalAiAgentTools {
             ));
         }
         let generation = dispatch_id.clone();
-        let background_input = required_capability == desk_agent_protocol::Capability::DesktopBackgroundInputConfirmed;
+        let background_input = required_capability == desk_agent_protocol::Capability::DesktopSendBackgroundInputConfirmed;
         let raw_input = required_capability
-            == desk_agent_protocol::Capability::DesktopInputFallbackConfirmed;
+            == desk_agent_protocol::Capability::DesktopSendRawInputConfirmed;
         let timeout_ms: u32 = 30_000;
         let hard_deadline = dispatch_now_unix_ms.saturating_add(u64::from(timeout_ms));
         let hard_expiry = sea_orm::prelude::DateTimeUtc::from_timestamp_millis(
@@ -1575,7 +1580,7 @@ impl SignalAiAgentTools {
                 false,
             ));
         }
-        if call.name == RESTORE_CHANGES_TOOL {
+        if call.name == desk_agent_protocol::tool_names::FILE_RESTORE_CHANGES {
             let current = desk_diagnose_core::future::boxed(|| self.restore_changes_preflight(call, jiff::Timestamp::now().as_millisecond() as u64)).await?;
             plan.actions[0].target = current.target().clone();
             plan.actions[0].action = ComputerActionKind::File(current.action().clone());

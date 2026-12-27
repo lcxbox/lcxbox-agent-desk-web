@@ -22,7 +22,7 @@ impl Fixture {
     fn new() -> Self {
         Self::with_call(ToolCall {
             id: "call".into(),
-            name: data_tools::SEARCH_MEMORIES.into(),
+            name: crate::tool_names::MEMORY_SEARCH.into(),
             arguments_json: "{\"queries\":[\"language\"]}".into(),
         })
     }
@@ -30,7 +30,7 @@ impl Fixture {
     fn memory_write() -> Self {
         Self::with_call(ToolCall {
             id: "write".into(),
-            name: data_tools::MANAGE_MEMORIES.into(),
+            name: crate::tool_names::MEMORY_MANAGE.into(),
             arguments_json: serde_json::json!({
                 "operation": "remember", "summary": "中文回答偏好", "content": "用户偏好中文回答",
                 "source_refs": [{"kind": "input", "role": "evidence",
@@ -116,7 +116,7 @@ impl Fixture {
         producer.data_envelope = Some(parent.clone());
         session.conversation.push(producer);
         let data = session.agent_data.as_mut().unwrap();
-        let logical = if call.name == data_tools::MANAGE_MEMORIES {
+        let logical = if call.name == crate::tool_names::MEMORY_MANAGE {
             native_ids::stable(
                 Kind::AgentReadAuthorization,
                 &(&session.conversation_id, "producer", &call.id),
@@ -187,23 +187,23 @@ fn data_call_resolution_preserves_original_argument_bytes_and_rejects_changes() 
     let source = native_ids::fixture_source_id(&"observed-source");
     let cases = [
         (
-            data_tools::SEARCH_MEMORIES,
+            crate::tool_names::MEMORY_SEARCH,
             r#"{ "queries": ["language"], "limit": 5, "scope": "current_device" }"#.to_owned(),
         ),
         (
-            data_tools::SEARCH_CONVERSATIONS,
+            crate::tool_names::CONVERSATION_SEARCH,
             r#"{ "queries": ["report"], "limit": 5 }"#.to_owned(),
         ),
         (
-            data_tools::READ_MEMORY_SOURCE,
-            format!(r#"{{ "source_id": "{source}", "max_bytes": 4096 }}"#),
+            crate::tool_names::MEMORY_READ,
+            format!(r#"{{ "target": "source", "source_id": "{source}", "max_bytes": 4096 }}"#),
         ),
         (
-            data_tools::READ_CONVERSATION,
+            crate::tool_names::CONVERSATION_READ,
             format!(r#"{{ "source_id": "{source}", "limit": 5 }}"#),
         ),
         (
-            data_tools::MANAGE_MEMORIES,
+            crate::tool_names::MEMORY_MANAGE,
             format!(
                 r#"{{ "operation": "remember", "summary": "Chinese reply preference", "content": "Concise Chinese replies", "source_refs": [{{ "kind": "input", "id": "{source}", "revision": 1, "role": "evidence" }}] }}"#
             ),
@@ -485,7 +485,7 @@ fn unified_admission_keeps_both_call_kinds_bound_to_their_original_request_and_s
 }
 
 fn forget_call(label: &str, revision: u64) -> ToolCall {
-    ToolCall { id: label.into(), name: data_tools::MANAGE_MEMORIES.into(), arguments_json: serde_json::json!({
+    ToolCall { id: label.into(), name: crate::tool_names::MEMORY_MANAGE.into(), arguments_json: serde_json::json!({
         "operation":"forget", "memory_id":native_ids::stable(Kind::Memory, &label), "expected_revision":revision,
     }).to_string() }
 }
@@ -571,7 +571,7 @@ fn model_boundary_rejects_mixed_and_duplicate_forget_batches() {
     let first = forget_call("first", 1);
     let read = ToolCall {
         id: "read".into(),
-        name: data_tools::SEARCH_MEMORIES.into(),
+        name: crate::tool_names::MEMORY_SEARCH.into(),
         arguments_json: "{\"queries\":[\"language\"]}".into(),
     };
     let mut duplicate = first.clone();

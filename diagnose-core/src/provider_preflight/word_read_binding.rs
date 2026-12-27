@@ -126,7 +126,7 @@ pub fn resolve_word_read_on_device(
         let Some(call) = calls.next() else {
             continue;
         };
-        if calls.next().is_some() || call.name != docx::INSPECT_TOOL {
+        if calls.next().is_some() || call.name != crate::tool_names::DOCUMENT_INSPECT_FILE {
             continue;
         }
         let Some(envelope) = &message.trusted_tool_result().data_envelope else {

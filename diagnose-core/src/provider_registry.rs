@@ -258,7 +258,7 @@ impl ProviderRegistry {
         };
         for provider in self.providers.values_mut() {
             for capability in &mut provider.capabilities {
-                if capability.tool_spec.name != "read_service_status" {
+                if capability.tool_spec.name != "system_list_services" {
                     continue;
                 }
                 if let Some(properties) =
@@ -326,7 +326,7 @@ impl ProviderRegistry {
     ) -> Self {
         for provider in self.providers.values_mut() {
             for capability in &mut provider.capabilities {
-                if capability.tool_spec.name == crate::web_research::WEB_SEARCH_TOOL_NAME {
+                if capability.tool_spec.name == crate::tool_names::WEB_SEARCH {
                     capability.tool_spec.description =
                         crate::web_research::search_tool_description(binding.as_ref());
                 }
@@ -532,7 +532,7 @@ mod tests {
                 description: "read".into(),
                 parameters_schema: json!({"type": "object"}),
             },
-            required_capability: Capability::SystemInfo,
+            required_capability: Capability::SystemReadInfo,
             adapter_ids: vec!["test.adapter".into()],
         };
         ProviderDescriptor {
@@ -586,7 +586,7 @@ mod tests {
             ("linux", vec!["unit_file_states", "scope"]),
             ("macos", vec!["launch_policies"]),
         ] {
-            let mut service = provider("service", "service.read", "read_service_status");
+            let mut service = provider("service", "service.read", "system_list_services");
             service.capabilities[0].tool_spec.parameters_schema = json!({"properties":{"query":{},"start_types":{},"unit_file_states":{},"launch_policies":{},"scope":{}}});
             let registry = ProviderRegistryBuilder::new()
                 .register(service)
@@ -667,7 +667,7 @@ mod tests {
             .description;
         let call = crate::chat::ToolCall {
             id: "call".into(),
-            name: crate::exec_tools::EXEC_TOOL_NAME.into(),
+            name: crate::tool_names::COMMAND_RUN.into(),
             arguments_json: r#"{"command":"ls","io_mode":{"type":"non_interactive"}}"#.into(),
         };
         let (desk_agent_protocol::OperationInput::Exec(input), _) =

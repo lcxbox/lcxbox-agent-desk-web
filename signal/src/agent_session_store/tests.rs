@@ -954,7 +954,7 @@ fn populate_thousand_turn_lcc_matrix(session: &mut PersistedAgentSession) {
         "",
         vec![desk_diagnose_core::chat::ToolCallRef {
             id: "matrix-unknown-call".into(),
-            name: "exec_command".into(),
+            name: "command_run".into(),
             arguments_json:
                 r#"{"schema_version":2,"shell":"bash","command":"printf safe","timeout_ms":1000}"#
                     .into(),
@@ -982,7 +982,7 @@ fn populate_thousand_turn_lcc_matrix(session: &mut PersistedAgentSession) {
     session.handled_input_seq = 999;
     session.focus_epoch.input_revision = 1_000;
     session.capability_disclosure.reset_for_input(1_000);
-    session.capability_disclosure.loaded_tool_names = vec!["read_system_info".into()];
+    session.capability_disclosure.loaded_tool_names = vec!["system_read_info".into()];
     session.permission_requests = vec![PermissionRequest {
         input_source: None,
         schema_version: PERMISSION_REQUEST_SCHEMA_VERSION,
@@ -996,7 +996,7 @@ fn populate_thousand_turn_lcc_matrix(session: &mut PersistedAgentSession) {
             skill_materialize_confirmation: None,
             item_id: "matrix-read".into(),
             provider_id: "file.read".into(),
-            tool_name: "read_text_file".into(),
+            tool_name: "file_read_text".into(),
             expected_effect: CapabilityEffect::ReadFile,
             resource_scope: Vec::new(),
             operation_scope: Vec::new(),
@@ -1137,7 +1137,7 @@ async fn capability_disclosure_survives_sqlite_reopen_and_save_cas() {
     session.capability_disclosure.focus_input_revision = 7;
     session.capability_disclosure.updated_input_revision = 7;
     session.capability_disclosure.loaded_tool_names =
-        vec!["inspect_document_file".into(), "read_system_info".into()];
+        vec!["document_inspect_file".into(), "system_read_info".into()];
     session.finish_turn(
         TurnState::Idle,
         desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
@@ -1161,7 +1161,7 @@ async fn capability_disclosure_survives_sqlite_reopen_and_save_cas() {
     assert_eq!(restored.focus_epoch.input_revision, 7);
     assert_eq!(
         restored.capability_disclosure.loaded_tool_names,
-        ["inspect_document_file", "read_system_info"]
+        ["document_inspect_file", "system_read_info"]
     );
 
     let stale = SignalAgentSessionStore::new(reopened_db.clone()).with_client_metadata(
@@ -1356,7 +1356,7 @@ async fn permission_request_event_is_atomic_and_new_input_fences_approval() {
             skill_materialize_confirmation: None,
             item_id: "inspect".into(),
             provider_id: "desktop.session".into(),
-            tool_name: "inspect_desktop_session".into(),
+            tool_name: "desktop_inspect_session".into(),
             expected_effect: CapabilityEffect::ReadDevice,
             resource_scope: vec!["target:device-1".into()],
             operation_scope: Vec::new(),
@@ -1452,7 +1452,7 @@ async fn permission_decision_mints_scoped_grant_but_never_dispatches() {
             skill_materialize_confirmation: None,
             item_id: "inspect".into(),
             provider_id: "desktop.session".into(),
-            tool_name: "inspect_desktop_session".into(),
+            tool_name: "desktop_inspect_session".into(),
             expected_effect: CapabilityEffect::ReadDevice,
             resource_scope: vec!["target:device-1".into()],
             operation_scope: vec!["observe".into()],
@@ -1499,8 +1499,8 @@ async fn permission_decision_mints_scoped_grant_but_never_dispatches() {
     let registry = desk_diagnose_core::ai_agent::ai_agent_provider_registry();
     let inventory = vec![CapabilityAvailability {
         provider_id: "desktop.session".into(),
-        capability_id: "desktop.session.inspect".into(),
-        tool_name: "inspect_desktop_session".into(),
+        capability_id: "desktop.inspect.session".into(),
+        tool_name: "desktop_inspect_session".into(),
         compiled: true,
         enabled: true,
         connected: true,
@@ -1573,7 +1573,7 @@ async fn permission_decision_mints_scoped_grant_but_never_dispatches() {
     assert_eq!(grants.len(), 1);
     let grant: CapabilityGrant = serde_json::from_str(&grants[0].payload_json).unwrap();
     assert_eq!(grant.provider_id, "desktop.session");
-    assert_eq!(grant.capability_id, "desktop.session.inspect");
+    assert_eq!(grant.capability_id, "desktop.inspect.session");
     assert_eq!(grant.resource_scope, vec!["target:device-1"]);
     assert_eq!(grant.operation_scope, vec!["observe"]);
     assert_eq!(grant.remaining_uses, 1);
@@ -1624,7 +1624,7 @@ async fn semantic_ui_grant_requires_application_scope_and_rejects_exact_authorit
             skill_materialize_confirmation: None,
             item_id: "ui-action".into(),
             provider_id: desk_diagnose_core::ai_agent::DESKTOP_UI_ACTION_PROVIDER_ID.into(),
-            tool_name: desk_diagnose_core::ai_agent::EXECUTE_CONFIRMED_UI_ACTION_TOOL.into(),
+            tool_name: desk_agent_protocol::tool_names::DESKTOP_RUN_UI_ACTIONS.into(),
             expected_effect: CapabilityEffect::MutateApplication,
             resource_scope: exact_resource_scope.clone(),
             operation_scope: vec!["ui:focus".into()],
@@ -1652,7 +1652,7 @@ async fn semantic_ui_grant_requires_application_scope_and_rejects_exact_authorit
     let inventory = vec![CapabilityAvailability {
         provider_id: desk_diagnose_core::ai_agent::DESKTOP_UI_ACTION_PROVIDER_ID.into(),
         capability_id: desk_diagnose_core::ai_agent::DESKTOP_UI_ACTION_CAPABILITY_ID.into(),
-        tool_name: desk_diagnose_core::ai_agent::EXECUTE_CONFIRMED_UI_ACTION_TOOL.into(),
+        tool_name: desk_agent_protocol::tool_names::DESKTOP_RUN_UI_ACTIONS.into(),
         compiled: true,
         enabled: true,
         connected: true,
@@ -1855,7 +1855,7 @@ fn context_attachment(
             opaque_token: format!("opaque-{id}"),
             object_incarnation: incarnation.into(),
             source_provider_id: "desktop.ui".into(),
-            source_capability_id: "desktop.ui.inspect".into(),
+            source_capability_id: "desktop.inspect.ui".into(),
         },
         bounds: AttachmentBounds {
             max_bytes: 1024,
@@ -1874,7 +1874,7 @@ fn context_attachment(
             },
             provenance: DataProvenance {
                 source_provider_id: "desktop.ui".into(),
-                source_tool_name: "inspect_desktop_ui".into(),
+                source_tool_name: "desktop_inspect_ui".into(),
                 source_object_id: Some(format!("opaque-{id}")),
                 source_envelope_ids: Vec::new(),
             },
@@ -1983,13 +1983,13 @@ pub(super) fn context_selection(
 ) -> ContextSelectionClaim {
     ContextSelectionClaim {
         selected_capability_ids: if selected {
-            vec!["desktop.ui.inspect".into()]
+            vec!["desktop.inspect.ui".into()]
         } else {
             Vec::new()
         },
         runtime_bindings: vec![AttachmentRuntimeBinding {
             source_provider_id: "desktop.ui".into(),
-            source_capability_id: "desktop.ui.inspect".into(),
+            source_capability_id: "desktop.inspect.ui".into(),
             object_incarnation: incarnation.into(),
         }],
         candidates: if selected {
@@ -2442,7 +2442,7 @@ async fn stage5_committed_artifact_identity_and_lineage_survive_sqlite_wal_reope
         },
         provenance: DataProvenance {
             source_provider_id: "file.workspace".into(),
-            source_tool_name: "create_word_report".into(),
+            source_tool_name: "document_create_report".into(),
             source_object_id: Some("device-1:docx-call-1".into()),
             source_envelope_ids: vec!["merge-preview-envelope-1".into()],
         },
@@ -2688,7 +2688,7 @@ async fn a_failed_turn_keeps_an_in_flight_background_command_running() {
             String::new(),
             vec![ToolCallRef {
                 id: "service".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: "{}".into(),
             }],
         ));
@@ -2756,7 +2756,7 @@ async fn a_failed_turn_reusing_a_call_id_is_not_answered_by_an_earlier_task() {
         let mut turn = ModelTurn {
             tool_calls: vec![ToolCall {
                 id: "c1".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: "{}".into(),
             }],
             ..Default::default()
@@ -3484,7 +3484,7 @@ async fn expiry_and_claim_recovery_settle_explicit_final_answer_only_and_preserv
         "All done",
         vec![ToolCallRef {
             id: "tc-exp".into(),
-            name: "update_task_status".into(),
+            name: "plan_update".into(),
             arguments_json: "{}".into(),
         }],
     );

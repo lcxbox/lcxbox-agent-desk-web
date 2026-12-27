@@ -17,7 +17,7 @@ pub(super) fn permission_resources(
         .read_target
         .as_ref()
         .ok_or_else(crate::directory_tools::unavailable)?;
-    if call.name == crate::application_launch::TOOL_NAME {
+    if call.name == crate::tool_names::APP_LAUNCH {
         let input: desk_agent_protocol::application_launch::LaunchApplicationRequest =
             serde_json::from_str(&call.arguments_json)
                 .map_err(|_| crate::directory_tools::unavailable())?;
@@ -26,7 +26,7 @@ pub(super) fn permission_resources(
             .map_err(|_| crate::directory_tools::unavailable())?;
         return Ok(None);
     }
-    if call.name == "prepare_outlook_draft" {
+    if call.name == "draft_prepare_email" {
         let input: desk_agent_protocol::communication::OutlookNewDraftHandoffInput =
             serde_json::from_str(&call.arguments_json)
                 .map_err(|_| crate::directory_tools::unavailable())?;
@@ -35,7 +35,7 @@ pub(super) fn permission_resources(
             .map_err(|_| crate::directory_tools::unavailable())?;
         return Ok(None);
     }
-    if call.name == "send_raw_input" {
+    if call.name == "desktop_send_raw_input" {
         require_desktop_action_target(
             session,
             &target.device_id,
@@ -57,7 +57,7 @@ pub(super) fn permission_resources(
         )
         .map(|_| None);
     }
-    if call.name == crate::ai_agent::linux::OUTPUT_TOOL {
+    if call.name == crate::tool_names::DESKTOP_SEND_OUTPUT_INPUT {
         require_desktop_action_target(
             session,
             &target.device_id,
@@ -84,7 +84,7 @@ pub(super) fn permission_resources(
         )
         .map(|preflight| Some(preflight.resource_scope().to_vec()));
     }
-    if call.name == crate::tool_names::MATERIALIZE_SKILL_BUNDLE {
+    if call.name == crate::tool_names::SKILL_MATERIALIZE_BUNDLE {
         crate::skill_materialize::SkillMaterializeArgs::parse_from_call(call)?;
         let dir = crate::file_scope::select_device_directory(session, &target.device_id, call, now)
             .map_err(|_| crate::directory_tools::unavailable())?;
@@ -92,7 +92,7 @@ pub(super) fn permission_resources(
             std::slice::from_ref(&dir),
         )));
     }
-    if call.name == crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL {
+    if call.name == crate::tool_names::FILE_RESTORE_CHANGES {
         use crate::provider_preflight::text_file::TextMutationPreflight;
         return TextMutationPreflight::restore_changes(
             session,
@@ -223,7 +223,7 @@ pub(super) fn permission_request(
             crate::read_tools::build_read_operation(&native)?;
         }
         if let Some(display) = input.get("display").and_then(serde_json::Value::as_str)
-            && descriptor.required_capability == Capability::ScreenCaptureCurrent
+            && descriptor.required_capability == Capability::DesktopCaptureScreen
             && !observed_display(session, &target.device_id, display)
         {
             return Err(invalid());

@@ -77,7 +77,7 @@ async fn scenario(stack_bytes: usize) {
                                     "id": "call-read-upload-1",
                                     "type": "function",
                                     "function": {
-                                        "name": desk_diagnose_core::conversation_attachment::READ_ATTACHMENT_TOOL,
+                                        "name": desk_agent_protocol::tool_names::CONVERSATION_READ_ATTACHMENT,
                                         "arguments": r#"{"attachment_id":"att1"}"#
                                     }
                                 }]

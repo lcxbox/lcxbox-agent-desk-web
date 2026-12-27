@@ -6,7 +6,7 @@ import { AgentCapabilityGrants } from './agent-capability-grants';
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
 const grant = (overrides: Partial<CapabilityGrantDto>): CapabilityGrantDto => ({
-    grantId: 'grant-active', providerId: 'system.command', capabilityId: 'exec', toolName: 'exec_command',
+    grantId: 'grant-active', providerId: 'command.exec', capabilityId: 'exec', toolName: 'command_run',
     riskTier: 'high', resourceScope: [], operationScope: [], remainingUses: 1,
     revokedAtUnixMs: null, revokedReason: null,
     ...overrides,

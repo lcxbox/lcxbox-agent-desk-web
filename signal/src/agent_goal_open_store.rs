@@ -177,7 +177,7 @@ pub async fn save_model_request(
     // output that was not retained leaves it unproven.
     if let Some(output) = desk_diagnose_core::goal::latest_call_output(
         &session.conversation,
-        desk_diagnose_core::goal_tools::REQUEST_GOAL_TOOL_NAME,
+        desk_agent_protocol::tool_names::GOAL_REQUEST,
     ) {
         stored_event.request.text_source =
             crate::schedule_store::ScheduleStore::model_output_source_on(&txn, session, output)

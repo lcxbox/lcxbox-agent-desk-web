@@ -27,7 +27,7 @@ pub fn background_input_from_call(
         #[serde(rename = "geometry")]
         _geometry: Option<desk_agent_protocol::background_input::WindowInputGeometry>,
     }
-    if call.name != crate::ai_agent::EXECUTE_BACKGROUND_INPUT_TOOL
+    if call.name != crate::tool_names::DESKTOP_SEND_BACKGROUND_INPUT
         || call.arguments_json.len() > 64 * 1024
     {
         return Err(unavailable());
@@ -139,7 +139,7 @@ impl BackgroundInputCallPreflight {
             surface,
             ProductSurface::OssPersonalOwner | ProductSurface::ManagerPersonalOwner
         ) || !capability.wire.surfaces.contains(&surface)
-            || capability.required_capability != Capability::DesktopBackgroundInputConfirmed
+            || capability.required_capability != Capability::DesktopSendBackgroundInputConfirmed
             || capability.wire.authorization_hint.resources
                 != [AuthorizationResourceKind::FreshObjectReference]
             || call.arguments_json.len() > capability.wire.limits.max_input_bytes as usize
@@ -262,7 +262,7 @@ mod tests {
         let registry = crate::ai_agent::ai_agent_provider_registry();
         let app = json!({"token":"app","snapshot_id":"native","object_kind":"application"});
         let window = json!({"token":"window","snapshot_id":"native","object_kind":"window"});
-        let call=ToolCall{id:"input".into(),name:"send_background_input".into(),arguments_json:json!({"application":app,"target":window,"action":{"kind":"type_text","text":"中文🙂"},"geometry":null}).to_string()};
+        let call=ToolCall{id:"input".into(),name:"desktop_send_background_input".into(),arguments_json:json!({"application":app,"target":window,"action":{"kind":"type_text","text":"中文🙂"},"geometry":null}).to_string()};
         for surface in [
             ProductSurface::OssPersonalOwner,
             ProductSurface::ManagerPersonalOwner,
@@ -281,7 +281,7 @@ mod tests {
             };
             let grant = input.grant_call(&subject).unwrap();
             assert_eq!(grant.operation_scope, ["background_input:type_text"]);
-            assert_eq!(grant.capability_id, "desktop.input.background.confirmed");
+            assert_eq!(grant.capability_id, "desktop.send.background_input");
             assert_eq!(
                 grant.resource_scope,
                 crate::application_ui::resource(&input.application)
@@ -289,7 +289,7 @@ mod tests {
             assert_eq!(grant.risk_tier, CapabilityRiskTier::R2);
             assert_eq!(
                 input.computer_action().required_capability(),
-                Capability::DesktopBackgroundInputConfirmed
+                Capability::DesktopSendBackgroundInputConfirmed
             );
         }
         let mut broken = call.clone();
@@ -329,7 +329,7 @@ mod tests {
         ] {
             let alias_call = ToolCall {
                 id: "input-alias".into(),
-                name: "send_background_input".into(),
+                name: "desktop_send_background_input".into(),
                 arguments_json: json!({
                     "application": app,
                     "target": window,
@@ -340,7 +340,7 @@ mod tests {
             };
             let canonical_call = ToolCall {
                 id: "input-canonical".into(),
-                name: "send_background_input".into(),
+                name: "desktop_send_background_input".into(),
                 arguments_json: json!({
                     "application": app,
                     "target": window,

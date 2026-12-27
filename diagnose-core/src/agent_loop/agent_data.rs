@@ -259,7 +259,7 @@ pub(super) async fn dispatch(
     parent: Option<&DataEnvelope>,
 ) -> Result<DataToolResult, AgentError> {
     let now = current_unix_ms(deps.clock)?;
-    let mutation = call.name == data_tools::MANAGE_MEMORIES;
+    let mutation = call.name == crate::tool_names::MEMORY_MANAGE;
     let access = if mutation {
         if crate::ai_agent::memory_access::usable_memory_scope(session, 0).is_none()
             || deps.session_seam.memory_mutation().is_none()
@@ -288,7 +288,7 @@ pub(super) async fn dispatch(
             "agent data tool is unavailable in the original scope",
         ));
     }
-    let reservation = if call.name != data_tools::MANAGE_MEMORIES {
+    let reservation = if call.name != crate::tool_names::MEMORY_MANAGE {
         match retrieval_accounting::reserve(deps, session, producer_message_id, call).await? {
             retrieval_accounting::Admission::New(reservation) => Some(reservation),
             retrieval_accounting::Admission::Replay(message) => {
@@ -466,7 +466,7 @@ async fn invoke(
         .model_egress_policy()?
         .ok_or_else(|| invalid("agent data needs an audited model destination"))?;
     let parent = parent.ok_or_else(|| invalid("agent data invocation has no producer evidence"))?;
-    let retrieval_reservation = if call.name != data_tools::MANAGE_MEMORIES {
+    let retrieval_reservation = if call.name != crate::tool_names::MEMORY_MANAGE {
         let reservation = session
             .agent_data
             .as_ref()
@@ -508,7 +508,7 @@ async fn invoke(
             deps.session_seam
                 .memory()
                 .ok_or_else(|| invalid("memory storage is unavailable"))?
-                .read_memories(context, request)
+                .memory_read(context, request)
                 .await?,
         ),
         ParsedDataCall::SearchMemories(request) => {
@@ -525,7 +525,7 @@ async fn invoke(
                 deps.session_seam
                     .memory()
                     .ok_or_else(|| invalid("memory storage is unavailable"))?
-                    .search_memories(context, request)
+                    .memory_search(context, request)
                     .await?,
             )
         }
@@ -533,7 +533,7 @@ async fn invoke(
             deps.session_seam
                 .memory()
                 .ok_or_else(|| invalid("memory storage is unavailable"))?
-                .read_memory_history(context, request)
+                .memory_read_history(context, request)
                 .await?,
         ),
         ParsedDataCall::ManageMemory(request) => {
@@ -546,7 +546,7 @@ async fn invoke(
                 .session_seam
                 .memory_mutation()
                 .ok_or_else(|| invalid("memory maintenance is unavailable"))?
-                .manage_memory(context, request)
+                .memory_manage(context, request)
                 .await?;
             project(result)
         }
@@ -554,7 +554,7 @@ async fn invoke(
             deps.session_seam
                 .memory()
                 .ok_or_else(|| invalid("memory storage is unavailable"))?
-                .read_memory_source(context, source_id)
+                .memory_read_source(context, source_id)
                 .await?,
         ),
         ParsedDataCall::SearchConversations(request) => {
@@ -569,7 +569,7 @@ async fn invoke(
                 deps.session_seam
                     .conversation_search()
                     .ok_or_else(|| invalid("conversation search is unavailable"))?
-                    .search_conversations(context, request)
+                    .conversation_search(context, request)
                     .await?,
             )
         }
@@ -577,7 +577,7 @@ async fn invoke(
             deps.session_seam
                 .conversation_search()
                 .ok_or_else(|| invalid("conversation search is unavailable"))?
-                .read_conversation(context, request)
+                .conversation_read(context, request)
                 .await?,
         ),
     }

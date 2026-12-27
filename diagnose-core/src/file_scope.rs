@@ -178,7 +178,7 @@ pub fn approve_for_test(
 
 pub fn requires_directory_scope(tool_name: &str) -> bool {
     crate::provider_preflight::ArtifactCallPreflight::supports(tool_name)
-        || tool_name == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
+        || tool_name == crate::tool_names::SKILL_MATERIALIZE_BUNDLE
         || crate::provider_preflight::text_file::TextMutationPreflight::supports(tool_name)
         || crate::document_model_ids::copy_tool(tool_name)
 }
@@ -199,7 +199,7 @@ pub fn select_device_directory(
     call: &crate::chat::ToolCall,
     now_unix_ms: u64,
 ) -> Result<ObjectRef, FileScopeError> {
-    if call.name == crate::work_directory::TOOL {
+    if call.name == crate::tool_names::DIRECTORY_CREATE {
         return crate::work_directory::parent(session, device_id, call, now_unix_ms)
             .ok_or(FileScopeError::NotApproved);
     }
@@ -260,13 +260,13 @@ pub fn validate_device_artifact_scope(
     resources: &[String],
     now_unix_ms: u64,
 ) -> Result<(), FileScopeError> {
-    if tool_name == crate::work_directory::TOOL {
+    if tool_name == crate::tool_names::DIRECTORY_CREATE {
         return crate::work_directory::validate_scope(session, device_id, resources, now_unix_ms);
     }
-    let expected_resources = if tool_name == crate::tool_names::CONVERT_DOCUMENT {
+    let expected_resources = if tool_name == crate::tool_names::DOCUMENT_CONVERT {
         2
     } else if crate::provider_preflight::ArtifactCallPreflight::supports(tool_name)
-        || tool_name == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
+        || tool_name == crate::tool_names::SKILL_MATERIALIZE_BUNDLE
     {
         1
     } else if crate::provider_preflight::text_file::TextMutationPreflight::supports(tool_name)

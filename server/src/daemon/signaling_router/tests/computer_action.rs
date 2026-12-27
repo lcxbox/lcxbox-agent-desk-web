@@ -65,7 +65,7 @@ fn dispatch_stamp(
             expires_at: None,
             policy_name: None,
         },
-        orchestrator_grants: vec!["browser.page.open".into()],
+        orchestrator_grants: vec!["browser.navigate".into()],
         max_risk: desk_agent_protocol::RiskLevel::High,
         actor: desk_agent_protocol::authz::AuthzActor { user_id: Some(7) },
         device: desk_agent_protocol::authz::AuthzDevice {
@@ -462,7 +462,7 @@ async fn stage_computer_action_payload_requires_authz_and_registers_central_repl
         file_recovery_registration: None,
         version: AUTHORIZATION_BLOCK_VERSION,
         scope: AgentScope {
-            granted: vec![desk_agent_protocol::Capability::SkillBundleMaterializeConfirmed],
+            granted: vec![desk_agent_protocol::Capability::SkillMaterializeBundleConfirmed],
             expires_at: None,
             policy_name: None,
         },

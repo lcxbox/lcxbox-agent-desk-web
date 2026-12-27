@@ -1,7 +1,8 @@
 //! Ephemeral acknowledgements of complete task rows in one provider attempt.
 //! Only an accepted reply's first save may consume the matching mailbox entries.
 
-use super::{AgentRole, SubAgentTaskState, model_ids, tools};
+use super::{AgentRole, SubAgentTaskState, model_ids};
+use crate::tool_names::{SUBAGENT_LIST, SUBAGENT_WAIT};
 use crate::{
     chat::{ChatMessage, ChatRole, ModelTurn},
     seam::ModelRequest,
@@ -22,12 +23,25 @@ pub struct SeenTask {
     result_id: String,
 }
 
+fn is_list_tasks_call(name: &str, arguments_json: &str) -> bool {
+    name == SUBAGENT_LIST
+        && serde_json::from_str::<Value>(arguments_json)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .map(|t| t == "tasks")
+            })
+            == Some(true)
+}
+
 fn list_result(message: &ChatMessage) -> bool {
     message.role == ChatRole::Tool
         && message.tool_ok == Some(true)
         && model_ids::is_receipt(message)
         && message.data_envelope.as_ref().is_some_and(|label| {
-            label.provenance.source_tool_name == tools::LIST_TASKS
+            label.provenance.source_tool_name == SUBAGENT_LIST
                 && label.content.size_bytes() == message.text.len() as u64
         })
 }
@@ -73,10 +87,9 @@ pub fn sent_tasks<'a>(
         let Some(caller) = caller.filter(|caller| {
             list_result(message)
                 && caller.turn_id.as_deref() == turn
-                && caller
-                    .tool_calls
-                    .iter()
-                    .any(|call| call.id == call_id && call.name == tools::LIST_TASKS)
+                && caller.tool_calls.iter().any(|call| {
+                    call.id == call_id && is_list_tasks_call(&call.name, &call.arguments_json)
+                })
         }) else {
             continue;
         };
@@ -127,7 +140,7 @@ pub(crate) fn accepted_tasks(session: &PersistedAgentSession, turn: &ModelTurn) 
         || turn
             .tool_calls
             .iter()
-            .any(|call| call.name == tools::WAIT_UPDATES)
+            .any(|call| call.name == SUBAGENT_WAIT)
     {
         return Vec::new();
     }
@@ -149,7 +162,7 @@ pub(crate) fn accepted_tasks(session: &PersistedAgentSession, turn: &ModelTurn) 
                     result.message_id == item.result_id
                         && list_result(result)
                         && session.conversation[caller].tool_calls.iter().any(|call| {
-                            call.name == tools::LIST_TASKS
+                            is_list_tasks_call(&call.name, &call.arguments_json)
                                 && Some(&call.id) == result.tool_call_id.as_ref()
                         })
                 })

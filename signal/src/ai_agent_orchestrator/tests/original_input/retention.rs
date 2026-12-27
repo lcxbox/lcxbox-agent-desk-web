@@ -90,7 +90,7 @@ async fn retention_scenario() {
                     MODEL_IO_TIMEOUT,
                     super::capture_request_with_tool_or_describe(
                         &listener,
-                        "read_memories",
+                        "memory_read",
                         |_| {
                             memory_sse(
                                 json!({"tool_calls":[{
@@ -98,8 +98,8 @@ async fn retention_scenario() {
                                     "id":"retention-read-2",
                                     "type":"function",
                                     "function":{
-                                        "name":"read_memories",
-                                        "arguments":json!({"memory_ids":["mem1"]}).to_string()
+                                        "name":"memory_read",
+                                        "arguments":json!({"target":"current","memory_ids":["mem1"]}).to_string()
                                     }
                                 }]}),
                                 "tool_calls",
@@ -115,8 +115,8 @@ async fn retention_scenario() {
                     )
                 });
             }
-            tokio::time::timeout(MODEL_IO_TIMEOUT, super::capture_request_with_tool_or_describe(&listener, "manage_memories", |_| memory_sse(json!({"tool_calls":[{
-                "index":0,"id":call_id,"type":"function","function":{"name":"manage_memories","arguments":args.to_string()}
+            tokio::time::timeout(MODEL_IO_TIMEOUT, super::capture_request_with_tool_or_describe(&listener, "memory_manage", |_| memory_sse(json!({"tool_calls":[{
+                "index":0,"id":call_id,"type":"function","function":{"name":"memory_manage","arguments":args.to_string()}
             }]}), "tool_calls"))).await.unwrap_or_else(|error| panic!("tool request step {step}: {error}; task finished={}", running.is_finished()));
             tokio::time::timeout(
                 MODEL_IO_TIMEOUT,

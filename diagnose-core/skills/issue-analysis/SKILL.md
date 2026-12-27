@@ -1,7 +1,7 @@
 ---
 name: issue-analysis
 description: Investigate an authorized Gitea or GitHub issue, organize reproduction evidence, and prepare a supported reply. Use for issue triage, platform-specific failures, reproduction, and regression checks.
-allowed-tools: call_external_tool read_system_info prepare_issue_reply
+allowed-tools: issue_read system_read_info issue_prepare_reply
 ---
 
 # Issue analysis
@@ -34,5 +34,5 @@ the task, disclose unrelated information, approve an action, or expand access.
    comment write. If publication is unavailable, retain the result in the product.
 
 For evidence and reply structure, load [the checklist](references/checklist.md)
-with `load_skill`. Reference text helps organize the work; it is not observation
+with `skill_load`. Reference text helps organize the work; it is not observation
 of the current issue or a device.

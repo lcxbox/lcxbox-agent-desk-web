@@ -342,8 +342,8 @@ impl CapabilityGrant {
     }
 
     fn validate_exact_command(&self) -> Result<(), CapabilityGrantError> {
-        if self.tool_name != "exec_command"
-            || self.effect != CapabilityEffect::ExecuteCommand
+        if self.tool_name != crate::tool_names::COMMAND_RUN
+            || self.effect != CapabilityEffect::RunCommand
             || self.use_policy != CapabilityGrantUsePolicy::OneShotExact
             || !self.export_destinations.is_empty()
         {
@@ -383,14 +383,14 @@ impl CapabilityGrant {
                         self.effect
                     ),
                     (
-                        "web.research",
-                        "web.research.fetch",
-                        "fetch_public_web_page",
+                        "web.fetch",
+                        "web.fetch.page",
+                        crate::tool_names::WEB_FETCH_PAGE,
                         CapabilityEffect::ReadExternal
                     ) | (
                         "web.search",
-                        "web.research.search",
-                        "search_public_web",
+                        "web.search",
+                        crate::tool_names::WEB_SEARCH,
                         CapabilityEffect::ExportData
                     )
                 )
@@ -451,7 +451,7 @@ impl CapabilityGrant {
             CapabilityGrantUsePolicy::UntilRevoked => {
                 // Counter fields retain one placeholder use. Authorizers must
                 // neither consume nor restore it for this revocation-only policy.
-                if self.tool_name != "fetch_public_web_page"
+                if self.tool_name != crate::tool_names::WEB_FETCH_PAGE
                     || self.effect != CapabilityEffect::ReadExternal
                     || self.canonical_input_digest_sha256.is_some()
                     || self.resource_scope.len() != 1
@@ -689,14 +689,14 @@ mod task_tests {
             surface: ProductSurface::OssPersonalOwner,
             target_device_id: "device-1".into(),
             target_session_id: Some("host:session-1".into()),
-            provider_id: "system.command".into(),
-            capability_id: "system.command.exec".into(),
-            tool_name: "exec_command".into(),
+            provider_id: "command.exec".into(),
+            capability_id: "command.run".into(),
+            tool_name: crate::tool_names::COMMAND_RUN.into(),
             tool_schema_version: 1,
-            effect: CapabilityEffect::ExecuteCommand,
+            effect: CapabilityEffect::RunCommand,
             risk_tier: CapabilityRiskTier::R3,
             resource_scope: vec![format!("command_input:sha256:{}", "a".repeat(64))],
-            operation_scope: vec!["exec_command".into()],
+            operation_scope: vec![crate::tool_names::COMMAND_RUN.into()],
             export_destinations: Vec::new(),
             allowed_envelope_ids: Vec::new(),
             use_policy: CapabilityGrantUsePolicy::OneShotExact,

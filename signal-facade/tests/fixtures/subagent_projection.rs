@@ -5,7 +5,7 @@ use desk_diagnose_core::{
     native_ids::{self, Kind},
     seam::ModelRequest,
     session::PersistedAgentSession,
-    subagent::{projection, tools},
+    subagent::projection,
 };
 use serde_json::{Value, json};
 
@@ -22,9 +22,9 @@ pub fn request(child: bool) -> ModelRequest {
     )
     .unwrap();
     let name = if child {
-        "read_system_info"
+        "system_read_info"
     } else {
-        tools::LIST_TASKS
+        desk_agent_protocol::tool_names::SUBAGENT_LIST
     };
     let caller = ChatMessage::agent_tool_calls(
         "caller",
@@ -32,7 +32,7 @@ pub fn request(child: bool) -> ModelRequest {
         vec![ToolCallRef {
             id: "list-call".into(),
             name: name.into(),
-            arguments_json: "{}".into(),
+            arguments_json: r#"{"target":"tasks"}"#.into(),
         }],
     )
     .with_turn_id("turn");

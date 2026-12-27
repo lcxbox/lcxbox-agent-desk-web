@@ -41,7 +41,7 @@ async fn failed_response_save_cannot_leak_through_failed_turn_settlement() {
             tool_use_args(
                 "load",
                 "describe_tools",
-                r#"{"tool_names":["request_scheduled_task"]}"#,
+                r#"{"tool_names":["schedule_request"]}"#,
             )
         } else {
             answer("uncommitted")
@@ -131,7 +131,7 @@ async fn failed_response_save_cannot_leak_through_failed_turn_settlement() {
             !stored
                 .capability_disclosure
                 .recent_events
-                .contains_key("request_scheduled_task")
+                .contains_key("schedule_request")
         );
         assert!(
             !stored

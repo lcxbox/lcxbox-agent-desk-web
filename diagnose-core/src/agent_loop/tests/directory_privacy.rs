@@ -23,7 +23,7 @@ impl ToolSeam for RefusedDirectory {
             name: None,
             platform: Some("macos"),
             online: true,
-            ready_capabilities: vec![Capability::FileMetadataRead],
+            ready_capabilities: vec![Capability::FileList],
         }])
     }
 
@@ -113,7 +113,7 @@ async fn directory_privacy_errors_reach_next_model_call_as_fixed_guidance() {
             *sess.inner.borrow_mut() = Some(initial);
             let request = tool_use_args(
                 "directory-call",
-                crate::directory_tools::REQUEST_DIRECTORY,
+                crate::tool_names::DIRECTORY_REQUEST,
                 &args.to_string(),
             );
             let model = ScriptModel {

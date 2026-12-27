@@ -2115,7 +2115,7 @@ pub(crate) mod tests {
                 id: "propose".into(),
                 name: REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),
                 arguments_json:
-                    serde_json::json!({"items":[{"item_id":"command","tool_name":"exec_command",
+                    serde_json::json!({"items":[{"item_id":"command","tool_name":"command_run",
                     "exact_input":{"schema_version":2,"shell":"bash","command":"df -h","timeout_ms":1000},
                     "reason":"Check available disk space"}]})
                     .to_string(),
@@ -2558,16 +2558,16 @@ pub(crate) mod tests {
             let created = run_tool(
                 &mut parent,
                 "personal-worker",
-                tools::CREATE,
-                serde_json::json!({"name":"Issue investigation","instructions":"Compare devices"}),
+                desk_agent_protocol::tool_names::SUBAGENT_MANAGE,
+                serde_json::json!({"operation":"create","name":"Issue investigation","instructions":"Compare devices"}),
                 &sessions,
             )
             .await;
             run_tool(
                 &mut parent,
                 "personal-task",
-                tools::ASSIGN,
-                serde_json::json!({"subagent_id":created["subagent_id"],
+                desk_agent_protocol::tool_names::SUBAGENT_MANAGE_TASK,
+                serde_json::json!({"operation":"assign","subagent_id":created["subagent_id"],
                     "title":"Compare macOS and Linux","details":"Compare both devices",
                     "acceptance_criteria":["Report per-device observations"]}),
                 &sessions,
@@ -2602,7 +2602,7 @@ pub(crate) mod tests {
                 let receipt = run_tool(
                     worker,
                     receipt_id,
-                    tools::WAIT_DEVICE,
+                    desk_agent_protocol::tool_names::SUBAGENT_WAIT_DEVICE,
                     serde_json::json!({"target_ref":"mac"}),
                     &child_sessions,
                 )
@@ -2819,14 +2819,14 @@ pub(crate) mod tests {
         input.read_context = Some(ReadContextSelection {
             external_issues: Vec::new(),
             external_issue_sources: Vec::new(),
-            tool_names: vec![desk_diagnose_core::web_research::WEB_FETCH_TOOL_NAME.into()],
+            tool_names: vec![desk_agent_protocol::tool_names::WEB_FETCH_PAGE.into()],
             expires_at: None,
             terminal_outputs: Vec::new(),
             object_attachments: vec![],
             live_targets: vec![],
         });
         assert!(store.append_user_followup(&input).await.is_err());
-        input.current_scope.granted = vec![desk_agent_protocol::Capability::WebResearchFetch];
+        input.current_scope.granted = vec![desk_agent_protocol::Capability::WebFetchPage];
         let receipt = store.append_user_followup(&input).await.unwrap();
         assert!(receipt.newly_appended);
         assert!(
@@ -2860,7 +2860,7 @@ pub(crate) mod tests {
         claim
             .current_pdp_scope
             .granted
-            .push(desk_agent_protocol::Capability::ShellExecConfirmed);
+            .push(desk_agent_protocol::Capability::CommandRunConfirmed);
         assert!(sessions.claim_turn(claim.clone()).await.is_err());
         claim.current_pdp_scope = input.current_scope.clone();
         let mut session = sessions.claim_turn(claim).await.unwrap();
@@ -2986,11 +2986,11 @@ pub(crate) mod tests {
             input.client_conversation_id.as_deref().unwrap(),
         );
         input.created_at = now.to_rfc3339();
-        let tool = desk_diagnose_core::web_research::WEB_FETCH_TOOL_NAME;
-        let search = desk_diagnose_core::web_research::WEB_SEARCH_TOOL_NAME;
+        let tool = desk_agent_protocol::tool_names::WEB_FETCH_PAGE;
+        let search = desk_agent_protocol::tool_names::WEB_SEARCH;
         input.current_scope.granted = vec![
-            desk_agent_protocol::Capability::WebResearchFetch,
-            desk_agent_protocol::Capability::WebResearchSearch,
+            desk_agent_protocol::Capability::WebFetchPage,
+            desk_agent_protocol::Capability::WebSearch,
         ];
         input.read_context = Some(ReadContextSelection {
             external_issues: Vec::new(),
@@ -3094,7 +3094,7 @@ pub(crate) mod tests {
         ));
         let forged = ToolCall {
             id: "edge".into(),
-            name: "browser_take_snapshot".into(),
+            name: "browser_snapshot_page".into(),
             arguments_json: "{}".into(),
         };
         assert_eq!(
@@ -4404,7 +4404,7 @@ pub(crate) mod tests {
             conflict.read_context = None;
         } else {
             let desktop = desk_diagnose_core::ai_agent::ai_agent_provider_registry_ref()
-                .capability_for_tool("list_applications")
+                .capability_for_tool("app_list")
                 .unwrap();
             conflict
                 .current_scope
@@ -4778,7 +4778,7 @@ pub(crate) mod tests {
         params
             .current_scope
             .granted
-            .push(desk_agent_protocol::Capability::TerminalOutputRead);
+            .push(desk_agent_protocol::Capability::TerminalReadOutput);
         params.read_context = Some(selection.clone());
         let first = store
             .append_user_goal(&params, start.clone())

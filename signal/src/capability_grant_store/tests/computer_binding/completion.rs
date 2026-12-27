@@ -369,13 +369,13 @@ async fn semantic_projection_preserves_idempotent_success_and_unknown_effects() 
         verified: true,
         summary: "Native UI API completed successfully; application state is not verified. Use inspect_desktop_ui to check the expected result.".into(),
     }];
-    assert!(project(&plan, "execute_ui_actions", "run-1", "{}", &native).is_err());
+    assert!(project(&plan, "desktop_run_ui_actions", "run-1", "{}", &native).is_err());
     native.facts.clear();
     native.result = ComputerActionResultClass::ChangedButUnverified;
-    assert!(project(&plan, "execute_ui_actions", "run-1", "{}", &native).is_err());
+    assert!(project(&plan, "desktop_run_ui_actions", "run-1", "{}", &native).is_err());
     native.message=Some(json!({"status":"completed","execution_status":"dispatch_completed","verification_status":"unverified","completed_steps":1,"checks":[{"step":1,"state":"already_satisfied"}]}).to_string());
     assert_eq!(
-        project(&plan, "execute_ui_actions", "run-1", "{}", &native)
+        project(&plan, "desktop_run_ui_actions", "run-1", "{}", &native)
             .unwrap()
             .unwrap()
             .outcome,
@@ -388,7 +388,7 @@ async fn semantic_projection_preserves_idempotent_success_and_unknown_effects() 
     ] {
         native.result = class;
         native.message = Some("AXValue rejected; inspect the current UI before continuing".into());
-        let projection = project(&plan, "execute_ui_actions", "run-1", "{}", &native)
+        let projection = project(&plan, "desktop_run_ui_actions", "run-1", "{}", &native)
             .unwrap()
             .unwrap();
         assert_eq!(projection.outcome, CapabilityDispatchOutcome::Failed);
@@ -445,14 +445,14 @@ async fn batch_completion_projects_only_compact_failure_or_success() {
     native.facts.clear();
     native.result = ComputerActionResultClass::ChangedButUnverified;
     native.message = Some(json!({"status":"completed","completed_steps":2,"execution_status":"dispatch_completed","verification_status":"unverified","checks":[]}).to_string());
-    let result = project(&plan, "execute_ui_actions", "run", "{}", &native)
+    let result = project(&plan, "desktop_run_ui_actions", "run", "{}", &native)
         .unwrap()
         .unwrap();
     assert_eq!(result.outcome, CapabilityDispatchOutcome::Succeeded);
     assert!(!result.content.contains("work_id"));
     native.result = ComputerActionResultClass::PartiallyApplied;
     native.message=Some(json!({"status":"stopped_on_error","phase":"execution","checks":[],"completed_steps":1,"failed_step_number":2,"effect":"no_effect","error":{"message":"window closed"}}).to_string());
-    let result = project(&plan, "execute_ui_actions", "run", "{}", &native)
+    let result = project(&plan, "desktop_run_ui_actions", "run", "{}", &native)
         .unwrap()
         .unwrap();
     assert_eq!(result.outcome, CapabilityDispatchOutcome::Failed);
@@ -494,13 +494,13 @@ async fn batch_completion_projects_only_compact_failure_or_success() {
                 })
                 .to_string(),
             );
-            let result = project(&plan, "execute_ui_actions", "run", "{}", &native)
+            let result = project(&plan, "desktop_run_ui_actions", "run", "{}", &native)
                 .unwrap()
                 .unwrap();
             assert_eq!(result.outcome, CapabilityDispatchOutcome::Failed);
             assert_eq!(Some(result.content), native.message);
             let reported =
-                project_reported(&plan, "execute_ui_actions", "run", "{}", &native).unwrap();
+                project_reported(&plan, "desktop_run_ui_actions", "run", "{}", &native).unwrap();
             let projection = reported.projection.unwrap();
             assert_eq!(Some(projection.content.clone()), native.message);
             assert_eq!(

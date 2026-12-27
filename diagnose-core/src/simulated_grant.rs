@@ -128,7 +128,7 @@ mod tests {
                     skill_materialize_confirmation: None,
                     item_id: "session".into(),
                     provider_id: "desktop.session".into(),
-                    tool_name: "inspect_desktop_session".into(),
+                    tool_name: "desktop_inspect_session".into(),
                     expected_effect: CapabilityEffect::ReadDevice,
                     resource_scope: vec!["target:device".into(), "target:session".into()],
                     operation_scope: vec!["observe".into()],
@@ -145,7 +145,7 @@ mod tests {
                     skill_materialize_confirmation: None,
                     item_id: "ui".into(),
                     provider_id: "desktop.ui".into(),
-                    tool_name: "inspect_desktop_ui".into(),
+                    tool_name: "desktop_inspect_ui".into(),
                     expected_effect: CapabilityEffect::ReadDevice,
                     resource_scope: vec!["target:device".into()],
                     operation_scope: vec!["observe_ui".into()],
@@ -187,7 +187,7 @@ mod tests {
         let operation_scope = vec!["observe".into()];
         let call = SimulatedCapabilityCall {
             provider_id: "desktop.session",
-            tool_name: "inspect_desktop_session",
+            tool_name: "desktop_inspect_session",
             effect: CapabilityEffect::ReadDevice,
             resource_scope: &resource_scope,
             operation_scope: &operation_scope,
@@ -198,7 +198,7 @@ mod tests {
 
         let denied_call = SimulatedCapabilityCall {
             provider_id: "desktop.ui",
-            tool_name: "inspect_desktop_ui",
+            tool_name: "desktop_inspect_ui",
             effect: CapabilityEffect::ReadDevice,
             resource_scope: &resource_scope,
             operation_scope: &operation_scope,

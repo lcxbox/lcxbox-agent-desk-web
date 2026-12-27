@@ -23,7 +23,7 @@ impl SignalAiAgentTools {
         authority: Option<&desk_diagnose_core::command_confirmation::CommandAuthority>,
     ) -> Result<ExecOutcome, AgentError> {
         use desk_diagnose_core::command_confirmation::CommandAuthority;
-        if call.name != desk_diagnose_core::exec_tools::EXEC_TOOL_NAME {
+        if call.name != desk_agent_protocol::tool_names::COMMAND_RUN {
             return Err(error(
                 AgentErrorKind::UnsupportedCapability,
                 "command Provider is not registered",
@@ -101,7 +101,7 @@ impl SignalAiAgentTools {
             .capability_for_tool(&call.name)
             .filter(|capability| {
                 capability.required_capability
-                    == desk_agent_protocol::Capability::ShellExecConfirmed
+                    == desk_agent_protocol::Capability::CommandRunConfirmed
             })
             .ok_or_else(|| {
                 error(
@@ -120,7 +120,7 @@ impl SignalAiAgentTools {
         })
         .await?;
         let resource_scope = confirmation.resource_scope()?;
-        let operation_scope = vec![desk_diagnose_core::exec_tools::EXEC_TOOL_NAME.into()];
+        let operation_scope = vec![desk_agent_protocol::tool_names::COMMAND_RUN.into()];
         // An interactive command runs under the id its approved permission
         // derived: the owner's carrier was prepared and consumed for that id.
         // An exempt command is never interactive.

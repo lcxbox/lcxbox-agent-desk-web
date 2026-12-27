@@ -413,7 +413,7 @@ async fn reclaim_expired_unused_only_deletes_expired_unconsumed_current_memories
 
     let mut tool = proof(content, "tool-exp");
     tool.kind = ReadProjectionKind::Tool;
-    tool.tool_name = "search_memories".into();
+    tool.tool_name = "memory_search".into();
     tool.producer_message_id = Some("producer".into());
     tool.producer_output_envelope_id = Some("env-out".into());
     tool.tool_call_id = Some("call-1".into());

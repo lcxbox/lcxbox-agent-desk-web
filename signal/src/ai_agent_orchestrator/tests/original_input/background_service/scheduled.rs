@@ -168,7 +168,7 @@ async fn a_scheduled_turns_task_tools_reach_the_device_only_while_its_run_holds_
         }
         if case == "live" {
             let (read, control) = tokio::join!(
-                tools.read_task_output(&turn, &service.exec_request_id, 1024),
+                tools.command_read_output(&turn, &service.exec_request_id, 1024),
                 answer_control(
                     &host,
                     &mut device,
@@ -188,7 +188,7 @@ async fn a_scheduled_turns_task_tools_reach_the_device_only_while_its_run_holds_
             continue;
         }
         let error = tools
-            .read_task_output(&turn, &service.exec_request_id, 1024)
+            .command_read_output(&turn, &service.exec_request_id, 1024)
             .await
             .unwrap_err();
         assert!(
@@ -197,7 +197,7 @@ async fn a_scheduled_turns_task_tools_reach_the_device_only_while_its_run_holds_
         );
         assert!(!device_received_frame(&mut device).await, "{case}");
         let error = tools
-            .stop_task(&turn, &service.exec_request_id)
+            .command_stop(&turn, &service.exec_request_id)
             .await
             .unwrap_err();
         assert!(error.message.contains("not requested"), "{case}: {error:?}");

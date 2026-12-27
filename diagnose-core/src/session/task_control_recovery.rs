@@ -8,15 +8,14 @@ use super::PersistedAgentSession;
 use crate::chat::{ChatRole, ToolCall};
 use crate::model_content::ModelContent;
 use crate::model_message_labels::ServerResultSource;
-use crate::wait_tools::{READ_TASK_OUTPUT_TOOL_NAME, STOP_TASK_TOOL_NAME};
 use desk_agent_protocol::AgentError;
 use std::collections::BTreeSet;
 
 /// The result of an interrupted `read_task_output` call.
-pub const RECOVERED_READ_UNAVAILABLE: &str = "result unavailable: the turn was interrupted before this task output read was saved. Call read_task_output again if the output is still needed.";
+pub const RECOVERED_READ_UNAVAILABLE: &str = "result unavailable: the turn was interrupted before this task output read was saved. Call command_read_output again if the output is still needed.";
 
 /// The result of an interrupted `stop_task` call whose task records no stop.
-pub const RECOVERED_STOP_NOT_RECORDED: &str = "not executed: the turn was interrupted before this stop was recorded; the task was not asked to stop. Call stop_task again if it should still stop.";
+pub const RECOVERED_STOP_NOT_RECORDED: &str = "not executed: the turn was interrupted before this stop was recorded; the task was not asked to stop. Call command_stop again if it should still stop.";
 
 /// An unanswered task tool call. `stop_task_id` is the task a well-formed
 /// `stop_task` call names; the host answers whether that task's own row
@@ -29,7 +28,10 @@ pub struct OpenTaskControl {
 
 /// Whether `name` is a task tool recovery closes without calling it again.
 pub fn is_task_control(name: &str) -> bool {
-    matches!(name, READ_TASK_OUTPUT_TOOL_NAME | STOP_TASK_TOOL_NAME)
+    matches!(
+        name,
+        crate::tool_names::COMMAND_READ_OUTPUT | crate::tool_names::COMMAND_STOP
+    )
 }
 
 impl PersistedAgentSession {
@@ -57,7 +59,7 @@ impl PersistedAgentSession {
                 if !is_task_control(&call.name) {
                     return None;
                 }
-                let stop_task_id = (call.name == STOP_TASK_TOOL_NAME)
+                let stop_task_id = (call.name == crate::tool_names::COMMAND_STOP)
                     .then(|| crate::wait_tools::parse_stop_task(&call).ok())
                     .flatten();
                 Some(OpenTaskControl {
@@ -153,7 +155,7 @@ impl PersistedAgentSession {
                 Some(_) => ModelContent::constant(RECOVERED_STOP_NOT_RECORDED),
                 None if self
                     .issued_call(&open.call_id)
-                    .is_some_and(|call| call.name == STOP_TASK_TOOL_NAME) =>
+                    .is_some_and(|call| call.name == crate::tool_names::COMMAND_STOP) =>
                 {
                     ModelContent::constant(RECOVERED_STOP_NOT_RECORDED)
                 }
@@ -235,26 +237,30 @@ mod tests {
         let mut session = session(&[
             (
                 "kept",
-                READ_TASK_OUTPUT_TOOL_NAME,
+                crate::tool_names::COMMAND_READ_OUTPUT,
                 r#"{"background_task_id":"ex_a"}"#,
             ),
             (
                 "read",
-                READ_TASK_OUTPUT_TOOL_NAME,
+                crate::tool_names::COMMAND_READ_OUTPUT,
                 r#"{"background_task_id":"ex_a"}"#,
             ),
             (
                 "stopped",
-                STOP_TASK_TOOL_NAME,
+                crate::tool_names::COMMAND_STOP,
                 r#"{"background_task_id":"ex_a"}"#,
             ),
             (
                 "unrecorded",
-                STOP_TASK_TOOL_NAME,
+                crate::tool_names::COMMAND_STOP,
                 r#"{"background_task_id":"ex_b"}"#,
             ),
-            ("malformed", STOP_TASK_TOOL_NAME, r#"{"task":1}"#),
-            ("command", "exec_command", r#"{"command":"ls"}"#),
+            (
+                "malformed",
+                crate::tool_names::COMMAND_STOP,
+                r#"{"task":1}"#,
+            ),
+            ("command", "command_run", r#"{"command":"ls"}"#),
         ]);
         session
             .conversation
@@ -295,8 +301,8 @@ mod tests {
     fn only_an_open_scheduled_service_call_gets_the_refusal() {
         const SERVICE: &str = r#"{"command":"npm run dev","run_in_background":true}"#;
         let mut session = session(&[
-            ("service", "exec_command", SERVICE),
-            ("foreground", "exec_command", r#"{"command":"ls"}"#),
+            ("service", "command_run", SERVICE),
+            ("foreground", "command_run", r#"{"command":"ls"}"#),
         ]);
         assert!(!session.close_refused_service("service").unwrap());
         for origin in [

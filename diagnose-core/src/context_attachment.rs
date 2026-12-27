@@ -355,7 +355,7 @@ pub(crate) mod tests {
                 opaque_token: format!("token-{id}"),
                 object_incarnation: "workbook-1:sheet-1".into(),
                 source_provider_id: "document.live".into(),
-                source_capability_id: "document.live.inspect".into(),
+                source_capability_id: "document.inspect.live".into(),
             },
             bounds: AttachmentBounds {
                 max_bytes: 64 * 1024,
@@ -374,7 +374,7 @@ pub(crate) mod tests {
                 },
                 provenance: DataProvenance {
                     source_provider_id: "document.live".into(),
-                    source_tool_name: "inspect_live_document".into(),
+                    source_tool_name: "document_inspect_live".into(),
                     source_object_id: Some("range".into()),
                     source_envelope_ids: Vec::new(),
                 },
@@ -432,7 +432,7 @@ pub(crate) mod tests {
         let mut attachments = vec![attachment("range", "request-range")];
         let changed = AttachmentRuntimeBinding {
             source_provider_id: "document.live".into(),
-            source_capability_id: "document.live.inspect".into(),
+            source_capability_id: "document.inspect.live".into(),
             object_incarnation: "workbook-2:sheet-1".into(),
         };
         let events = revalidate_attachments(&mut attachments, 150, &[changed]);
@@ -447,7 +447,7 @@ pub(crate) mod tests {
 
         let original = AttachmentRuntimeBinding {
             source_provider_id: "document.live".into(),
-            source_capability_id: "document.live.inspect".into(),
+            source_capability_id: "document.inspect.live".into(),
             object_incarnation: "workbook-1:sheet-1".into(),
         };
         assert!(revalidate_attachments(&mut attachments, 150, &[original]).is_empty());
@@ -468,7 +468,7 @@ pub(crate) mod tests {
         let mut attachments = vec![attachment("expired", "request-expired")];
         let binding = AttachmentRuntimeBinding {
             source_provider_id: "document.live".into(),
-            source_capability_id: "document.live.inspect".into(),
+            source_capability_id: "document.inspect.live".into(),
             object_incarnation: "workbook-1:sheet-1".into(),
         };
         let events = revalidate_attachments(&mut attachments, 200, &[binding]);

@@ -1,11 +1,11 @@
 //! Logical tool disclosure history shared by the host protocol adapters.
 use crate::{
-    capability_disclosure::LOAD_CAPABILITY_DETAILS_TOOL_NAME as LOAD,
     chat::{ChatMessage, ChatRole},
     model_context::{ContextCheckpointV1, ContextPolicyKey, PinnedContextPolicy},
     model_profile::WireProtocol,
     seam::ModelRequest,
     session::PersistedAgentSession,
+    tool_names::DESCRIBE_TOOLS as LOAD,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -663,7 +663,7 @@ mod tests {
         let call = crate::chat::ToolCall {
             id: "call".into(),
             name: LOAD.into(),
-            arguments_json: r#"{"tool_names":["request_scheduled_task"]}"#.into(),
+            arguments_json: r#"{"tool_names":["schedule_request"]}"#.into(),
         };
         for search in [true, false] {
             let mut state = CapabilityDisclosureState::default();
@@ -681,7 +681,7 @@ mod tests {
                 assert_eq!(request.messages.len(), 2);
                 assert_eq!(
                     request.native_tools.as_ref().unwrap().results[0].names,
-                    ["request_scheduled_task"]
+                    ["schedule_request"]
                 );
                 Some(2048)
             };
@@ -715,7 +715,7 @@ mod tests {
                 }),
             )
             .unwrap();
-            assert_eq!(state.loaded_tool_names, ["request_scheduled_task"]);
+            assert_eq!(state.loaded_tool_names, ["schedule_request"]);
         }
     }
 

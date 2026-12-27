@@ -30,7 +30,7 @@ fn action() -> RawInputAction {
 fn call(action: RawInputAction) -> ToolCall {
     ToolCall {
         id: "call".into(),
-        name: EXECUTE_CONFIRMED_RAW_INPUT_TOOL.into(),
+        name: crate::tool_names::DESKTOP_SEND_RAW_INPUT.into(),
         arguments_json: json!({
             "target": {
                 "token": "edge-only-application",
@@ -115,7 +115,7 @@ fn raw_input_decoder_rejects_changed_authority_and_unbounded_inputs() {
                     json!({"kind":"type_text","params":{"text":"x".repeat(4097)}})
             }
             7 => value["risk_tier"] = json!("r0"),
-            _ => call.name = EXECUTE_CONFIRMED_UI_ACTION_TOOL.into(),
+            _ => call.name = crate::tool_names::DESKTOP_RUN_UI_ACTIONS.into(),
         }
         call.arguments_json = value.to_string();
         assert!(raw_input_from_call(&call).is_err(), "case {case}");
@@ -186,7 +186,7 @@ fn macos_raw_input_requires_direct_untruncated_screen_observation_and_rejects_re
     let mut assistant = ChatMessage::text("a1", ChatRole::Assistant, "");
     assistant.tool_calls.push(ToolCallRef {
         id: "screen-1".into(),
-        name: crate::tool_names::READ_CURRENT_SCREEN.into(),
+        name: crate::tool_names::DESKTOP_CAPTURE_SCREEN.into(),
         arguments_json: "{}".into(),
     });
     let mut screen_msg = ChatMessage::tool_result("r1", "screen-1", screen_json)
@@ -202,7 +202,7 @@ fn macos_raw_input_requires_direct_untruncated_screen_observation_and_rejects_re
         },
         provenance: DataProvenance {
             source_provider_id: CURRENT_SCREEN_PROVIDER_ID.into(),
-            source_tool_name: crate::tool_names::READ_CURRENT_SCREEN.into(),
+            source_tool_name: crate::tool_names::DESKTOP_CAPTURE_SCREEN.into(),
             source_object_id: Some("dev-1".into()),
             source_envelope_ids: vec![],
         },
@@ -325,7 +325,7 @@ fn macos_raw_input_requires_direct_untruncated_screen_observation_and_rejects_re
     let mut restored_call = ChatMessage::text("a2", ChatRole::Assistant, "");
     restored_call.tool_calls.push(ToolCallRef {
         id: "att-call-1".into(),
-        name: crate::conversation_attachment::READ_ATTACHMENT_TOOL.into(),
+        name: crate::tool_names::CONVERSATION_READ_ATTACHMENT.into(),
         arguments_json: r#"{"attachment_id":"att-1"}"#.into(),
     });
     let mut restored_msg = screen_msg;

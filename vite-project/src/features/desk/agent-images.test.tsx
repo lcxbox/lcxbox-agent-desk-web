@@ -241,7 +241,7 @@ describe('agent activity folding', () => {
             { id: 'thought', role: 'assistant', text: '', reasoning: 'Next step' },
         ];
         const tools: AiAgentToolActivity[] = ['read', 'list'].map(callId => ({
-            callId, name: 'read_text_file', status: 'running', argumentsJson: '{}', output: null,
+            callId, name: 'file_read_text', status: 'running', argumentsJson: '{}', output: null,
         }));
         const conversation = (records: AiAgentMessage[], latest: AiAgentToolActivity[]) =>
             <AgentImages evidence={[]} messages={records} toolByCallId={new Map(latest.map(tool => [tool.callId, tool]))}
@@ -284,8 +284,8 @@ describe('agent activity folding', () => {
 
     it('expands a screenshot process and displays its thumbnail while keeping sibling tools and reasoning folded', async () => {
         const tools = [
-            { callId: 'read-call', name: 'inspect_desktop_ui', status: 'ok' as const, argumentsJson: '{}', output: 'UI result' },
-            { callId: 'capture-call', name: 'read_current_screen', status: 'ok' as const, argumentsJson: '{}', output: 'Capture result' },
+            { callId: 'read-call', name: 'desktop_inspect_ui', status: 'ok' as const, argumentsJson: '{}', output: 'UI result' },
+            { callId: 'capture-call', name: 'desktop_capture_screen', status: 'ok' as const, argumentsJson: '{}', output: 'Capture result' },
         ];
         render(<AgentImages sessionId="stored-run" evidence={[]} messages={[
             { id: 'first', role: 'assistant', text: 'First answer' },

@@ -259,7 +259,7 @@ pub fn unfinished_pause(session: &PersistedAgentSession) -> Option<String> {
     }
     let mut matched = None;
     for call in &proposal.tool_calls {
-        if call.name == crate::directory_tools::REQUEST_DIRECTORY {
+        if call.name == crate::tool_names::DIRECTORY_REQUEST {
             let (_, input) = crate::directory_tools::parse_with_selector(
                 &crate::chat::ToolCall {
                     id: call.id.clone(),
@@ -435,7 +435,7 @@ mod tests {
         session.permission_requests.push(serde_json::from_value(serde_json::json!({
             "schema_version":crate::dynamic_run::PERMISSION_REQUEST_SCHEMA_VERSION, "request_id":"request", "input_revision":1, "state":"pending",
             "created_at":"2026-09-06T00:00:00Z", "items":[{
-                "item_id":"read", "provider_id":"desktop.session", "tool_name":"inspect_desktop_session",
+                "item_id":"read", "provider_id":"desktop.session", "tool_name":"desktop_inspect_session",
                 "expected_effect":"read_device", "resource_scope":["target:current_device"],
                 "operation_scope":["observe"], "suggested_max_uses":1, "reason":"Inspect current device"
             }]
@@ -519,7 +519,7 @@ mod held_call_tests {
         session.permission_requests.push(serde_json::from_value(serde_json::json!({
             "schema_version":crate::dynamic_run::PERMISSION_REQUEST_SCHEMA_VERSION, "request_id":"request", "input_revision":1, "state":"pending",
             "created_at":"2026-09-06T00:00:00Z", "items":[{
-                "item_id":"call-1", "provider_id":"desktop.session", "tool_name":"inspect_desktop_session",
+                "item_id":"call-1", "provider_id":"desktop.session", "tool_name":"desktop_inspect_session",
                 "expected_effect":"read_device", "resource_scope":["target:current_device"],
                 "operation_scope":["observe"], "suggested_max_uses":1, "reason":"Inspect current device"
             }]
@@ -531,7 +531,7 @@ mod held_call_tests {
                 "",
                 vec![crate::chat::ToolCallRef {
                     id: "call-1".into(),
-                    name: "inspect_desktop_session".into(),
+                    name: "desktop_inspect_session".into(),
                     arguments_json: "{}".into(),
                 }],
             ));

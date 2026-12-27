@@ -341,7 +341,7 @@ async fn permission_fixture() -> (ScheduleStore, run::Model, PersistedAgentSessi
     session.permission_requests.push(serde_json::from_value(serde_json::json!({
         "schema_version":desk_diagnose_core::dynamic_run::PERMISSION_REQUEST_SCHEMA_VERSION, "request_id":"crash-permission", "input_revision":session.input_revision,
         "state":"pending", "created_at":"2026-09-06T00:00:00Z", "items":[{
-            "item_id":"read", "provider_id":"desktop.session", "tool_name":desk_diagnose_core::tool_names::INSPECT_DESKTOP_SESSION,
+            "item_id":"read", "provider_id":"desktop.session", "tool_name":desk_diagnose_core::tool_names::DESKTOP_INSPECT_SESSION,
             "expected_effect":"read_device", "resource_scope":["target:current_device"],
             "operation_scope":["observe"], "suggested_max_uses":1, "reason":"Inspect current device"
         }]
@@ -635,7 +635,7 @@ async fn interruption_preserves_live_lease_and_records_untracked_read_as_unavail
     session.conversation.last_mut().unwrap().tool_calls.push(
         desk_diagnose_core::chat::ToolCallRef {
             id: "unresolved-read".into(),
-            name: desk_diagnose_core::tool_names::INSPECT_DESKTOP_SESSION.into(),
+            name: desk_diagnose_core::tool_names::DESKTOP_INSPECT_SESSION.into(),
             arguments_json: "{}".into(),
         },
     );
@@ -719,8 +719,8 @@ async fn interruption_preserves_live_lease_and_records_untracked_read_as_unavail
 #[tokio::test]
 async fn untracked_mutations_close_as_not_executed_and_unknown_tools_block_recovery() {
     for tool in [
-        desk_diagnose_core::exec_tools::EXEC_TOOL_NAME,
-        "browser_open_page",
+        desk_agent_protocol::tool_names::COMMAND_RUN,
+        "browser_navigate",
         "unregistered_tool",
     ] {
         let (store, work, mut session) = interrupted_fixture(false).await;
@@ -791,9 +791,8 @@ async fn untracked_mutations_close_as_not_executed_and_unknown_tools_block_recov
 /// unsaved one as unavailable, on the main conversation too.
 #[tokio::test]
 async fn internal_tools_of_a_scheduled_main_turn_keep_saved_results() {
-    use desk_diagnose_core::{
-        capability_disclosure::LOAD_CAPABILITY_DETAILS_TOOL_NAME,
-        schedule::management_tools::{CANCEL, LIST},
+    use desk_agent_protocol::tool_names::{
+        DESCRIBE_TOOLS, SCHEDULE_CANCEL as CANCEL, SCHEDULE_LIST as LIST,
     };
     let (store, work, mut session) = interrupted_fixture(false).await;
     let mut proposal =
@@ -804,7 +803,7 @@ async fn internal_tools_of_a_scheduled_main_turn_keep_saved_results() {
             reason: desk_diagnose_core::replay::ReplayUnavailableReason::UnsupportedCodec,
         });
     for (id, name) in [
-        ("saved-describe", LOAD_CAPABILITY_DETAILS_TOOL_NAME),
+        ("saved-describe", DESCRIBE_TOOLS),
         ("open-list", LIST),
         ("open-cancel", CANCEL),
     ] {
@@ -943,7 +942,7 @@ async fn an_unfinished_permission_pause_is_recovered_as_the_wait() {
         .tool_calls
         .push(desk_diagnose_core::chat::ToolCallRef {
             id: "read".into(),
-            name: desk_diagnose_core::tool_names::INSPECT_DESKTOP_SESSION.into(),
+            name: desk_diagnose_core::tool_names::DESKTOP_INSPECT_SESSION.into(),
             arguments_json: "{}".into(),
         });
     session.conversation.push(proposal);
@@ -1113,7 +1112,7 @@ async fn untracked_read_with_a_persisted_result_is_preserved_during_cancellation
         .tool_calls
         .push(desk_diagnose_core::chat::ToolCallRef {
             id: "completed-read".into(),
-            name: desk_diagnose_core::tool_names::INSPECT_DESKTOP_SESSION.into(),
+            name: desk_diagnose_core::tool_names::DESKTOP_INSPECT_SESSION.into(),
             arguments_json: "{}".into(),
         });
     let mut result = ChatMessage::tool_result(

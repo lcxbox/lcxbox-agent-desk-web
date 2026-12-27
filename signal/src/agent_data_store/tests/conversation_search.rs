@@ -12,7 +12,6 @@ use desk_agent_protocol::ai_agent::{
 use desk_diagnose_core::{
     ai_agent::{
         data_access::agent_scope,
-        data_tools,
         history::serialized_tool_response_bytes,
         retrieval_state::{FrozenRetrievalQuery, RetrievalQueryBinding},
     },
@@ -183,7 +182,7 @@ fn time_calls(session: &PersistedAgentSession, from: u64, until: u64) -> Vec<Too
         authority_expires_at_unix_ms: None,
     };
     let query = FrozenRetrievalQuery::query_id(&binding, &logical(0)).unwrap();
-    (0..6).map(|index| ToolCall { id: format!("time-call-{index}"), name: data_tools::SEARCH_CONVERSATIONS.into(),
+    (0..6).map(|index| ToolCall { id: format!("time-call-{index}"), name: desk_agent_protocol::tool_names::CONVERSATION_SEARCH.into(),
         arguments_json: serde_json::json!({"queries":["report"], "sort":"time", "order":"asc", "limit":50,
             "time_range":{"from_unix_ms":from,"until_unix_ms":until}, "source_kinds":["input"],
             "cursor":if index == 0 { None } else { Some(search::page_cursor(&query, &logical(index-1)).unwrap().1) }}).to_string() }).collect()
@@ -457,7 +456,7 @@ async fn native_inventory_search_corpus_binds_twenty_roots_and_five_statuses_to_
     for maximum in [32768, 8192] {
         let clock = jiff::Timestamp::now().as_millisecond() as u64;
         let frame = Frame::with_maximum("native-inventory-search", true, Some(maximum), |_| vec![ToolCall {
-            id: "inventory-search".into(), name: data_tools::SEARCH_CONVERSATIONS.into(), arguments_json: serde_json::json!({
+            id: "inventory-search".into(), name: desk_agent_protocol::tool_names::CONVERSATION_SEARCH.into(), arguments_json: serde_json::json!({
                 "queries":["report"],"sort":"time","order":"asc","limit":20,"source_kinds":["input"],
                 "time_range":{"from_unix_ms":clock-10000,"until_unix_ms":clock+10000}
             }).to_string() }]).await;
@@ -712,7 +711,7 @@ async fn all_my_devices_also_finds_account_level_conversations() {
         move |_: &PersistedAgentSession| {
             vec![ToolCall {
                 id: "history-call".into(),
-                name: data_tools::SEARCH_CONVERSATIONS.into(),
+                name: desk_agent_protocol::tool_names::CONVERSATION_SEARCH.into(),
                 arguments_json: serde_json::json!({"queries":["report"],"scope":scope}).to_string(),
             }]
         }

@@ -1101,7 +1101,7 @@ fn block(request_id: &str, audience: &str) -> AuthorizationBlock {
 
 fn wrapped_ai_model(request_id: &str, audience: &str) -> SignalingModel {
     let wrapper = AuthorizedControlPayload {
-        inner: serde_json::json!({"operation": "read_system_info"}),
+        inner: serde_json::json!({"operation": "system_read_info"}),
         authz: block(request_id, audience),
     };
     SignalingModel::new(
@@ -1115,7 +1115,7 @@ fn wrapped_ai_model(request_id: &str, audience: &str) -> SignalingModel {
 }
 
 fn bare_ai_model(request_id: &str) -> SignalingModel {
-    let inner = serde_json::json!({"operation": "read_system_info"});
+    let inner = serde_json::json!({"operation": "system_read_info"});
     SignalingModel::new(
         request_id,
         SignalingType::InvokeAgentCapability,
@@ -1442,7 +1442,7 @@ fn valid_wrapper_is_unwrapped_to_inner() {
             assert!(!obj.contains_key("authz"));
             assert_eq!(
                 obj.get("operation").and_then(serde_json::Value::as_str),
-                Some("read_system_info")
+                Some("system_read_info")
             );
         }
         AuthzGateOutcome::Drop(reason) => panic!("expected unwrap, dropped: {reason}"),
@@ -1461,7 +1461,7 @@ fn central_wrapper_with_wrong_audience_is_dropped() {
 #[test]
 fn central_wrapper_expired_is_dropped() {
     let mut wrapper = AuthorizedControlPayload {
-        inner: serde_json::json!({"operation": "read_system_info"}),
+        inner: serde_json::json!({"operation": "system_read_info"}),
         authz: block("r1", "dev-1"),
     };
     wrapper.authz.expires_at = Some("2020-01-01T00:00:00Z".to_string());
@@ -1483,7 +1483,7 @@ fn central_wrapper_expired_is_dropped() {
 fn central_wrapper_request_id_mismatch_is_dropped() {
     // Frame request_id differs from the authz block's request_id.
     let wrapper = AuthorizedControlPayload {
-        inner: serde_json::json!({"operation": "read_system_info"}),
+        inner: serde_json::json!({"operation": "system_read_info"}),
         authz: block("inner-req", "dev-1"),
     };
     let model = SignalingModel::new(

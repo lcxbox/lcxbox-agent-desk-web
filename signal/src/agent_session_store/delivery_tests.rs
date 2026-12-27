@@ -50,7 +50,7 @@ fn personal() -> PersistedAgentSession {
         "",
         vec![ToolCallRef {
             id: "call-1".into(),
-            name: "exec_command".into(),
+            name: "command_run".into(),
             arguments_json: "{}".into(),
         }],
     ));
@@ -238,7 +238,7 @@ async fn a_late_result_waits_through_the_newer_requests_approval() {
                 "",
                 vec![ToolCallRef {
                     id: "b-call".into(),
-                    name: "exec_command".into(),
+                    name: "command_run".into(),
                     arguments_json: "{}".into(),
                 }],
             )
@@ -587,7 +587,7 @@ async fn an_expired_turn_with_an_open_group_holds_the_result() {
         "",
         vec![ToolCallRef {
             id: "wait-call".into(),
-            name: "wait_for_task".into(),
+            name: "background_wait_task".into(),
             arguments_json: "{}".into(),
         }],
     ));
@@ -623,7 +623,7 @@ async fn a_result_recorded_on_its_stop_call_is_acknowledged() {
         "",
         vec![ToolCallRef {
             id: "stop-call".into(),
-            name: desk_diagnose_core::wait_tools::STOP_TASK_TOOL_NAME.into(),
+            name: desk_agent_protocol::tool_names::COMMAND_STOP.into(),
             arguments_json: r#"{"background_task_id":"task-1"}"#.into(),
         }],
     ));
@@ -832,7 +832,7 @@ async fn a_subagent_continuation_follows_the_dispatching_turn() {
         "",
         vec![ToolCallRef {
             id: "call-1".into(),
-            name: "exec_command".into(),
+            name: "command_run".into(),
             arguments_json: "{}".into(),
         }],
     ));
@@ -911,7 +911,7 @@ async fn an_orphaned_turn_closes_its_task_tools_from_the_original_task_row() {
             ChatMessage::agent_tool_calls(
                 "task-tools",
                 "",
-                ["read_task_output", "stop_task"]
+                ["command_read_output", "command_stop"]
                     .into_iter()
                     .map(|name| ToolCallRef {
                         id: name.into(),
@@ -923,7 +923,7 @@ async fn an_orphaned_turn_closes_its_task_tools_from_the_original_task_row() {
             .with_turn_id("turn-b"),
         );
         if case == "after_result" {
-            for call in ["read_task_output", "stop_task"] {
+            for call in ["command_read_output", "command_stop"] {
                 session.conversation.push(ChatMessage::tool_result(
                     format!("{call}-saved"),
                     call,
@@ -960,8 +960,8 @@ async fn an_orphaned_turn_closes_its_task_tools_from_the_original_task_row() {
             ),
             _ => ("saved".to_owned(), "saved".to_owned()),
         };
-        assert_eq!(result("read_task_output"), [read], "{case}");
-        assert_eq!(result("stop_task"), [stop], "{case}");
+        assert_eq!(result("command_read_output"), [read], "{case}");
+        assert_eq!(result("command_stop"), [stop], "{case}");
         assert!(recovered.unclosed_tool_call_ids().is_empty());
         assert!(!recovered.turn_state.is_active());
         assert_eq!(
@@ -997,7 +997,7 @@ async fn lapsed_and_claim_takeover_preserve_or_interrupt_awaiting_and_close_rele
         "",
         vec![ToolCallRef {
             id: "wait-call".into(),
-            name: "inspect_desktop_ui".into(),
+            name: "desktop_inspect_ui".into(),
             arguments_json: "{}".into(),
         }],
     ));
@@ -1071,17 +1071,17 @@ async fn lapsed_and_claim_takeover_preserve_or_interrupt_awaiting_and_close_rele
             vec![
                 ToolCallRef {
                     id: "w1".into(),
-                    name: "execute_ui_actions".into(),
+                    name: "desktop_run_ui_actions".into(),
                     arguments_json: "{}".into(),
                 },
                 ToolCallRef {
                     id: "mid".into(),
-                    name: "execute_ui_actions".into(),
+                    name: "desktop_run_ui_actions".into(),
                     arguments_json: "{}".into(),
                 },
                 ToolCallRef {
                     id: "wait-unstarted".into(),
-                    name: "inspect_desktop_ui".into(),
+                    name: "desktop_inspect_ui".into(),
                     arguments_json: r#"{"wait":{"kind":"unique_match"}}"#.into(),
                 },
             ],

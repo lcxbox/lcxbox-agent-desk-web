@@ -208,7 +208,7 @@ async fn owner_ctx(
     ctx.receives_secrets = receives_secrets;
     ctx.settings.write().await.ai_policy.exec_enabled = true;
     let mut authz = authz_block(
-        vec![desk_agent_protocol::Capability::ShellExecConfirmed],
+        vec![desk_agent_protocol::Capability::CommandRunConfirmed],
         vec![],
         desk_agent_protocol::RiskLevel::Critical,
     );

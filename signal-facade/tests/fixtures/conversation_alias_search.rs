@@ -5,7 +5,7 @@ async fn conversation_alias_filters_real_history_without_rewriting_native_produc
     let mut frame = Frame::configured("alias-search", true, |_| {
         vec![ToolCall {
             id: "alias-query".into(),
-            name: data_tools::SEARCH_CONVERSATIONS.into(),
+            name: desk_agent_protocol::tool_names::CONVERSATION_SEARCH.into(),
             arguments_json: r#"{ "queries": ["report"], "conversation_ids": ["cv1"] }"#.into(),
         }]
     })
@@ -31,7 +31,7 @@ async fn conversation_alias_filters_real_history_without_rewriting_native_produc
         "",
         vec![ToolCallRef {
             id: "alias-observation".into(),
-            name: "read_conversation".into(),
+            name: "conversation_read".into(),
             arguments_json: "{}".into(),
         }],
     );
@@ -45,7 +45,7 @@ async fn conversation_alias_filters_real_history_without_rewriting_native_produc
                 .session
                 .conversation
                 .iter()
-                .find_map(|m| m.data_envelope.as_ref()), "alias-observation", "read_conversation", false)
+                .find_map(|m| m.data_envelope.as_ref()), "alias-observation", "conversation_read", false)
         .unwrap();
     frame.session.conversation.extend([call, observation]);
     frame
@@ -83,7 +83,7 @@ async fn conversation_alias_filters_real_history_without_rewriting_native_produc
     assert_eq!(
         proof.request_sha256,
         desk_diagnose_core::ai_agent::read_projection::request_sha256(
-            data_tools::SEARCH_CONVERSATIONS,
+            desk_agent_protocol::tool_names::CONVERSATION_SEARCH,
             &raw
         )
         .unwrap()

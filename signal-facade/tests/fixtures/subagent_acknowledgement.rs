@@ -12,9 +12,9 @@ async fn accepted_list_response_consumes_seen_updates_then_named_wait_returns_un
         &db,
         &mut root,
         "create",
-        core_tools::CREATE,
+        desk_agent_protocol::tool_names::SUBAGENT_MANAGE,
         json!({
-            "name":"checker", "instructions":"Check disk capacity"
+            "operation":"create","name":"checker", "instructions":"Check disk capacity"
         }),
     )
     .await
@@ -23,9 +23,9 @@ async fn accepted_list_response_consumes_seen_updates_then_named_wait_returns_un
         &db,
         &mut root,
         "assign",
-        core_tools::ASSIGN,
+        desk_agent_protocol::tool_names::SUBAGENT_MANAGE_TASK,
         json!({
-            "subagent_id":agent["subagent_id"],"title":"Disk usage"
+            "operation":"assign","subagent_id":agent["subagent_id"],"title":"Disk usage"
         }),
     )
     .await
@@ -52,7 +52,7 @@ async fn accepted_list_response_consumes_seen_updates_then_named_wait_returns_un
     .await
     .unwrap();
     finish_task(&db, &child, &running).await;
-    execute(&db, &mut root, "list", core_tools::LIST_TASKS, json!({}))
+    execute(&db, &mut root, "list", desk_agent_protocol::tool_names::SUBAGENT_LIST, json!({"target":"tasks"}))
         .await
         .unwrap();
     root.ui_references.observe(&root.conversation).unwrap();
@@ -114,14 +114,14 @@ async fn accepted_list_response_consumes_seen_updates_then_named_wait_returns_un
         &db,
         &mut root,
         "wait",
-        core_tools::WAIT_UPDATES,
+        desk_agent_protocol::tool_names::SUBAGENT_WAIT,
         json!({"task_ids":[task["task_id"]]}),
     )
     .await
     .unwrap();
     assert_eq!(receipt["status"], "unavailable");
     assert!(root.subagent_wait.is_none());
-    let receipt = execute(&db, &mut root, "any", core_tools::WAIT_UPDATES, json!({}))
+    let receipt = execute(&db, &mut root, "any", desk_agent_protocol::tool_names::SUBAGENT_WAIT, json!({}))
         .await
         .unwrap();
     assert_eq!(receipt["status"], "waiting");
@@ -142,9 +142,9 @@ async fn accepted_list_response_preserves_newer_revisions_unrelated_groups_and_m
         &db,
         &mut root,
         "create",
-        core_tools::CREATE,
+        desk_agent_protocol::tool_names::SUBAGENT_MANAGE,
         json!({
-            "name":"checker","instructions":"Check disk capacity"
+            "operation":"create","name":"checker","instructions":"Check disk capacity"
         }),
     )
     .await
@@ -218,7 +218,7 @@ async fn accepted_list_response_preserves_newer_revisions_unrelated_groups_and_m
             expected.insert(format!("state:{id}:3:to_main"));
         }
     }
-    execute(&db, &mut root, "list", core_tools::LIST_TASKS, json!({}))
+    execute(&db, &mut root, "list", desk_agent_protocol::tool_names::SUBAGENT_LIST, json!({"target":"tasks"}))
         .await
         .unwrap();
     root.ui_references.observe(&root.conversation).unwrap();

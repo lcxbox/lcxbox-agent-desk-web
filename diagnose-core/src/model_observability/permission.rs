@@ -140,7 +140,7 @@ pub fn classify_ui_wait_call(
     })?;
     let call_index = calls.iter().position(|c| c.id == call_id)?;
     let call_ref = &calls[call_index];
-    if call_ref.name != crate::tool_names::INSPECT_DESKTOP_UI {
+    if call_ref.name != crate::tool_names::DESKTOP_INSPECT_UI {
         return None;
     }
     let params: desk_agent_protocol::computer_use::UiInspectParams =
@@ -779,7 +779,7 @@ mod tests {
     fn request(id: &str) -> crate::dynamic_run::PermissionRequest {
         crate::permission_tools::build_permission_request(
             &crate::chat::ToolCall { id:"private-provider-call".into(),name:"request_permissions".into(),
-                arguments_json:r#"{"items":[{"item_id":"capture","tool_name":"read_current_screen","exact_input":{"display":"private-display"},"suggested_max_uses":1,"reason":"private-owner-reason"}]}"#.into() },
+                arguments_json:r#"{"items":[{"item_id":"capture","tool_name":"desktop_capture_screen","exact_input":{"display":"private-display"},"suggested_max_uses":1,"reason":"private-owner-reason"}]}"#.into() },
             &crate::ai_agent::ai_agent_provider_registry(),id.into(),1,"2026-10-08T00:00:00Z".into(),
         ).unwrap()
     }
@@ -1270,32 +1270,32 @@ mod tests {
             vec![
                 ToolCallRef {
                     id: "prior-write".into(),
-                    name: crate::ai_agent::EXECUTE_CONFIRMED_UI_ACTION_TOOL.into(),
+                    name: crate::tool_names::DESKTOP_RUN_UI_ACTIONS.into(),
                     arguments_json: "{}".into(),
                 },
                 ToolCallRef {
                     id: "answered-call".into(),
-                    name: "inspect_desktop_ui".into(),
+                    name: "desktop_inspect_ui".into(),
                     arguments_json: wait_args.clone(),
                 },
                 ToolCallRef {
                     id: "dispatching-call".into(),
-                    name: "inspect_desktop_ui".into(),
+                    name: "desktop_inspect_ui".into(),
                     arguments_json: wait_args.clone(),
                 },
                 ToolCallRef {
                     id: "pending-unstarted".into(),
-                    name: "inspect_desktop_ui".into(),
+                    name: "desktop_inspect_ui".into(),
                     arguments_json: wait_args.clone(),
                 },
                 ToolCallRef {
                     id: "prior-write-2".into(),
-                    name: crate::ai_agent::EXECUTE_CONFIRMED_UI_ACTION_TOOL.into(),
+                    name: crate::tool_names::DESKTOP_RUN_UI_ACTIONS.into(),
                     arguments_json: "{}".into(),
                 },
                 ToolCallRef {
                     id: "awaiting-read".into(),
-                    name: "inspect_desktop_ui".into(),
+                    name: "desktop_inspect_ui".into(),
                     arguments_json: wait_args,
                 },
             ],

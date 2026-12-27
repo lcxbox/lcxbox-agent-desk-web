@@ -510,6 +510,12 @@ export type AgentRetrievalLimits = {
     history_time_scan_ms?: number;
     /**
      * @minLength 0
+     * @default 8
+     * @type integer | undefined, int32
+    */
+    max_search_conversations?: number;
+    /**
+     * @minLength 0
      * @default 3000
      * @type integer | undefined, int64
     */
@@ -563,12 +569,6 @@ export type AgentRetrievalLimits = {
      * @type integer | undefined, int32
     */
     relevance_roots?: number;
-    /**
-     * @minLength 0
-     * @default 8
-     * @type integer | undefined, int32
-    */
-    search_conversations?: number;
     /**
      * @minLength 0
      * @default 90
@@ -2380,8 +2380,8 @@ export const capabilityEffectEnum = {
     write_external_draft: "write_external_draft",
     capture_screen: "capture_screen",
     input_fallback: "input_fallback",
-    execute_command: "execute_command",
-    launch_application: "launch_application"
+    run_command: "run_command",
+    launch_app: "launch_app"
 } as const;
 
 export type CapabilityEffectEnumKey = (typeof capabilityEffectEnum)[keyof typeof capabilityEffectEnum];
@@ -4025,25 +4025,45 @@ export type SkillBundleMaterializeConfirmationDto = {
     totalBytes: number;
 };
 
+export type FormulaCellSummaryDto = {
+    /**
+     * @type string
+    */
+    formula: string;
+    /**
+     * @type string
+    */
+    locale: string;
+    /**
+     * @type string
+    */
+    targetCell: string;
+};
+
 export type TableConfirmationDto = {
     /**
      * @minLength 0
-     * @type integer
+     * @type integer,null
     */
-    columns: number;
+    columns?: number | null;
     /**
      * @type string
     */
     fileName: string;
+    formulaCell?: (null | FormulaCellSummaryDto);
     /**
      * @type string
     */
     inputJson: string;
     /**
-     * @minLength 0
-     * @type integer
+     * @type string,null
     */
-    rows: number;
+    previewId?: string | null;
+    /**
+     * @minLength 0
+     * @type integer,null
+    */
+    rows?: number | null;
     /**
      * @description Heading row followed by at most three data rows.
      * @type array

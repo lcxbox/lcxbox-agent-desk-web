@@ -158,7 +158,7 @@ async fn fixture(
     }
     let policy = ModelEgressPolicy {
         destination: config.destination_identity().unwrap(),
-        selected_source_tools: ["browser_open_page".to_string()].into_iter().collect(),
+        selected_source_tools: ["browser_navigate".to_string()].into_iter().collect(),
         export_authorization_id: "original-owner-selected-context".into(),
         now_unix_ms: jiff::Timestamp::now().as_millisecond() as u64,
         byte_cap: desk_diagnose_core::sink_authorizer::MAX_SINK_BYTES,
@@ -201,8 +201,8 @@ async fn fixture(
         object_ref: AttachmentObjectRef {
             opaque_token: "context-token".into(),
             object_incarnation: "browser-session".into(),
-            source_provider_id: "browser.page.open".into(),
-            source_capability_id: "browser.page.open".into(),
+            source_provider_id: "browser.navigate".into(),
+            source_capability_id: "browser.navigate".into(),
         },
         bounds: AttachmentBounds {
             max_bytes: 1024,
@@ -584,7 +584,11 @@ async fn exercise(stack_bytes: Option<usize>) {
                 .iter()
                 .map(|tool| tool["function"]["name"].as_str().unwrap())
                 .collect::<Vec<_>>();
-            assert_eq!(tools, [desk_diagnose_core::skills::LOAD_TOOL], "{case}");
+            assert_eq!(
+                tools,
+                [desk_agent_protocol::tool_names::SKILL_LOAD],
+                "{case}"
+            );
             assert_eq!(receipts.len(), 1, "{case}");
             assert_eq!(
                 receipts[0].state,

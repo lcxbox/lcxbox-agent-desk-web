@@ -20,7 +20,7 @@ interface TextFileReview {
 
 const MAX_EDITS = 32;
 const TOOL_OPERATIONS: Record<string, Operation> = {
-    update_text_file: 'update', delete_text_file: 'delete',
+    file_update_text: 'update', file_delete_text: 'delete',
 };
 const sha256 = (value: unknown) => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 const operation = (value: unknown): value is Operation => value === 'update' || value === 'delete';
@@ -43,7 +43,7 @@ export function validTextFileReview(input: unknown): input is TextFileReview {
 }
 
 export function fileApprovalBlocked(item: { toolName: string; suggestedMaxUses?: number; workDirectoryConfirmation?: unknown; textFileConfirmation?: unknown; restoreChangesConfirmation?: unknown }): boolean {
-    if (item.toolName === 'create_work_directory') return !item.workDirectoryConfirmation || item.suggestedMaxUses !== 1;
+    if (item.toolName === 'directory_create') return !item.workDirectoryConfirmation || item.suggestedMaxUses !== 1;
     if (item.toolName === COMMAND_RESTORE_TOOL) return commandRestoreApprovalBlocked(item);
     const expected = TOOL_OPERATIONS[item.toolName];
     if (!expected) return false;

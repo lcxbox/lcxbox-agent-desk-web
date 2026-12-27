@@ -264,8 +264,7 @@ pub(crate) fn is_history_result(message: &ChatMessage) -> bool {
     message.role == ChatRole::Tool
         && message.data_envelope.as_ref().is_some_and(|label| {
             label.provenance.source_provider_id == crate::dynamic_run::RUN_CONTROL_PROVIDER_ID
-                && label.provenance.source_tool_name
-                    == crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME
+                && label.provenance.source_tool_name == crate::tool_names::CONVERSATION_LOAD_HISTORY
         })
 }
 
@@ -654,9 +653,9 @@ impl UiReferenceState {
                         call.id == *id
                             && matches!(
                                 call.name.as_str(),
-                                crate::tool_names::INSPECT_DESKTOP_UI
-                                    | crate::tool_names::INSPECT_DESKTOP_SESSION
-                                    | crate::tool_names::READ_CURRENT_SCREEN
+                                crate::tool_names::DESKTOP_INSPECT_UI
+                                    | crate::tool_names::DESKTOP_INSPECT_SESSION
+                                    | crate::tool_names::DESKTOP_CAPTURE_SCREEN
                             )
                     })
                 });
@@ -915,11 +914,17 @@ impl UiReferenceState {
 
     fn cursor_paths(tool: &str) -> &'static [&'static str] {
         match tool {
-            crate::tool_names::INSPECT_FILES => &["/ReadContext/FileMetadataInspect/next_cursor"],
-            "read_service_status" => &["/ReadContext/ServiceStatus/next_cursor", "/next_cursor"],
-            "list_applications" => &["/next_cursor", "/ReadContext/ApplicationList/next_cursor"],
-            "list_subagents" => &["/next_cursor"],
-            "read_conversation_attachment" => &["/cursor"],
+            crate::tool_names::FILE_LIST => &["/ReadContext/FileMetadataInspect/next_cursor"],
+            crate::tool_names::SYSTEM_LIST_SERVICES => {
+                &["/ReadContext/ServiceStatus/next_cursor", "/next_cursor"]
+            }
+            crate::tool_names::APP_LIST => {
+                &["/next_cursor", "/ReadContext/ApplicationList/next_cursor"]
+            }
+            crate::tool_names::SUBAGENT_LIST | crate::tool_names::SUBAGENT_LIST_MY_TASKS => {
+                &["/next_cursor"]
+            }
+            crate::tool_names::CONVERSATION_READ_ATTACHMENT => &["/cursor"],
             _ => &[],
         }
     }
@@ -980,7 +985,7 @@ impl UiReferenceState {
     }
 
     pub(crate) fn alias_conversation_arguments(&self, tool: &str, value: &mut Value) {
-        if tool == "search_conversations"
+        if tool == crate::tool_names::CONVERSATION_SEARCH
             && let Some(ids) = value
                 .get_mut("conversation_ids")
                 .and_then(Value::as_array_mut)
@@ -1058,7 +1063,7 @@ impl UiReferenceState {
         }
         let desktop = matches!(
             envelope.provenance.source_tool_name.as_str(),
-            crate::tool_names::INSPECT_DESKTOP_SESSION | crate::tool_names::INSPECT_DESKTOP_UI
+            crate::tool_names::DESKTOP_INSPECT_SESSION | crate::tool_names::DESKTOP_INSPECT_UI
         ) && self.observe_desktop(
             source.clone(),
             &part.metadata.message_id,
@@ -1071,7 +1076,7 @@ impl UiReferenceState {
     }
 
     pub(crate) fn attachment_cursor_alias(&self, cursor: &str) -> Result<String, AgentError> {
-        let value = serde_json::json!({"cursor":cursor,"tool_name":"read_conversation_attachment"});
+        let value = serde_json::json!({"cursor":cursor,"tool_name":crate::tool_names::CONVERSATION_READ_ATTACHMENT});
         if let Some(id) = self.exact_alias(CURSOR_PREFIX, cursor, &value) {
             return Ok(id.clone());
         }
@@ -1091,7 +1096,7 @@ impl UiReferenceState {
         message: &str,
         cursor: &str,
     ) -> Result<String, AgentError> {
-        let value = serde_json::json!({"cursor":cursor,"tool_name":"read_conversation_attachment"});
+        let value = serde_json::json!({"cursor":cursor,"tool_name":crate::tool_names::CONVERSATION_READ_ATTACHMENT});
         self.register_entry(
             CURSOR_PREFIX,
             cursor.into(),
@@ -1722,26 +1727,26 @@ impl UiReferenceState {
                     found.push(id.to_owned());
                 }
             }
-            if tool == crate::ai_agent::data_tools::READ_MEMORIES
+            if tool == crate::tool_names::MEMORY_READ
                 && let Some(ids) = value.get("memory_ids").and_then(Value::as_array)
             {
                 for id in ids.iter().filter_map(Value::as_str) {
                     found.push(id.to_owned());
                 }
             }
-            if tool == crate::conversation_attachment::READ_ATTACHMENT_TOOL
+            if tool == crate::tool_names::CONVERSATION_READ_ATTACHMENT
                 && let Some(id) = value.get("attachment_id").and_then(Value::as_str)
             {
                 found.push(id.to_owned());
             }
-            if tool == crate::subagent::tools::UPDATE_TASK {
+            if tool == crate::tool_names::SUBAGENT_REPORT {
                 found.extend(
                     selector_ids(&value["evidence_refs"])
                         .into_iter()
                         .map(str::to_owned),
                 );
             }
-            if tool == crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME {
+            if tool == crate::tool_names::CONVERSATION_LOAD_HISTORY {
                 for field in [
                     "before_message_id",
                     "around_message_id",
@@ -1768,13 +1773,13 @@ impl UiReferenceState {
             );
             let ui = matches!(
                 tool,
-                crate::tool_names::INSPECT_DESKTOP_UI
-                    | crate::tool_names::READ_CURRENT_SCREEN
-                    | "execute_ui_actions"
-                    | "send_background_input"
-                    | "send_raw_input"
-                    | "execute_wayland_output_input"
-                    | "preview_computer_action"
+                crate::tool_names::DESKTOP_INSPECT_UI
+                    | crate::tool_names::DESKTOP_CAPTURE_SCREEN
+                    | crate::tool_names::DESKTOP_RUN_UI_ACTIONS
+                    | crate::tool_names::DESKTOP_SEND_BACKGROUND_INPUT
+                    | crate::tool_names::DESKTOP_SEND_RAW_INPUT
+                    | crate::tool_names::DESKTOP_SEND_OUTPUT_INPUT
+                    | crate::tool_names::DESKTOP_PREVIEW_ACTION
             ) || crate::browser_model_ids::supports(tool);
             if ui {
                 if let Some(alias) = value
@@ -1859,7 +1864,7 @@ impl UiReferenceState {
                         ids.insert(id.into());
                     }
                 }
-                if tool == "preview_computer_action"
+                if tool == crate::tool_names::DESKTOP_PREVIEW_ACTION
                     && let Some(actions) = value.get("actions").and_then(Value::as_array)
                 {
                     for action in actions {
@@ -1867,7 +1872,7 @@ impl UiReferenceState {
                     }
                 }
             }
-            if tool == "search_conversations"
+            if tool == "conversation_search"
                 && let Some(conversations) = value.get("conversation_ids").and_then(Value::as_array)
             {
                 for id in conversations.iter().filter_map(Value::as_str) {
@@ -2123,10 +2128,7 @@ impl UiReferenceState {
                 if let Some(fields) = selection.as_object_mut() {
                     fields.remove("query");
                 }
-                self.project_cursors(
-                    crate::conversation_attachment::READ_ATTACHMENT_TOOL,
-                    selection,
-                );
+                self.project_cursors(crate::tool_names::CONVERSATION_READ_ATTACHMENT, selection);
             }
             message.replace_identifiers(value.to_string());
         }
@@ -2202,12 +2204,12 @@ impl UiReferenceState {
             .map_err(|_| invalid("Tool arguments must be JSON"))?;
         let ui_tool = matches!(
             call.name.as_str(),
-            crate::tool_names::INSPECT_DESKTOP_UI
-                | crate::tool_names::READ_CURRENT_SCREEN
-                | "execute_ui_actions"
-                | "send_background_input"
-                | "send_raw_input"
-                | "execute_wayland_output_input"
+            crate::tool_names::DESKTOP_INSPECT_UI
+                | crate::tool_names::DESKTOP_CAPTURE_SCREEN
+                | crate::tool_names::DESKTOP_RUN_UI_ACTIONS
+                | crate::tool_names::DESKTOP_SEND_BACKGROUND_INPUT
+                | crate::tool_names::DESKTOP_SEND_RAW_INPUT
+                | crate::tool_names::DESKTOP_SEND_OUTPUT_INPUT
         ) || crate::browser_model_ids::supports(&call.name)
             || crate::document_model_ids::supports(&call.name);
         if ui_tool {
@@ -2293,7 +2295,7 @@ impl UiReferenceState {
         }
         if entry.prefix == "e" && entry.native_id.starts_with("scope-") && !allow_scope {
             return Err(invalid(
-                "Use a scope reference only as inspect_desktop_ui root_id to query its contents.",
+                "Use a scope reference only as desktop_inspect_ui root_id to query its contents.",
             ));
         }
         expected.push(entry.reference.clone());
@@ -2309,13 +2311,13 @@ impl UiReferenceState {
     ) -> Result<(), AgentError> {
         self.expand_result_ids(value)?;
         self.expand_selector_ids(value)?;
-        if tool == crate::conversation_attachment::READ_ATTACHMENT_TOOL
+        if tool == crate::tool_names::CONVERSATION_READ_ATTACHMENT
             && let Some(id) = value.get_mut("attachment_id")
             && let Some(selected) = id.as_str()
         {
             *id = Value::String(self.expand_record_id(ATTACHMENT_PREFIX, selected)?);
         }
-        if tool == crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME {
+        if tool == crate::tool_names::CONVERSATION_LOAD_HISTORY {
             for field in [
                 "before_message_id",
                 "around_message_id",
@@ -2347,7 +2349,7 @@ impl UiReferenceState {
                     )?;
                 }
             }
-            if tool == "preview_computer_action"
+            if tool == crate::tool_names::DESKTOP_PREVIEW_ACTION
                 && let Some(actions) = value.get_mut("actions").and_then(Value::as_array_mut)
             {
                 for action in actions {
@@ -2363,17 +2365,17 @@ impl UiReferenceState {
         }
         let native = matches!(
             tool,
-            crate::tool_names::INSPECT_DESKTOP_UI
-                | "execute_ui_actions"
-                | "send_background_input"
-                | "send_raw_input"
-                | "execute_wayland_output_input"
-                | crate::tool_names::READ_CURRENT_SCREEN
-                | "preview_computer_action"
+            crate::tool_names::DESKTOP_INSPECT_UI
+                | crate::tool_names::DESKTOP_RUN_UI_ACTIONS
+                | crate::tool_names::DESKTOP_SEND_BACKGROUND_INPUT
+                | crate::tool_names::DESKTOP_SEND_RAW_INPUT
+                | crate::tool_names::DESKTOP_SEND_OUTPUT_INPUT
+                | crate::tool_names::DESKTOP_CAPTURE_SCREEN
+                | crate::tool_names::DESKTOP_PREVIEW_ACTION
         );
-        let browser = crate::browser_model_ids::supports(tool) && tool != "create_formula_workbook";
+        let browser = crate::browser_model_ids::is_browser_tool(tool);
         if native || browser {
-            let scope_allowed = tool == crate::tool_names::INSPECT_DESKTOP_UI
+            let scope_allowed = tool == crate::tool_names::DESKTOP_INSPECT_UI
                 && (value["element_only"] != true || !value["element_id"].is_null());
             for (field, prefixes) in [
                 ("application_id", &["a"][..]),
@@ -2391,7 +2393,7 @@ impl UiReferenceState {
                 if let Some(id) = value.get_mut(field) {
                     let previous = expected.len();
                     self.expand_ui_id(id, prefixes, expected, scope_allowed && field == "root_id")?;
-                    if tool == crate::tool_names::INSPECT_DESKTOP_UI && field == "element_id" {
+                    if tool == crate::tool_names::DESKTOP_INSPECT_UI && field == "element_id" {
                         // Search uses a stable element ID, not a snapshot reference.
                         expected.truncate(previous);
                     }
@@ -2402,7 +2404,7 @@ impl UiReferenceState {
                     self.expand_arguments(tool, step, expected)?;
                 }
             }
-            if tool == "send_background_input"
+            if tool == crate::tool_names::DESKTOP_SEND_BACKGROUND_INPUT
                 && let Some(action) = value.get_mut("action")
                 && let Some(id) = action.get_mut("element_id")
             {
@@ -2488,7 +2490,7 @@ mod tests {
         session.ui_references.register(&native, "source").unwrap();
         let original = ToolCall {
             id: "inspect".into(),
-            name: "inspect_desktop_ui".into(),
+            name: "desktop_inspect_ui".into(),
             arguments_json: r#"{ "target_ref": "device", "root_id": "a1", "query":"a1" }"#.into(),
         };
         let executed =
@@ -2551,7 +2553,7 @@ mod tests {
         assert!(crate::ui_model_ids::resolve_recorded_call(&invalid, &session).is_err());
         let wrong_kind = ToolCall {
             arguments_json: r#"{"window_id":"a1"}"#.into(),
-            name: "read_current_screen".into(),
+            name: "desktop_capture_screen".into(),
             ..original.clone()
         };
         assert!(crate::ui_model_ids::resolve_recorded_call(&wrong_kind, &session).is_err());
@@ -2597,7 +2599,7 @@ mod tests {
         state.register(&reference("native", "old"), "obs").unwrap();
         let call = ToolCall {
             id: "call".into(),
-            name: "send_raw_input".into(),
+            name: "desktop_send_raw_input".into(),
             arguments_json: serde_json::json!({"application_id":"a1","action":{"text":"a1"}})
                 .to_string(),
         };
@@ -2631,7 +2633,7 @@ mod tests {
             .unwrap();
         let call = ToolCall {
             id: "read".into(),
-            name: "inspect_desktop_ui".into(),
+            name: "desktop_inspect_ui".into(),
             arguments_json: serde_json::json!({"root_id":"a1","query":"Calendar"}).to_string(),
         };
         let resolved =
@@ -2691,7 +2693,7 @@ mod reference_lifecycle_tests {
     #[test]
     fn service_cursor_uses_the_registered_tool_name_and_restores_original_binding() {
         let history = crate::result_model_ids::tests::evidence(
-            "read_service_status",
+            "system_list_services",
             "services",
             json!({"query":"ssh"}),
             json!({"ReadContext":{"ServiceStatus":{"next_cursor":"complete-query-bound-service-cursor","complete":false}}}),
@@ -2707,7 +2709,7 @@ mod reference_lifecycle_tests {
         );
         let call = ToolCall {
             id: "next".into(),
-            name: "read_service_status".into(),
+            name: "system_list_services".into(),
             arguments_json: json!({"query":"ssh","cursor":"cur1"}).to_string(),
         };
         let (expanded, _) = references.expand_call(&call).unwrap();
@@ -2739,7 +2741,7 @@ mod reference_lifecycle_tests {
         );
         let call = ToolCall {
             id: "read".into(),
-            name: "read_conversation_attachment".into(),
+            name: "conversation_read_attachment".into(),
             arguments_json: json!({"attachment_id":"attachment","cursor":cursor}).to_string(),
         };
         let (expanded, _) = state.expand_call(&call).unwrap();
@@ -2748,7 +2750,7 @@ mod reference_lifecycle_tests {
             "complete-query-bound-cursor"
         );
         let wrong = ToolCall {
-            name: "inspect_files".into(),
+            name: "file_list".into(),
             ..call
         };
         assert!(state.expand_call(&wrong).is_err());
@@ -2765,7 +2767,7 @@ mod reference_lifecycle_tests {
             "",
             vec![crate::chat::ToolCallRef {
                 id: "model-call".into(),
-                name: "replace_live_document_body".into(),
+                name: "document_replace_live_body".into(),
                 arguments_json:
                     json!({"target_id":"doc1","text":"doc2","note":{"target_id":"doc3"}})
                         .to_string(),
@@ -2806,7 +2808,7 @@ mod reference_lifecycle_tests {
             .unwrap();
         let call = ToolCall {
             id: "inspect".into(),
-            name: "inspect_live_document".into(),
+            name: "document_inspect_live".into(),
             arguments_json: json!({"target_id":"doc1"}).to_string(),
         };
         let resolved =
@@ -2953,7 +2955,7 @@ mod record_tests {
             "",
             vec![crate::chat::ToolCallRef {
                 id: "search".into(),
-                name: crate::ai_agent::data_tools::SEARCH_MEMORIES.into(),
+                name: crate::tool_names::MEMORY_SEARCH.into(),
                 arguments_json: "{}".into(),
             }],
         );
@@ -2967,7 +2969,7 @@ mod record_tests {
                 .build(),
             result.data_envelope.as_ref(),
             "found",
-            crate::ai_agent::data_tools::SEARCH_MEMORIES,
+            crate::tool_names::MEMORY_SEARCH,
             false,
         )
         .unwrap();
@@ -3001,7 +3003,7 @@ mod record_tests {
                 .build(),
             rm_result.data_envelope.as_ref(),
             "rm-res",
-            crate::ai_agent::data_tools::READ_MEMORIES,
+            crate::tool_names::MEMORY_READ,
             false,
         )
         .unwrap();
@@ -3010,7 +3012,7 @@ mod record_tests {
             "",
             vec![crate::chat::ToolCallRef {
                 id: "rm-call".into(),
-                name: crate::ai_agent::data_tools::READ_MEMORIES.into(),
+                name: crate::tool_names::MEMORY_READ.into(),
                 arguments_json: serde_json::json!({"memory_ids": ["mem1", "mem2"]}).to_string(),
             }],
         );
@@ -3065,7 +3067,7 @@ mod record_tests {
     fn delivered(message_id: &str, list: &str, native: &str, slot: bool) -> ChatMessage {
         let text = serde_json::json!({
             list: [{"name":"stdout","source_truncated":false,"content":{"storage":"attachment","reference":{"attachment_id":native,"kind":"text","original_bytes":9000,"stored_bytes":9000,"storage_truncated":false}}}],
-            "read_with": crate::conversation_attachment::READ_ATTACHMENT_TOOL,
+            "read_with": crate::tool_names::CONVERSATION_READ_ATTACHMENT,
         })
         .to_string();
         let mut message = ChatMessage::tool_result(message_id, message_id, &text);
@@ -3090,7 +3092,7 @@ mod record_tests {
     fn read(attachment_id: &str) -> ToolCall {
         ToolCall {
             id: "read".into(),
-            name: crate::conversation_attachment::READ_ATTACHMENT_TOOL.into(),
+            name: crate::tool_names::CONVERSATION_READ_ATTACHMENT.into(),
             arguments_json: serde_json::json!({ "attachment_id": attachment_id }).to_string(),
         }
     }
@@ -3244,11 +3246,7 @@ mod record_tests {
             "next_before_message_id": "m_older"
         })
         .to_string();
-        let history = labelled_result(
-            "page",
-            crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME,
-            &page,
-        );
+        let history = labelled_result("page", crate::tool_names::CONVERSATION_LOAD_HISTORY, &page);
         // The same fields in another tool's result are not trusted.
         let other = labelled_result("other", "schedule_query", &page);
         let mut state = UiReferenceState::default();
@@ -3265,7 +3263,7 @@ mod record_tests {
 
         let call = |before: &str| ToolCall {
             id: "load".into(),
-            name: crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
             arguments_json: serde_json::json!({ "before_message_id": before }).to_string(),
         };
         let before = |state: &UiReferenceState, id: &str| -> Result<String, AgentError> {
@@ -3284,7 +3282,7 @@ mod record_tests {
             "",
             vec![crate::chat::ToolCallRef {
                 id: "load".into(),
-                name: crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+                name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
                 arguments_json: call("msg1").arguments_json,
             }],
         );

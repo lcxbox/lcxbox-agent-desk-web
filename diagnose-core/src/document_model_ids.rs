@@ -21,21 +21,21 @@ fn invalid(detail: &str) -> AgentError {
 
 fn field(tool: &str) -> Option<(&str, &str)> {
     match tool {
-        "inspect_live_spreadsheet"
-        | "inspect_live_document"
-        | "inspect_live_presentation"
-        | "patch_live_spreadsheet_cell"
-        | "replace_live_document_body"
-        | "patch_live_presentation_slide"
-        | "patch_spreadsheet_copy"
-        | "replace_document_copy_body"
-        | "patch_presentation_copy" => Some(("target", "target_id")),
+        "spreadsheet_inspect_live"
+        | "document_inspect_live"
+        | "presentation_inspect_live"
+        | "spreadsheet_update_live"
+        | "document_replace_live_body"
+        | "presentation_update_live"
+        | "spreadsheet_update_copy"
+        | "document_replace_copy_body"
+        | "presentation_update_copy" => Some(("target", "target_id")),
         _ => None,
     }
 }
 
 pub(crate) fn supports(tool: &str) -> bool {
-    field(tool).is_some() || tool == "preview_computer_action"
+    field(tool).is_some() || tool == "desktop_preview_action"
 }
 
 pub(crate) fn requires_target(tool: &str) -> bool {
@@ -45,7 +45,7 @@ pub(crate) fn requires_target(tool: &str) -> bool {
 pub(crate) fn copy_tool(tool: &str) -> bool {
     matches!(
         tool,
-        "patch_spreadsheet_copy" | "replace_document_copy_body" | "patch_presentation_copy"
+        "spreadsheet_update_copy" | "document_replace_copy_body" | "presentation_update_copy"
     )
 }
 
@@ -168,9 +168,20 @@ fn resolve_id(
     }
     let mut selected = None;
     for (call, value) in crate::result_model_ids::verified_results(history, now) {
-        if !(call.name.starts_with("inspect_")
-            || call.name == crate::tool_names::READ_CURRENT_SCREEN)
-        {
+        if !matches!(
+            call.name.as_str(),
+            crate::tool_names::DESKTOP_INSPECT_SESSION
+                | crate::tool_names::DESKTOP_INSPECT_UI
+                | crate::tool_names::DESKTOP_CAPTURE_SCREEN
+                | crate::tool_names::FILE_LIST
+                | crate::tool_names::SPREADSHEET_INSPECT_FILES
+                | crate::tool_names::SPREADSHEET_INSPECT_LIVE
+                | crate::tool_names::SPREADSHEET_INSPECT_CELL
+                | crate::tool_names::DOCUMENT_INSPECT_LIVE
+                | crate::tool_names::DOCUMENT_INSPECT_FILE
+                | crate::tool_names::PRESENTATION_INSPECT_LIVE
+                | crate::tool_names::PRESENTATION_INSPECT_FILE
+        ) {
             continue;
         }
         let mut observed = Vec::new();
@@ -179,8 +190,8 @@ fn resolve_id(
             object_id(reference) == id
                 || (matches!(
                     call.name.as_str(),
-                    crate::tool_names::INSPECT_DESKTOP_UI
-                        | crate::tool_names::INSPECT_DESKTOP_SESSION
+                    crate::tool_names::DESKTOP_INSPECT_UI
+                        | crate::tool_names::DESKTOP_INSPECT_SESSION
                 ) && reference.token == id)
         }) {
             if selected.as_ref().is_some_and(|prior| prior != &reference) {
@@ -304,7 +315,7 @@ pub(crate) fn resolve_with_references(
                 .map_err(|_| invalid("object ID identifies the wrong kind or invalid reference"))?;
         }
     }
-    if tool == "preview_computer_action" {
+    if tool == "desktop_preview_action" {
         if object.contains_key("adapter") {
             return Err(invalid(
                 "Do not supply adapter metadata. Use targets from one current UI/Office observation.",
@@ -432,7 +443,7 @@ pub(crate) fn project_arguments(tool: &str, value: &mut Value) {
     {
         output.remove("destination_parent");
     }
-    if tool == "preview_computer_action"
+    if tool == "desktop_preview_action"
         && let Some(actions) = object.get_mut("actions").and_then(Value::as_array_mut)
     {
         for action in actions {
@@ -448,7 +459,7 @@ pub(crate) fn project_arguments(tool: &str, value: &mut Value) {
             }
         }
     }
-    if tool == "preview_computer_action" {
+    if tool == "desktop_preview_action" {
         object.remove("adapter");
     }
 }
@@ -476,7 +487,7 @@ fn project_schema_field(schema: &mut Value, native: &str, model: &str) {
 }
 
 pub(crate) fn project_tool(tool: &mut ToolSpec) {
-    if tool.name == "preview_computer_action" {
+    if tool.name == "desktop_preview_action" {
         if let Some(properties) = tool
             .parameters_schema
             .get_mut("properties")
@@ -513,7 +524,7 @@ pub(crate) fn project_tool(tool: &mut ToolSpec) {
         );
         output["required"] = json!(["native_file_name"]);
     }
-    if tool.name == "preview_computer_action"
+    if tool.name == "desktop_preview_action"
         && let Some(action) = tool
             .parameters_schema
             .pointer_mut("/properties/actions/items")
@@ -563,15 +574,15 @@ pub(crate) fn project_result_message(message: &mut ChatMessage) {
     else {
         return;
     };
-    if source.starts_with("inspect_")
-        && !matches!(
-            source,
-            crate::tool_names::INSPECT_DESKTOP_UI
-                | crate::tool_names::INSPECT_DESKTOP_SESSION
-                | crate::tool_names::INSPECT_FILES
-                | crate::tool_names::INSPECT_SPREADSHEETS
-        )
-        && let Ok(mut value) = serde_json::from_str::<Value>(&message.text)
+    if matches!(
+        source,
+        crate::tool_names::SPREADSHEET_INSPECT_LIVE
+            | crate::tool_names::SPREADSHEET_INSPECT_CELL
+            | crate::tool_names::DOCUMENT_INSPECT_LIVE
+            | crate::tool_names::DOCUMENT_INSPECT_FILE
+            | crate::tool_names::PRESENTATION_INSPECT_LIVE
+            | crate::tool_names::PRESENTATION_INSPECT_FILE
+    ) && let Ok(mut value) = serde_json::from_str::<Value>(&message.text)
     {
         project_refs(&mut value);
         if let Some(read) = value.get_mut("ReadContext") {
@@ -609,7 +620,7 @@ mod tests {
         let node = |reference: Value, role: &str| json!({"object_ref":reference,"parent_index":null,"role":role,"name":"Calendar","value":null,"is_protected":false,"enabled":"enabled","supported_actions":["invoke"],"location":{"status":"unavailable"}});
         let output = json!({"ReadContext":{"DesktopUiInspect":{"snapshot_id":"ui","adapter":adapter,"nodes":[node(app,"application"),node(target,"button")],"truncated":false}}});
         session.conversation = crate::result_model_ids::tests::evidence(
-            "inspect_desktop_ui",
+            "desktop_inspect_ui",
             "ui-read",
             json!({"queries":["Calendar"]}),
             output.clone(),
@@ -621,7 +632,7 @@ mod tests {
         let input = json!({"risk":"low","reversible":true,"data_egress":false,"actions":[{"target_id":"e1","action":{"adapter":"ui_in_application","action":{"application_id":"a1","action":{"kind":"invoke"}}},"before_summary":"Button observed","after_intent":"Open requested panel","verification":"Read panel state"}]});
         let call = ToolCall {
             id: "preview".into(),
-            name: "preview_computer_action".into(),
+            name: "desktop_preview_action".into(),
             arguments_json: input.to_string(),
         };
         let resolved =
@@ -651,7 +662,7 @@ mod tests {
             .unwrap()
             .remove("adapter");
         session.conversation = crate::result_model_ids::tests::evidence(
-            "inspect_desktop_ui",
+            "desktop_inspect_ui",
             "ui-read",
             json!({}),
             missing,
@@ -682,7 +693,7 @@ mod tests {
         );
         session.adopt_client_metadata(Some("client"), crate::session::AgentSessionSurface::AiAgent);
         session.conversation = crate::result_model_ids::tests::evidence(
-            "inspect_live_document",
+            "document_inspect_live",
             "read",
             json!({}),
             json!({"document":reference}),
@@ -715,7 +726,7 @@ mod tests {
         let input = json!({"target_id":"doc1","text":"requested"});
         let call = ToolCall {
             id: "replace".into(),
-            name: "replace_live_document_body".into(),
+            name: "document_replace_live_body".into(),
             arguments_json: input.to_string(),
         };
         let resolved =
@@ -744,7 +755,7 @@ mod tests {
         let mut wrong = input.clone();
         assert!(
             resolve(
-                "patch_live_spreadsheet_cell",
+                "spreadsheet_update_live",
                 &mut wrong,
                 &session.conversation,
                 1
@@ -773,7 +784,7 @@ mod tests {
         session
             .conversation
             .extend(crate::result_model_ids::tests::evidence(
-                "inspect_live_document",
+                "document_inspect_live",
                 "next-read",
                 json!({}),
                 json!({"document":next}),
@@ -786,7 +797,7 @@ mod tests {
         for (id, expected) in [("doc1", original), ("doc2", next)] {
             let call = ToolCall {
                 id: "select".into(),
-                name: "inspect_live_document".into(),
+                name: "document_inspect_live".into(),
                 arguments_json: json!({"target_id":id}).to_string(),
             };
             let resolved =
@@ -835,7 +846,7 @@ mod tests {
             .ui_references
             .observe_file_directories(&session.file_scope)
             .unwrap();
-        let call=ToolCall{id:"copy".into(),name:"replace_document_copy_body".into(),arguments_json:json!({"target_id":"doc1","output":{"native_file_name":"report.docx","directory":"d1"},"text":"requested"}).to_string()};
+        let call=ToolCall{id:"copy".into(),name:"document_replace_copy_body".into(),arguments_json:json!({"target_id":"doc1","output":{"native_file_name":"report.docx","directory":"d1"},"text":"requested"}).to_string()};
         let resolved =
             crate::ui_model_ids::resolve_session_call_with_context(&call, &session, 1, None)
                 .unwrap();

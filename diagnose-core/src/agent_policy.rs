@@ -20,10 +20,10 @@ use desk_agent_protocol::{
 pub const PERSONAL_AGENT_POLICY_REVISION: i64 = 1;
 
 pub fn is_targetless_web_tool(tool: &crate::registry::RegisteredTool) -> bool {
-    tool.name() == crate::ai_agent::PREVIEW_COMPUTER_ACTION_TOOL
+    tool.name() == crate::tool_names::DESKTOP_PREVIEW_ACTION
         || crate::web_research::is_web_tool(tool.name())
-        || tool.name() == crate::conversation_attachment::READ_ATTACHMENT_TOOL
-        || tool.name() == crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME
+        || tool.name() == crate::tool_names::CONVERSATION_READ_ATTACHMENT
+        || tool.name() == crate::tool_names::CONVERSATION_LOAD_HISTORY
         || crate::subagent::tools::effect(tool.name()).is_some()
         || matches!(
             tool.effect,
@@ -54,7 +54,7 @@ pub fn targetless_web_internal_tools() -> Vec<crate::registry::RegisteredTool> {
     tools.extend(crate::conversation_history::conversation_history_tool_registry());
     tools.push(
         crate::ai_agent::ai_agent_provider_registry_ref()
-            .capability_for_tool(crate::ai_agent::PREVIEW_COMPUTER_ACTION_TOOL)
+            .capability_for_tool(crate::tool_names::DESKTOP_PREVIEW_ACTION)
             .expect("registered pure preview")
             .registered_tool(),
     );
@@ -228,12 +228,10 @@ pub fn validate_personal_input_scope<'a>(
 }
 
 fn is_targetless_scope(scope: &AgentScope) -> bool {
-    scope.granted.iter().all(|capability| {
-        matches!(
-            capability,
-            Capability::WebResearchFetch | Capability::WebResearchSearch
-        )
-    })
+    scope
+        .granted
+        .iter()
+        .all(|capability| matches!(capability, Capability::WebFetchPage | Capability::WebSearch))
 }
 
 pub fn permits_permission_request(
@@ -576,9 +574,9 @@ mod tests {
         let tools = targetless_web_internal_tools();
         assert!(tools.iter().all(is_targetless_web_tool));
         for name in [
-            crate::wait_tools::WAIT_TOOL_NAME,
-            crate::wait_tools::READ_TASK_OUTPUT_TOOL_NAME,
-            crate::wait_tools::STOP_TASK_TOOL_NAME,
+            crate::tool_names::BACKGROUND_WAIT_TASK,
+            crate::tool_names::COMMAND_READ_OUTPUT,
+            crate::tool_names::COMMAND_STOP,
         ] {
             assert!(tools.iter().any(|tool| tool.name() == name), "{name}");
         }
@@ -632,7 +630,7 @@ mod tests {
 
     fn targetless_scope() -> AgentScope {
         AgentScope {
-            granted: vec![desk_agent_protocol::Capability::WebResearchFetch],
+            granted: vec![desk_agent_protocol::Capability::WebFetchPage],
             expires_at: None,
             policy_name: None,
         }
@@ -686,7 +684,7 @@ mod tests {
             Ok(TargetlessSubject::Child)
         );
         let mut device_scope = scope.clone();
-        device_scope.granted.push(Capability::ShellExecConfirmed);
+        device_scope.granted.push(Capability::CommandRunConfirmed);
         assert!(
             validate_targetless_turn("owner", &child, None, &device_scope, PermissionResume)
                 .is_err()
@@ -749,7 +747,7 @@ mod tests {
         }
         claim.trigger_origin = TriggerOrigin::ExecCompletion;
         let mut device_scope = targetless_scope();
-        device_scope.granted.push(Capability::ShellExecConfirmed);
+        device_scope.granted.push(Capability::CommandRunConfirmed);
         claim.current_pdp_scope = device_scope;
         assert!(validate_child_work_claim(&session, &claim).is_err());
         claim.current_pdp_scope = targetless_scope();
@@ -912,7 +910,7 @@ mod tests {
                 id: "web-plan".into(),
                 name: crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),
                 arguments_json: serde_json::json!({"items":[{
-                    "item_id": "web", "tool_name": "fetch_public_web_page",
+                    "item_id": "web", "tool_name": "web_fetch_page",
                     "exact_input": {"url": "https://example.com/releases"},
                     "suggested_max_uses": 1,
                     "reason": "Read the release notes",
@@ -927,7 +925,7 @@ mod tests {
         .unwrap();
         request.state = PermissionRequestState::Approved;
         let scope = AgentScope {
-            granted: vec![desk_agent_protocol::Capability::WebResearchFetch],
+            granted: vec![desk_agent_protocol::Capability::WebFetchPage],
             expires_at: None,
             policy_name: None,
         };

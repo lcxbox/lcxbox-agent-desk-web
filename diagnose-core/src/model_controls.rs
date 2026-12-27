@@ -248,7 +248,7 @@ fn control_targets(
     {
         return Vec::new();
     }
-    let (key, kind) = if call.name == crate::schedule::management_tools::CANCEL {
+    let (key, kind) = if call.name == crate::tool_names::SCHEDULE_CANCEL {
         ("schedule_id", ObservationKind::Schedule)
     } else {
         ("request_id", ObservationKind::Task)
@@ -261,7 +261,7 @@ fn control_targets(
 }
 
 pub fn is_control(name: &str) -> bool {
-    name == crate::schedule::management_tools::CANCEL
+    name == crate::tool_names::SCHEDULE_CANCEL
 }
 
 pub fn caller<'a>(
@@ -410,7 +410,7 @@ mod tests {
     fn cancel(schedule_id: &str) -> ToolCall {
         ToolCall {
             id: "cancel".into(),
-            name: crate::schedule::management_tools::CANCEL.into(),
+            name: crate::tool_names::SCHEDULE_CANCEL.into(),
             arguments_json: serde_json::json!({"schedule_id":schedule_id}).to_string(),
         }
     }

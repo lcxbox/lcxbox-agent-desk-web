@@ -73,7 +73,7 @@ async fn a_review_refuses_a_command_approved_under_another_readiness() {
         mark_ready_with(
             &connection_id,
             incarnation,
-            &[desk_agent_protocol::Capability::ShellExecConfirmed],
+            &[desk_agent_protocol::Capability::CommandRunConfirmed],
             support,
             identity,
         )
@@ -96,7 +96,7 @@ async fn a_review_refuses_a_command_approved_under_another_readiness() {
     ]
     .map(|input| {
         desk_diagnose_core::permission_tools::canonical_tool_permission_input_json(
-            "exec_command",
+            "command_run",
             input,
         )
         .unwrap()
@@ -279,7 +279,7 @@ async fn unavailable_invalid_decision_hands_permission_to_owner_while_policy_sta
         items: vec![GrantRequestItem {
             item_id: item_id.into(),
             provider_id: "desktop.session".into(),
-            tool_name: "inspect_desktop_session".into(),
+            tool_name: "desktop_inspect_session".into(),
             expected_effect: desk_agent_protocol::capability_provider::CapabilityEffect::ReadDevice,
             resource_scope: vec!["target:current_device".into()],
             operation_scope: vec!["observe".into()],

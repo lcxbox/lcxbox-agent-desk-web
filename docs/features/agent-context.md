@@ -54,7 +54,7 @@ Attachment buttons in the conversation header and beside tool results offer filt
 
 When space is needed, the least recently accessed attachments (including uploaded files) are evicted: the file entry under the message stays visible as evicted, and the agent is informed that the attachment is unavailable so you can upload it again if needed.
 
-The model reads with `read_conversation_attachment`. Text supports line ranges and literal OR keyword searches with context lines. JSON supports sequential pages without keyword search. A line-range page returns the selected text as one block that fills the requested page size; a search page returns the matching lines with their line numbers. Page bodies are limited to 32 KiB and the model's remaining context budget.
+The model reads with `conversation_read_attachment`. Text supports line ranges and literal OR keyword searches with context lines. JSON supports sequential pages without keyword search. A line-range page returns the selected text as one block that fills the requested page size; a search page returns the matching lines with their line numbers. Page bodies are limited to 32 KiB and the model's remaining context budget.
 
 Once the model has used a page, it can keep a short receipt when it answers, reports a goal decision, or a child task finishes or asks for input. When context is tight, it first tries to release eligible pages before requesting a summary. Pages required for an active tool exchange stay available. An error, cancellation or approval wait leaves the current pages as they are. The agent can reread a page while the attachment is available and read budget remains.
 

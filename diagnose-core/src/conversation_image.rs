@@ -261,8 +261,8 @@ mod tests {
                 expires_at_unix_ms: 600_000,
             },
             provenance: DataProvenance {
-                source_provider_id: "screen.current".into(),
-                source_tool_name: "read_current_screen".into(),
+                source_provider_id: "desktop.screen".into(),
+                source_tool_name: "desktop_capture_screen".into(),
                 source_object_id: None,
                 source_envelope_ids: vec![],
             },
@@ -461,8 +461,8 @@ mod tests {
                 expires_at_unix_ms: 600_000,
             },
             provenance: DataProvenance {
-                source_provider_id: "screen.current".into(),
-                source_tool_name: crate::tool_names::READ_CURRENT_SCREEN.into(),
+                source_provider_id: "desktop.screen".into(),
+                source_tool_name: crate::tool_names::DESKTOP_CAPTURE_SCREEN.into(),
                 source_object_id: None,
                 source_envelope_ids: vec![],
             },
@@ -489,7 +489,7 @@ mod tests {
                 model_id: "visual".into(),
                 profile_revision: 1,
             },
-            selected_source_tools: [crate::tool_names::READ_CURRENT_SCREEN.to_owned()]
+            selected_source_tools: [crate::tool_names::DESKTOP_CAPTURE_SCREEN.to_owned()]
                 .into_iter()
                 .collect(),
             export_authorization_id: "export-1".into(),

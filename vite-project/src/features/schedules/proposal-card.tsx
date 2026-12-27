@@ -24,7 +24,7 @@ export function ScheduleProposalCards({ tools, awaitingOwnerId, onPendingCountCh
     useEffect(() => {
         const added: string[] = [];
         for (const tool of tools) {
-            if (tool.name !== 'request_scheduled_task' || tool.status === 'failed' || !tool.output) continue;
+            if (tool.name !== 'schedule_request' || tool.status === 'failed' || !tool.output) continue;
             try {
                 const value = JSON.parse(tool.output);
                 if (value.awaiting_decision === true && value.kind === 'fresh_task'

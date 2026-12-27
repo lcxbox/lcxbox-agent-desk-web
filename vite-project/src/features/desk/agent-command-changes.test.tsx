@@ -40,7 +40,7 @@ const restoreReview = {
 const exec = (fileChanges: unknown) => JSON.stringify({ Exec: {
     exit_code: 0, duration_ms: 5, streams: { type: 'split', stdout: '', stderr: '', stdout_truncated: false, stderr_truncated: false }, file_changes: fileChanges,
 } });
-const restoreReceipt = (outcomes: string[], result: string, fileChanges: unknown) => JSON.stringify({ result, output: { kind: 'restore_changes', value: {
+const restoreReceipt = (outcomes: string[], result: string, fileChanges: unknown) => JSON.stringify({ result, output: { kind: 'file_restore_changes', value: {
     results: outcomes.map((outcome, index) => ({ root:{kind:"cwd",path:"/work/repo"},authorization_source:"command_policy",rel_path: `f${index}.txt`, outcome })), file_changes: fileChanges,
 } } });
 const restoreChanges = { ...taken, roots: [taken.roots[0]], changes: [{ ...taken.changes[0], path: 'f0.txt' }], truncated: false };
@@ -184,11 +184,11 @@ describe('command restore approval', () => {
                 ({...restoreReview, files:restoreReview.files.map((file,index) => index === 1 ? {...file,[key]:undefined} : file)}))]) {
             expect(validCommandRestoreReview(invalid)).toBe(false);
         }
-        expect(commandRestoreApprovalBlocked({ toolName: 'restore_changes', restoreChangesConfirmation: restoreReview })).toBe(false);
-        expect(commandRestoreApprovalBlocked({ toolName: 'restore_changes' })).toBe(true);
-        expect(fileApprovalBlocked({ toolName: 'restore_changes', restoreChangesConfirmation: null })).toBe(true);
-        expect(fileApprovalBlocked({ toolName: 'restore_changes', restoreChangesConfirmation: restoreReview })).toBe(false);
-        expect(commandRestoreApprovalBlocked({ toolName: 'exec_command' })).toBe(false);
+        expect(commandRestoreApprovalBlocked({ toolName: 'file_restore_changes', restoreChangesConfirmation: restoreReview })).toBe(false);
+        expect(commandRestoreApprovalBlocked({ toolName: 'file_restore_changes' })).toBe(true);
+        expect(fileApprovalBlocked({ toolName: 'file_restore_changes', restoreChangesConfirmation: null })).toBe(true);
+        expect(fileApprovalBlocked({ toolName: 'file_restore_changes', restoreChangesConfirmation: restoreReview })).toBe(false);
+        expect(commandRestoreApprovalBlocked({ toolName: 'command_run' })).toBe(false);
     });
 
     it('lists each file with its restore action under a prominent warning', () => {

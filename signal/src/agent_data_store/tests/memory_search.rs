@@ -19,7 +19,6 @@ use desk_agent_protocol::ai_agent::{
 use desk_diagnose_core::{
     ai_agent::{
         data_access::{AgentDataToolAccess, agent_scope},
-        data_tools,
         history::serialized_tool_response_bytes,
         retrieval::index_source,
         retrieval_query::QuerySourceVersion,
@@ -38,7 +37,7 @@ async fn frame(label: &str, accepted: bool) -> Frame {
     Frame::configured(label, accepted, |_| {
         vec![ToolCall {
             id: "memory-call".into(),
-            name: data_tools::SEARCH_MEMORIES.into(),
+            name: desk_agent_protocol::tool_names::MEMORY_SEARCH.into(),
             arguments_json: "{\"queries\":[\"Chinese\"]}".into(),
         }]
     })
@@ -135,7 +134,7 @@ async fn actual_accepted_producer_reads_model_memory_and_replays_the_identical_r
         .await
         .unwrap();
     let first = port
-        .search_memories(frame.context(), &request(&frame))
+        .memory_search(frame.context(), &request(&frame))
         .await
         .unwrap();
     assert_eq!(first.result.memories.len(), 1);
@@ -172,7 +171,7 @@ async fn actual_accepted_producer_reads_model_memory_and_replays_the_identical_r
         .unwrap();
     assert!(charged.metadata_bytes > before.metadata_bytes);
     let replay = port
-        .search_memories(frame.context(), &request(&frame))
+        .memory_search(frame.context(), &request(&frame))
         .await
         .unwrap();
     assert_eq!(first.result, replay.result);

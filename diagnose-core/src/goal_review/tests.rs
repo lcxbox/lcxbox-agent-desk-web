@@ -50,7 +50,7 @@ fn fixture() -> (
         "I propose this goal",
         vec![ToolCallRef {
             id: "call-private-id".into(),
-            name: crate::goal_tools::REQUEST_GOAL_TOOL_NAME.into(),
+            name: crate::tool_names::GOAL_REQUEST.into(),
             arguments_json: json!({"goal_text":goal_text}).to_string(),
         }],
     );

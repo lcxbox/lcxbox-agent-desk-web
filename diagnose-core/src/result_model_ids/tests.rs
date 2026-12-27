@@ -39,7 +39,7 @@ fn read_history() -> Vec<ChatMessage> {
         matches: vec![],
     };
     evidence(
-        "read_text_file",
+        "file_read_text",
         "provider-call-long",
         json!({}),
         json!(desk_agent_protocol::OperationOutput::ReadContext(
@@ -56,7 +56,7 @@ fn file_version_recovers_exact_hash_and_approval_input() {
         name: name.into(),
         arguments_json: args.to_string(),
     };
-    let read = call("provider-call-long", "read_text_file", json!({"file":"f1"}));
+    let read = call("provider-call-long", "file_read_text", json!({"file":"f1"}));
     let mut history = read_history();
     history[2].message_id = "read-receipt".into();
     history[2]
@@ -75,7 +75,7 @@ fn file_version_recovers_exact_hash_and_approval_input() {
         serde_json::from_value(serde_json::to_value(session).unwrap()).unwrap();
     let change = call(
         "change",
-        "update_text_file",
+        "file_update_text",
         json!({"file":"f1","change":{"kind":"write","content_utf8":"新内容"}}),
     );
     let resolved =
@@ -111,7 +111,7 @@ fn file_references_survive_serialization_but_reject_missing_tampered_expired_and
     let restored: Vec<ChatMessage> =
         serde_json::from_str(&serde_json::to_string(&history).unwrap()).unwrap();
     let mut value = args.clone();
-    resolve("delete_text_file", &mut value, &restored, 1).unwrap();
+    resolve("file_delete_text", &mut value, &restored, 1).unwrap();
     for variant in 0..6 {
         let mut history = history.clone();
         match variant {
@@ -141,13 +141,13 @@ fn file_references_survive_serialization_but_reject_missing_tampered_expired_and
             _ => history.pop().map(|_| ()).unwrap(),
         }
         assert!(
-            resolve("delete_text_file", &mut args.clone(), &history, 2).is_err(),
+            resolve("file_delete_text", &mut args.clone(), &history, 2).is_err(),
             "variant {variant}"
         );
     }
     assert!(
         resolve(
-            "delete_text_file",
+            "file_delete_text",
             &mut json!({"file_result_call_id":"unobserved"}),
             &history,
             1
@@ -156,7 +156,7 @@ fn file_references_survive_serialization_but_reject_missing_tampered_expired_and
     );
     let mut native =
         json!({"file_result_call_id":"provider-call-long","expected_sha256":"f".repeat(64)});
-    assert!(resolve("delete_text_file", &mut native, &history, 1).is_err());
+    assert!(resolve("file_delete_text", &mut native, &history, 1).is_err());
 }
 
 #[test]
@@ -165,7 +165,7 @@ fn native_result_selectors_roundtrip_and_ambiguous_sources_fail_closed() {
     let input = json!({"file_result_call_id":"receipt"});
     let call = ToolCall {
         id: "read-again".into(),
-        name: "read_text_file".into(),
+        name: "file_read_text".into(),
         arguments_json: input.to_string(),
     };
     let resolved = crate::ui_model_ids::resolve_call(&call, &history, 1).unwrap();
@@ -224,7 +224,7 @@ fn attachments_restore_entire_artifact_and_freeze_only_matching_lineage() {
         )),
     };
     let mut history = evidence(
-        "create_text_file",
+        "file_create_text",
         "create",
         json!({"content_utf8":"old"}),
         json!(completed),
@@ -258,7 +258,7 @@ fn attachments_restore_entire_artifact_and_freeze_only_matching_lineage() {
         .source_object_id = Some("device:create".into());
     let creation = ToolCall {
         id: "create".into(),
-        name: "create_text_file".into(),
+        name: "file_create_text".into(),
         arguments_json: json!({"directory_request_id":"directory"}).to_string(),
     };
     crate::file_handles::remember_call(&mut session, &creation, &creation);
@@ -277,7 +277,7 @@ fn attachments_restore_entire_artifact_and_freeze_only_matching_lineage() {
         .source_object_id = Some("device:provider-call-long".into());
     let read_call = ToolCall {
         id: "provider-call-long".into(),
-        name: "read_text_file".into(),
+        name: "file_read_text".into(),
         arguments_json: json!({"file":"f1"}).to_string(),
     };
     crate::file_handles::remember_call(&mut session, &read_call, &read_call);
@@ -293,7 +293,7 @@ fn attachments_restore_entire_artifact_and_freeze_only_matching_lineage() {
     );
     assert_eq!(binding.created.as_deref(), Some("created-receipt"));
     // A separate successful creation has the same bytes and object fields.
-    let mut other = evidence("create_text_file", "other", json!({}), json!(completed));
+    let mut other = evidence("file_create_text", "other", json!({}), json!(completed));
     other[2].message_id = "other-receipt".into();
     session.conversation.extend(other.drain(1..));
     let session: PersistedAgentSession =
@@ -436,7 +436,7 @@ fn exact_evidence_cannot_be_discarded_by_projection() {
     let mut changed = original.clone();
     changed["expected_sha256"] = json!("b".repeat(64));
     assert!(!same_input(
-        "delete_text_file",
+        "file_delete_text",
         &original.to_string(),
         &changed.to_string(),
         &[],
@@ -447,7 +447,7 @@ fn exact_evidence_cannot_be_discarded_by_projection() {
 fn search_sources_restore_exact_title_and_url_without_retyping() {
     let source = json!({"title":"Original title","url":"https://example.test/a"});
     let history = evidence(
-        "search_public_web",
+        "web_search",
         "search",
         json!({"query":"original"}),
         json!({"results":[source.clone()]}),
@@ -457,17 +457,17 @@ fn search_sources_restore_exact_title_and_url_without_retyping() {
     let output: Value = serde_json::from_str(&model.text).unwrap();
     let input = json!({"preview_id":"preview","file_name":"report.docx","title":"Report","web_search_result_id":output["search_result_id"],"web_source_ids":[output["results"][0]["source_id"]]});
     let mut canonical = input.clone();
-    resolve("create_word_report", &mut canonical, &history, 1).unwrap();
+    resolve("document_create_report", &mut canonical, &history, 1).unwrap();
     assert_eq!(canonical["web_sources"], json!([source]));
     assert!(same_input(
-        "create_word_report",
+        "document_create_report",
         &input.to_string(),
         &canonical.to_string(),
         &history,
     ));
     let mut forged = input.clone();
     forged["web_source_ids"] = json!(["999"]);
-    assert!(resolve("create_word_report", &mut forged, &history, 1).is_err());
+    assert!(resolve("document_create_report", &mut forged, &history, 1).is_err());
 }
 
 #[test]
@@ -491,7 +491,7 @@ fn short_ids_are_independent_of_process_state_and_context_projection() {
     let restored: PersistedAgentSession =
         serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
     let mut input = json!({"file_result_call_id":before});
-    resolve("delete_text_file", &mut input, &restored.conversation, 1).unwrap();
+    resolve("file_delete_text", &mut input, &restored.conversation, 1).unwrap();
     assert!(session.conversation.last().unwrap().text.contains("sha256"));
     let mut again = clone.clone();
     project_result_message(&mut again, None);
@@ -502,7 +502,7 @@ fn short_ids_are_independent_of_process_state_and_context_projection() {
 fn terminal_snapshot_metadata_is_hidden_and_business_content_is_preserved() {
     let business = json!({"snapshot_id":"user-data","digest_sha256":"user-hash"});
     let history = evidence(
-        "read_terminal_output",
+        "terminal_read_output",
         "terminal-read",
         json!({}),
         json!({
@@ -547,7 +547,7 @@ fn web_source_positions_are_stable_for_duplicates_and_filtered_entries() {
     let first = json!({"title":"One","url":"https://example.test/a"});
     let third = json!({"title":"Another title","url":"https://example.test/a"});
     let history = evidence(
-        "search_public_web",
+        "web_search",
         "opaque-search",
         json!({"query":"test"}),
         json!({"web_search_call_id":"opaque-search","results":[first, first, third, {"title":"","url":"https://example.test/ignored"}]}),
@@ -560,7 +560,7 @@ fn web_source_positions_are_stable_for_duplicates_and_filtered_entries() {
     assert_eq!(value["results"][1]["source_id"], "1");
     assert_eq!(value["results"][2]["source_id"], "3");
     let mut selection = json!({"web_search_result_id":"receipt","web_source_ids":["1","3"]});
-    resolve("create_word_report", &mut selection, &history, 1).unwrap();
+    resolve("document_create_report", &mut selection, &history, 1).unwrap();
     assert_eq!(selection["web_sources"], json!([first, third]));
 }
 
@@ -573,7 +573,7 @@ fn cost_preparation_and_wire_use_the_same_native_result_argument_projection() {
         "",
         vec![ToolCallRef {
             id: "opaque-delete".into(),
-            name: "delete_text_file".into(),
+            name: "file_delete_text".into(),
             arguments_json: args.to_string(),
         }],
     ));
@@ -611,10 +611,10 @@ fn cost_preparation_and_wire_use_the_same_native_result_argument_projection() {
 fn unavailable_result_projection_never_falls_back_to_opaque_identity_or_proof() {
     let mut value =
         json!({"file_result_call_id":"opaque-unavailable","expected_sha256":"a".repeat(64)});
-    project_arguments("delete_text_file", &mut value, &[]);
+    project_arguments("file_delete_text", &mut value, &[]);
     assert_eq!(value, json!({"file_version_id":null}));
     let mut input = json!({"source":{"file_result_call_id":"opaque-unavailable"},"note":{"file_result_call_id":"business-value"}});
-    project_arguments("read_text_file", &mut input, &[]);
+    project_arguments("file_read_text", &mut input, &[]);
     assert!(input["source"]["file_result_call_id"].is_null());
     assert_eq!(input["note"]["file_result_call_id"], "business-value");
 }
@@ -627,7 +627,7 @@ fn derived_locators_are_frozen_for_repeated_projection() {
         "",
         vec![ToolCallRef {
             id: "next".into(),
-            name: "read_text_file".into(),
+            name: "file_read_text".into(),
             arguments_json: json!({"source":{"file_result_call_id":"read"}}).to_string(),
         }],
     ));
@@ -653,7 +653,7 @@ fn file_handles_are_presented_and_accepted_only_with_authenticated_evidence() {
     for (id, valid) in [("f1", true), ("res1", false), ("receipt", false)] {
         let read = ToolCall {
             id: "read".into(),
-            name: "read_text_file".into(),
+            name: "file_read_text".into(),
             arguments_json: json!({"file":id}).to_string(),
         };
         assert_eq!(
@@ -717,7 +717,7 @@ fn mutation_results_are_offered_and_resolved_as_restore_sources() {
     output.updated_sha256 = output.original_sha256.clone();
     let receipt = crate::file_handles::tests::observed(
         &mut session,
-        "update_text_file",
+        "file_update_text",
         "no-change",
         json!({}),
         json!({"directory_request_id":"grant"}),
@@ -731,7 +731,7 @@ fn mutation_results_are_offered_and_resolved_as_restore_sources() {
     );
     let mut result = crate::file_handles::tests::observed(
         &mut session,
-        "update_text_file",
+        "file_update_text",
         "update-call",
         json!({}),
         json!({"directory_request_id":"grant"}),
@@ -748,7 +748,7 @@ fn mutation_results_are_offered_and_resolved_as_restore_sources() {
     for args in [json!({"change":"c1"}), json!({"mutation_result_id":"c1"})] {
         let call = ToolCall {
             id: "restore".into(),
-            name: "restore_changes".into(),
+            name: "file_restore_changes".into(),
             arguments_json: args.to_string(),
         };
         assert!(
@@ -759,7 +759,7 @@ fn mutation_results_are_offered_and_resolved_as_restore_sources() {
     let mut tool = crate::ai_agent::ai_agent_provider_registry()
         .registered_tools()
         .into_iter()
-        .find(|tool| tool.name() == "restore_changes")
+        .find(|tool| tool.name() == "file_restore_changes")
         .unwrap()
         .spec;
     project_tool(&mut tool);
@@ -773,7 +773,7 @@ fn a_recorded_file_handle_matches_only_its_resolved_input() {
     let session = crate::file_model_input::tests::metadata_session(&["one.txt", "two.txt"], false);
     let read = ToolCall {
         id: "read".into(),
-        name: "read_text_file".into(),
+        name: "file_read_text".into(),
         arguments_json: json!({"file":"f1"}).to_string(),
     };
     let canonical =
@@ -781,7 +781,7 @@ fn a_recorded_file_handle_matches_only_its_resolved_input() {
     for (alias, matches) in [("f1", true), ("f2", false), ("res1", false)] {
         assert_eq!(
             crate::ui_model_ids::matches_display_with_references(
-                "read_text_file",
+                "file_read_text",
                 &json!({"file":alias}).to_string(),
                 &canonical.arguments_json,
                 Some(&session.ui_references),
@@ -814,7 +814,7 @@ fn b2_b3_projection_strips_snapshot_times_truncates_modified_at_and_omits_nullab
                 }
             }
         });
-        let mut message = evidence("exec_command", "exec-1", json!({}), raw)
+        let mut message = evidence("command_run", "exec-1", json!({}), raw)
             .pop()
             .unwrap();
         project_result_message(&mut message, None);
@@ -868,7 +868,7 @@ fn b2_b3_projection_strips_snapshot_times_truncates_modified_at_and_omits_nullab
             }
         }
     });
-    let mut inspect_msg = evidence("inspect_files", "list-1", json!({}), inspect)
+    let mut inspect_msg = evidence("file_list", "list-1", json!({}), inspect)
         .pop()
         .unwrap();
     project_result_message(&mut inspect_msg, None);
@@ -904,7 +904,7 @@ fn b2_b3_projection_strips_snapshot_times_truncates_modified_at_and_omits_nullab
             }
         }
     });
-    let mut read_msg = evidence("read_text_file", "read-1", json!({}), read)
+    let mut read_msg = evidence("file_read_text", "read-1", json!({}), read)
         .pop()
         .unwrap();
     project_result_message(&mut read_msg, None);
@@ -951,7 +951,7 @@ fn locators_reject_duplicate_call_ids() {
         "",
         vec![ToolCallRef {
             id: "dup-call".into(),
-            name: "read_text_file".into(),
+            name: "file_read_text".into(),
             arguments_json: "{}".into(),
         }],
     );
@@ -960,7 +960,7 @@ fn locators_reject_duplicate_call_ids() {
         "",
         vec![ToolCallRef {
             id: "dup-call".into(),
-            name: "read_text_file".into(),
+            name: "file_read_text".into(),
             arguments_json: "{}".into(),
         }],
     );
@@ -977,7 +977,7 @@ fn locators_reject_duplicate_call_ids() {
         },
         provenance: desk_agent_protocol::data_lineage::DataProvenance {
             source_provider_id: "desktop".into(),
-            source_tool_name: "read_text_file".into(),
+            source_tool_name: "file_read_text".into(),
             source_object_id: None,
             source_envelope_ids: vec![],
         },

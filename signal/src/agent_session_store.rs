@@ -1471,7 +1471,7 @@ impl SessionSeam for SignalAgentSessionStore {
             })
     }
 
-    async fn propose_skill(
+    async fn skill_propose(
         &self,
         session: &mut PersistedAgentSession,
         call: &desk_diagnose_core::chat::ToolCall,

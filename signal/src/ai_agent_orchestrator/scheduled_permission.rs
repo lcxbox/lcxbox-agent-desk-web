@@ -143,11 +143,11 @@ pub async fn claim_scheduled_permission(
                     && tool.effect == desk_diagnose_core::registry::ToolEffect::ReadOnly
             }) || matches!(
                 grant.tool_name.as_str(),
-                desk_diagnose_core::work_directory::TOOL
-                    | desk_diagnose_core::tool_names::CREATE_TEXT_FILE
-                    | "create_workbook"
-                    | "create_word_report"
-                    | "create_local_message_draft"
+                desk_agent_protocol::tool_names::DIRECTORY_CREATE
+                    | desk_diagnose_core::tool_names::FILE_CREATE_TEXT
+                    | "spreadsheet_create_file"
+                    | "document_create_report"
+                    | "draft_create_local"
             ));
         if (scoped || exact.contains(&grant.tool_name))
             && !scope.granted.contains(&capability.required_capability)

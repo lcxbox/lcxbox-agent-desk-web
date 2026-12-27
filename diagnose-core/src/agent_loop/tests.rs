@@ -44,7 +44,7 @@ mod version_handoff;
 fn goal_progress_uses_original_result_digest_and_ignores_skipped_calls() {
     let mut session =
         PersistedAgentSession::new("run", "owner", "device", 1, scope(), "2026-09-23T00:00:00Z");
-    let registry = vec![read_tool("inspect", Capability::SystemInfo)];
+    let registry = vec![read_tool("inspect", Capability::SystemReadInfo)];
     let original_sha256 = format!("{:x}", Sha256::digest(b"same original content"));
     let mut fingerprints = Vec::new();
     for index in 0..2 {
@@ -126,7 +126,7 @@ fn goal_progress_deduplicates_volatile_json_but_preserves_resource_and_version()
             .push(ChatMessage::tool_result("result", "call", result_json));
         settled_goal_result_fingerprints(
             &session,
-            &[read_tool("inspect", Capability::SystemInfo)],
+            &[read_tool("inspect", Capability::SystemReadInfo)],
             &HashSet::new(),
         )
     }
@@ -177,7 +177,7 @@ fn unstored_attachment_capacity_receipt_is_not_goal_progress() {
     assert!(
         settled_goal_result_fingerprints(
             &session,
-            &[read_tool("inspect", Capability::SystemInfo)],
+            &[read_tool("inspect", Capability::SystemReadInfo)],
             &HashSet::new(),
         )
         .is_empty()
@@ -380,7 +380,7 @@ fn selected_object_lineage_keeps_explicit_sources_without_later_context_expansio
                     (
                         ToolCall {
                             id: "read".into(),
-                            name: "read_text_file".into(),
+                            name: "file_read_text".into(),
                             arguments_json: arguments_json.into(),
                         },
                         explicit,
@@ -1139,7 +1139,10 @@ fn read_tool(name: &str, cap: Capability) -> RegisteredTool {
 
 fn scope() -> AgentScope {
     AgentScope {
-        granted: vec![Capability::SystemInfo, Capability::ContainerLogs],
+        granted: vec![
+            Capability::SystemReadInfo,
+            Capability::SystemReadContainerLogs,
+        ],
         expires_at: None,
         policy_name: None,
     }
@@ -1257,7 +1260,7 @@ fn tool_use(id: &str, name: &str) -> ModelTurn {
     tool_use_args(
         id,
         name,
-        if name == "exec_command" {
+        if name == "command_run" {
             r#"{"shell":"bash","command":"pwd","timeout_ms":10000}"#
         } else {
             "{}"
@@ -1317,7 +1320,7 @@ async fn model_format_errors_stop_dispatch_and_allow_a_corrected_call() {
         inner: RefCell::new(Some(seeded)),
         ..Default::default()
     };
-    let mut tool = read_tool("sysinfo", Capability::SystemInfo);
+    let mut tool = read_tool("sysinfo", Capability::SystemReadInfo);
     tool.spec.parameters_schema = serde_json::json!({"type":"object","additionalProperties":false,"required":["fields"],"properties":{"fields":{"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string","enum":["os","cpu"]}}}});
     let registry = vec![tool];
     let requests = Rc::new(RefCell::new(Vec::new()));
@@ -1360,7 +1363,7 @@ async fn model_format_errors_stop_dispatch_and_allow_a_corrected_call() {
 #[tokio::test]
 async fn host_normalized_inputs_are_stored_and_reach_the_next_request() {
     let sess = MemSession::default();
-    let registry = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let registry = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let mut first = tool_use_args("good", "sysinfo", "{}");
     first.provider_meta.normalized_inputs.insert(
         "good".into(),
@@ -1466,7 +1469,7 @@ async fn answers_without_tools() {
         calls: Rc::new(RefCell::new(vec![])),
         reply: "x".into(),
     };
-    let reg = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let reg = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "2026-06-20T00:00:01Z".to_string();
     let mut out = String::new();
     let mut sink = Collector(Rc::new(RefCell::new(String::new())));
@@ -1522,7 +1525,7 @@ async fn targetless_agent_answers_without_advertising_device_tools() {
         calls: Rc::new(RefCell::new(vec![])),
         reply: "unexpected device tool".into(),
     };
-    let registry = [read_tool("sysinfo", Capability::SystemInfo)];
+    let registry = [read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "2026-06-20T00:00:01Z".to_string();
     let outcome = run_agent_turn(
         &deps(&sess, &model, &tools, &registry, &clock),
@@ -1543,7 +1546,7 @@ async fn targetless_agent_answers_without_advertising_device_tools() {
             .iter()
             .map(|tool| tool.name.as_str())
             .collect::<Vec<_>>(),
-        [crate::skills::LOAD_TOOL]
+        [crate::tool_names::SKILL_LOAD]
     );
     let stored = sess.inner.borrow();
     let stored = stored.as_ref().unwrap();
@@ -1574,7 +1577,7 @@ async fn plain_answer_replay_survives_reopen_and_completion_resume() {
         calls: Rc::new(RefCell::new(vec![])),
         reply: "unused".into(),
     };
-    let reg = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let reg = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "2026-06-20T00:00:01Z".to_string();
     let runtime = deps(&sess, &model, &tools, &reg, &clock);
     run_agent_turn(
@@ -1761,7 +1764,7 @@ async fn conversation_history_is_explicit_bounded_and_charged_to_current_focus()
             [
                 Ok(tool_use_args(
                     "history-1",
-                    crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME,
+                    crate::tool_names::CONVERSATION_LOAD_HISTORY,
                     r#"{"limit":3}"#,
                 )),
                 Ok(answer("history loaded")),
@@ -1900,7 +1903,7 @@ async fn capability_discovery_explicitly_replaces_working_set_without_persisting
 
     let providers = crate::ai_agent::ai_agent_provider_registry();
     let target = providers
-        .capability_for_tool("read_system_info")
+        .capability_for_tool("system_read_info")
         .expect("system info descriptor")
         .registered_tool();
     let inventory = providers
@@ -1943,7 +1946,7 @@ async fn capability_discovery_explicitly_replaces_working_set_without_persisting
     seeded.focus_epoch.input_revision = 1;
     seeded.capability_disclosure.focus_input_revision = 1;
     seeded.capability_disclosure.updated_input_revision = 1;
-    seeded.capability_disclosure.loaded_tool_names = vec!["search_public_web".into()];
+    seeded.capability_disclosure.loaded_tool_names = vec!["web_search".into()];
     let sess = MemSession {
         inner: RefCell::new(Some(seeded)),
         ..Default::default()
@@ -1954,8 +1957,8 @@ async fn capability_discovery_explicitly_replaces_working_set_without_persisting
             [
                 tool_use_args(
                     "load-1",
-                    crate::capability_disclosure::LOAD_CAPABILITY_DETAILS_TOOL_NAME,
-                    r#"{"tool_names":["read_system_info"],"replace":true}"#,
+                    crate::tool_names::DESCRIBE_TOOLS,
+                    r#"{"tool_names":["system_read_info"],"replace":true}"#,
                 ),
                 answer("ready"),
             ]
@@ -1995,7 +1998,7 @@ async fn capability_discovery_explicitly_replaces_working_set_without_persisting
         &deps,
         ClaimTurnParams {
             current_pdp_scope: AgentScope {
-                granted: vec![Capability::SystemInfo],
+                granted: vec![Capability::SystemReadInfo],
                 expires_at: None,
                 policy_name: None,
             },
@@ -2014,13 +2017,13 @@ async fn capability_discovery_explicitly_replaces_working_set_without_persisting
         !requests[0]
             .tools
             .iter()
-            .any(|tool| tool.name == "read_system_info")
+            .any(|tool| tool.name == "system_read_info")
     );
     assert!(
         requests[1]
             .tools
             .iter()
-            .any(|tool| tool.name == "read_system_info")
+            .any(|tool| tool.name == "system_read_info")
     );
     assert!(requests.iter().all(|request| {
         !request.messages[0].text.contains("\"input_schema\"")
@@ -2030,14 +2033,14 @@ async fn capability_discovery_explicitly_replaces_working_set_without_persisting
     let stored = stored.as_ref().unwrap();
     assert_eq!(
         stored.capability_disclosure.loaded_tool_names,
-        ["read_system_info"]
+        ["system_read_info"]
     );
     let receipt = stored
         .conversation
         .iter()
         .find(|message| message.tool_call_id.as_deref() == Some("load-1"))
         .expect("short discovery receipt");
-    assert_eq!(receipt.text, r#"{"loaded":["read_system_info"]}"#);
+    assert_eq!(receipt.text, r#"{"loaded":["system_read_info"]}"#);
     assert!(!receipt.text.contains("input_schema"));
 }
 
@@ -2251,8 +2254,8 @@ async fn ai_agent_user_followup_reprojects_latest_browser_page_ref() {
             media_type: "application/json".into(),
         },
         provenance: DataProvenance {
-            source_provider_id: "browser.page.open".into(),
-            source_tool_name: "browser_open_page".into(),
+            source_provider_id: "browser.navigate".into(),
+            source_tool_name: "browser_navigate".into(),
             source_object_id: Some("browser-call-followup".into()),
             source_envelope_ids: Vec::new(),
         },
@@ -2270,7 +2273,7 @@ async fn ai_agent_user_followup_reprojects_latest_browser_page_ref() {
             "",
             vec![ToolCallRef {
                 id: "browser-call-followup".into(),
-                name: "browser_open_page".into(),
+                name: "browser_navigate".into(),
                 arguments_json: r#"{"target":{"url":"https://mail.google.com/mail/u/0/"}}"#.into(),
             }],
             crate::replay::ReplayDisposition::NotRequired {
@@ -2632,7 +2635,7 @@ async fn task_status_tool_updates_projection_without_dispatch() {
             [
                 tool_use_args(
                     "status-call",
-                    crate::task_status_tools::UPDATE_TASK_STATUS_TOOL_NAME,
+                    crate::tool_names::PLAN_UPDATE,
                     r#"{"items":[{"item_id":"inspect","description":"Inspect workbook","status":"in_progress"}]}"#,
                 ),
                 answer("working"),
@@ -2719,7 +2722,7 @@ async fn directory_planning_pauses_then_the_decision_continues_without_granting_
         // result and its decision carry runtime labels.
         let mut request = tool_use_args(
             "directory-call",
-            crate::directory_tools::REQUEST_DIRECTORY,
+            crate::tool_names::DIRECTORY_REQUEST,
             r#"{"path":"/tmp/work","purpose":"create a report"}"#,
         );
         request.provider_meta.data_envelope =
@@ -2836,7 +2839,7 @@ async fn directory_planning_pauses_then_the_decision_continues_without_granting_
 #[test]
 fn history_tool_changes_charge_projected_text_read_definitions() {
     let mut read = crate::ai_agent::ai_agent_provider_registry_ref()
-        .capability_for_tool(crate::tool_names::READ_TEXT_FILE)
+        .capability_for_tool(crate::tool_names::FILE_READ_TEXT)
         .unwrap()
         .registered_tool();
     crate::request_devices::add_target_selector(&mut read, true);
@@ -2862,7 +2865,7 @@ fn history_tool_changes_charge_projected_text_read_definitions() {
         assert!(crate::request_devices::has_target_selector(
             &exposed
                 .iter()
-                .find(|t| t.name() == crate::tool_names::READ_TEXT_FILE)
+                .find(|t| t.name() == crate::tool_names::FILE_READ_TEXT)
                 .unwrap()
                 .spec
         ));
@@ -2926,7 +2929,7 @@ async fn compression_precedes_main_call_and_counts_tokens_but_not_steps() {
         calls: Rc::new(RefCell::new(vec![])),
         reply: "unused".into(),
     };
-    let reg = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let reg = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "2026-06-20T00:00:01Z".to_string();
     let safety = SafetyScript {
         model_turn_results: RefCell::new(
@@ -3079,7 +3082,7 @@ async fn checkpoint_compression_preserves_disclosure_selection_without_summarizi
 
     let providers = crate::ai_agent::ai_agent_provider_registry();
     let target = providers
-        .capability_for_tool("browser_open_page")
+        .capability_for_tool("browser_navigate")
         .expect("browser descriptor")
         .registered_tool();
     let inventory = providers
@@ -3115,7 +3118,7 @@ async fn checkpoint_compression_preserves_disclosure_selection_without_summarizi
     existing.capability_disclosure.reset_for_input(1);
     existing
         .capability_disclosure
-        .record_use(&["read_system_info".into()]);
+        .record_use(&["system_read_info".into()]);
     existing.capability_disclosure.loaded_tool_names = vec![target.name().into()];
     existing.conversation = vec![
         ChatMessage::text("old-a", ChatRole::User, "a".repeat(15_000 * 4)),
@@ -3194,7 +3197,7 @@ async fn checkpoint_compression_preserves_disclosure_selection_without_summarizi
     );
     let compressed_request = serde_json::to_string(&requests[0].messages).unwrap();
     assert!(!compressed_request.contains("loaded_capability_details"));
-    assert!(!compressed_request.contains("browser_open_page"));
+    assert!(!compressed_request.contains("browser_navigate"));
     assert!(
         requests[1]
             .messages
@@ -3205,7 +3208,7 @@ async fn checkpoint_compression_preserves_disclosure_selection_without_summarizi
         requests[1]
             .messages
             .iter()
-            .any(|message| message.text.contains("browser_open_page"))
+            .any(|message| message.text.contains("browser_navigate"))
     );
     assert_eq!(
         sess.inner
@@ -3214,7 +3217,7 @@ async fn checkpoint_compression_preserves_disclosure_selection_without_summarizi
             .unwrap()
             .capability_disclosure
             .loaded_tool_names,
-        ["browser_open_page"]
+        ["browser_navigate"]
     );
 }
 
@@ -3275,7 +3278,7 @@ async fn checkpoint_survives_main_call_failure_and_is_reused_by_the_next_turn() 
         calls: Rc::new(RefCell::new(vec![])),
         reply: "unused".into(),
     };
-    let registry = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let registry = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "2026-06-20T00:00:01Z".to_string();
     let mut sink = Collector(Rc::new(RefCell::new(String::new())));
     let mut first_deps = deps(&sess, &first_model, &tools, &registry, &clock);
@@ -3409,7 +3412,7 @@ async fn assert_rejected_compression_summary(stop_reason: StopReason) {
         calls: Rc::new(RefCell::new(vec![])),
         reply: "unused".into(),
     };
-    let reg = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let reg = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "2026-06-20T00:00:01Z".to_string();
     let safety = SafetyScript {
         model_turn_results: RefCell::new(
@@ -3552,7 +3555,7 @@ async fn unhealthy_lease_prevents_compression_dial_and_checkpoint_commit() {
         calls: Rc::new(RefCell::new(vec![])),
         reply: "unused".into(),
     };
-    let registry = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let registry = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "2026-06-20T00:00:01Z".to_string();
     let heartbeat = UnhealthyHeartbeat;
     let mut loop_deps = deps(&sess, &model, &tools, &registry, &clock);
@@ -3840,7 +3843,7 @@ async fn context_compression_uses_json_object_and_retries_once_on_format_or_size
             calls: Rc::new(RefCell::new(vec![])),
             reply: "unused".into(),
         };
-        let registry = vec![read_tool("sysinfo", Capability::SystemInfo)];
+        let registry = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
         let clock = || "2026-06-20T00:00:01Z".to_string();
         let mut loop_deps = deps(&sess, &model, &tools, &registry, &clock);
         loop_deps.system_prompt = ChatMessage::public_system("sys", "s".repeat(40000));
@@ -3985,7 +3988,7 @@ async fn context_compression_stops_after_one_format_retry_and_retains_history() 
         calls: Rc::new(RefCell::new(vec![])),
         reply: "unused".into(),
     };
-    let registry = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let registry = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "2026-06-20T00:00:01Z".to_string();
     let loop_deps = deps(&sess, &model, &tools, &registry, &clock);
     let mut sink = Collector(Rc::new(RefCell::new(String::new())));
@@ -4185,7 +4188,7 @@ async fn context_compression_format_retry_preserves_focus_epoch_for_agent_data_p
         calls: Rc::new(RefCell::new(vec![])),
         reply: "unused".into(),
     };
-    let registry = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let registry = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "2026-06-20T00:00:01Z".to_string();
     let mut loop_deps = deps(&sess.inner, &model, &tools, &registry, &clock);
     loop_deps.session_seam = &sess;
@@ -4268,7 +4271,7 @@ async fn steering_targets_expire_at_each_serial_dispatch_and_return_to_planning(
         calls: Rc::new(RefCell::new(vec![])),
         reply: "ok".into(),
     };
-    let reg = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let reg = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "2026-06-20T00:00:01Z".to_string();
     let mut sink = ToolTargets {
         store: &sess,
@@ -4431,8 +4434,8 @@ async fn terminal_material_precedes_the_first_model_call_and_failure_stops_it() 
             requests: Rc::new(RefCell::new(vec![])),
         };
         let reg = vec![read_tool(
-            "read_terminal_output",
-            Capability::TerminalOutputRead,
+            "terminal_read_output",
+            Capability::TerminalReadOutput,
         )];
         let clock = || "2026-09-03T00:00:01Z".to_string();
         let mut sink = Collector(Rc::new(RefCell::new(String::new())));
@@ -4446,7 +4449,7 @@ async fn terminal_material_precedes_the_first_model_call_and_failure_stops_it() 
         owner
             .current_pdp_scope
             .granted
-            .push(Capability::TerminalOutputRead);
+            .push(Capability::TerminalReadOutput);
         if earlier {
             let mut seeded = PersistedAgentSession::new(
                 "conv",
@@ -4518,7 +4521,7 @@ async fn terminal_material_precedes_the_first_model_call_and_failure_stops_it() 
                 !projected
                     .tools
                     .iter()
-                    .any(|t| t.name == "read_terminal_output")
+                    .any(|t| t.name == "terminal_read_output")
             );
         } else {
             assert!(result.is_err());
@@ -4539,7 +4542,7 @@ async fn runs_read_tool_then_answers() {
         calls: Rc::new(RefCell::new(vec![])),
         reply: "ok".into(),
     };
-    let reg = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let reg = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "t".to_string();
     let mut sink = Collector(Rc::new(RefCell::new(String::new())));
     let user = ChatMessage::text("u", ChatRole::User, "q");
@@ -4568,9 +4571,9 @@ async fn runs_read_tool_then_answers() {
 async fn next_model_step_exposes_targeting_after_screenshot() {
     let visual_scope = AgentScope {
         granted: vec![
-            Capability::ScreenCaptureCurrent,
-            Capability::DesktopUiInspect,
-            Capability::AgentActionPreview,
+            Capability::DesktopCaptureScreen,
+            Capability::DesktopInspectUi,
+            Capability::DesktopPreviewAction,
         ],
         expires_at: None,
         policy_name: None,
@@ -4603,9 +4606,9 @@ async fn next_model_step_exposes_targeting_after_screenshot() {
         reply: "unused".into(),
     };
     let registry = vec![
-        read_tool("read_current_screen", Capability::ScreenCaptureCurrent),
-        read_tool("inspect_desktop_ui", Capability::DesktopUiInspect),
-        read_tool("preview_computer_action", Capability::AgentActionPreview),
+        read_tool("desktop_capture_screen", Capability::DesktopCaptureScreen),
+        read_tool("desktop_inspect_ui", Capability::DesktopInspectUi),
+        read_tool("desktop_preview_action", Capability::DesktopPreviewAction),
     ];
     let mut visual_claim = claim();
     visual_claim.current_pdp_scope = visual_scope;
@@ -4626,9 +4629,9 @@ async fn next_model_step_exposes_targeting_after_screenshot() {
         .iter()
         .map(|tool| tool.name.as_str())
         .collect::<Vec<_>>();
-    assert!(names.contains(&"read_current_screen"));
-    assert!(names.contains(&"inspect_desktop_ui"));
-    assert!(names.contains(&"preview_computer_action"));
+    assert!(names.contains(&"desktop_capture_screen"));
+    assert!(names.contains(&"desktop_inspect_ui"));
+    assert!(names.contains(&"desktop_preview_action"));
 }
 
 /// A failed selected read still produces model-visible data. The information-
@@ -4681,7 +4684,7 @@ async fn failed_read_tool_result_is_offered_for_data_envelope_labeling() {
             envelope_inputs: Rc::clone(&envelope_inputs),
             safe_for_model,
         };
-        let registry = vec![read_tool("sysinfo", Capability::SystemInfo)];
+        let registry = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
         let clock = || "t".to_string();
         let mut sink = Collector(Rc::new(RefCell::new(String::new())));
 
@@ -4730,7 +4733,7 @@ async fn unexposed_tool_call_becomes_error_result() {
             reply: "x".into(),
         };
         // Registry has a tool the scope does NOT grant.
-        let reg = vec![read_tool("ungranted", Capability::ContainerList)];
+        let reg = vec![read_tool("ungranted", Capability::SystemListContainers)];
         let clock = || "t".to_string();
         let mut sink = Collector(Rc::new(RefCell::new(String::new())));
         let user = ChatMessage::text("u", ChatRole::User, "q");
@@ -4772,17 +4775,17 @@ async fn step_budget_circuit_breaks() {
         reply: "x".into(),
     };
     let reg = vec![
-        read_tool("sysinfo", Capability::SystemInfo),
-        read_tool("logs", Capability::ContainerLogs),
-        read_tool("ports", Capability::NetworkPorts),
+        read_tool("sysinfo", Capability::SystemReadInfo),
+        read_tool("logs", Capability::SystemReadContainerLogs),
+        read_tool("ports", Capability::SystemListNetworkPorts),
     ];
     // A scope granting all three so each tool is exposed.
     let mut params = claim();
     params.current_pdp_scope = AgentScope {
         granted: vec![
-            Capability::SystemInfo,
-            Capability::ContainerLogs,
-            Capability::NetworkPorts,
+            Capability::SystemReadInfo,
+            Capability::SystemReadContainerLogs,
+            Capability::SystemListNetworkPorts,
         ],
         expires_at: None,
         policy_name: None,
@@ -4829,16 +4832,16 @@ async fn tight_step_budget_circuit_breaks_at_two() {
         reply: "x".into(),
     };
     let reg = vec![
-        read_tool("sysinfo", Capability::SystemInfo),
-        read_tool("logs", Capability::ContainerLogs),
-        read_tool("ports", Capability::NetworkPorts),
+        read_tool("sysinfo", Capability::SystemReadInfo),
+        read_tool("logs", Capability::SystemReadContainerLogs),
+        read_tool("ports", Capability::SystemListNetworkPorts),
     ];
     let mut params = claim();
     params.current_pdp_scope = AgentScope {
         granted: vec![
-            Capability::SystemInfo,
-            Capability::ContainerLogs,
-            Capability::NetworkPorts,
+            Capability::SystemReadInfo,
+            Capability::SystemReadContainerLogs,
+            Capability::SystemListNetworkPorts,
         ],
         expires_at: None,
         policy_name: None,
@@ -4882,7 +4885,7 @@ async fn repeated_visual_fence_rejections_hit_repeat_limit() {
     let model = ScriptModel {
         turns: RefCell::new(
             (0..=crate::MAX_SAME_TOOL_PER_TURN)
-                .map(|i| tool_use(&format!("c{i}"), "send_background_input"))
+                .map(|i| tool_use(&format!("c{i}"), "desktop_send_background_input"))
                 .collect(),
         ),
         requests: Rc::new(RefCell::new(vec![])),
@@ -4891,7 +4894,10 @@ async fn repeated_visual_fence_rejections_hit_repeat_limit() {
         calls: Rc::new(RefCell::new(vec![])),
         reply: "unused".into(),
     };
-    let reg = vec![read_tool("send_background_input", Capability::SystemInfo)];
+    let reg = vec![read_tool(
+        "desktop_send_background_input",
+        Capability::SystemReadInfo,
+    )];
     let clock = || "t".to_string();
     let mut sink = Collector(Rc::new(RefCell::new(String::new())));
     let config = LoopDeps {
@@ -4928,7 +4934,7 @@ async fn same_tool_repeat_circuit_breaks() {
         calls: Rc::new(RefCell::new(vec![])),
         reply: "x".into(),
     };
-    let reg = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let reg = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "t".to_string();
     let mut sink = Collector(Rc::new(RefCell::new(String::new())));
     let user = ChatMessage::text("u", ChatRole::User, "q");
@@ -5015,7 +5021,7 @@ async fn protocol_error_fails_turn() {
         calls: Rc::new(RefCell::new(vec![])),
         reply: "x".into(),
     };
-    let reg = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let reg = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "t".to_string();
     let mut sink = Collector(Rc::new(RefCell::new(String::new())));
     let user = ChatMessage::text("u", ChatRole::User, "q");
@@ -5053,7 +5059,7 @@ async fn busy_and_subject_guards() {
         calls: Rc::new(RefCell::new(vec![])),
         reply: "x".into(),
     };
-    let reg = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let reg = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "t".to_string();
     let mut sink = Collector(Rc::new(RefCell::new(String::new())));
     let user = ChatMessage::text("u", ChatRole::User, "q");
@@ -5081,7 +5087,7 @@ async fn prepends_system_prompt() {
         calls: Rc::new(RefCell::new(vec![])),
         reply: "x".into(),
     };
-    let reg = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let reg = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "t".to_string();
     let mut sink = Collector(Rc::new(RefCell::new(String::new())));
     let user = ChatMessage::text("u", ChatRole::User, "q");
@@ -5115,7 +5121,7 @@ async fn follow_up_turn_continues_conversation() {
         calls: Rc::new(RefCell::new(vec![])),
         reply: "x".into(),
     };
-    let reg = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let reg = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "t".to_string();
     let mut sink = Collector(Rc::new(RefCell::new(String::new())));
     run_agent_turn(
@@ -5211,7 +5217,7 @@ async fn over_budget_requires_checkpoint_before_main_request() {
         calls: Rc::new(RefCell::new(vec![])),
         reply: "x".into(),
     };
-    let reg = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let reg = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "2026-06-20T00:00:01Z".to_string();
     let mut sink = Collector(Rc::new(RefCell::new(String::new())));
     let d = deps(&sess, &model, &tools, &reg, &clock);
@@ -5361,7 +5367,7 @@ async fn projection_metrics_preserve_history_and_keep_capability_catalog_bounded
             "",
             vec![ToolCallRef {
                 id: "unknown-call".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: r#"{"schema_version":2,"shell":"bash","command":"printf safe","timeout_ms":1000}"#.into(),
             }],
         );
@@ -5415,7 +5421,7 @@ async fn projection_metrics_preserve_history_and_keep_capability_catalog_bounded
                     skill_materialize_confirmation: None,
                     item_id: "read-file".into(),
                     provider_id: "file.read".into(),
-                    tool_name: "read_text_file".into(),
+                    tool_name: "file_read_text".into(),
                     expected_effect:
                         desk_agent_protocol::capability_provider::CapabilityEffect::ReadFile,
                     resource_scope: Vec::new(),
@@ -5554,7 +5560,7 @@ async fn projection_metrics_preserve_history_and_keep_capability_catalog_bounded
         long.loaded_capability_detail_utf8_bytes
     );
     assert_eq!(short.loaded_capability_count, long.loaded_capability_count);
-    assert_eq!(long.capability_registry_count, 56);
+    assert_eq!(long.capability_registry_count, 54);
     assert!(long.conversation_message_count > short.conversation_message_count);
     assert!(long.session_snapshot_json_bytes > short.session_snapshot_json_bytes);
     println!(
@@ -5597,14 +5603,14 @@ struct ScriptedTools {
 }
 #[async_trait(?Send)]
 impl ToolSeam for ScriptedTools {
-    async fn read_task_output(
+    async fn command_read_output(
         &self,
         _session: &crate::session::PersistedAgentSession,
         task_id: &str,
         max_bytes: u32,
     ) -> Result<crate::seam::TaskOutputRead, AgentError> {
         self.task_calls.borrow_mut().push((
-            crate::wait_tools::READ_TASK_OUTPUT_TOOL_NAME.into(),
+            crate::tool_names::COMMAND_READ_OUTPUT.into(),
             task_id.into(),
             max_bytes,
         ));
@@ -5614,13 +5620,13 @@ impl ToolSeam for ScriptedTools {
             .pop_front()
             .expect("a scripted task output"))
     }
-    async fn stop_task(
+    async fn command_stop(
         &self,
         _session: &crate::session::PersistedAgentSession,
         task_id: &str,
     ) -> Result<crate::seam::StopTaskOutcome, AgentError> {
         self.task_calls.borrow_mut().push((
-            crate::wait_tools::STOP_TASK_TOOL_NAME.into(),
+            crate::tool_names::COMMAND_STOP.into(),
             task_id.into(),
             0,
         ));
@@ -5676,7 +5682,7 @@ impl ToolSeam for ScriptedTools {
         self.ack_reads.borrow_mut().push(self.reads.borrow().len());
         Ok(())
     }
-    async fn wait_for_task(
+    async fn background_wait_task(
         &self,
         _session: &crate::session::PersistedAgentSession,
         exec_request_id: &str,
@@ -5709,7 +5715,7 @@ fn mutating_tool(name: &str, cap: Capability) -> RegisteredTool {
 /// at `ConfirmEachAction`.
 fn exec_scope() -> AgentScope {
     AgentScope {
-        granted: vec![Capability::ShellExecConfirmed, Capability::SystemInfo],
+        granted: vec![Capability::CommandRunConfirmed, Capability::SystemReadInfo],
         expires_at: None,
         policy_name: None,
     }
@@ -5779,7 +5785,7 @@ fn exec_deps<'a>(
 async fn mutating_executes_then_answers() {
     let sess = MemSession::default();
     let model = ScriptModel {
-        turns: RefCell::new([tool_use("c1", "exec_command"), answer("done")].into()),
+        turns: RefCell::new([tool_use("c1", "command_run"), answer("done")].into()),
         requests: Rc::new(RefCell::new(vec![])),
     };
     let scripted = tools(vec![ExecOutcome::Executed {
@@ -5796,8 +5802,8 @@ async fn mutating_executes_then_answers() {
         event_id: None,
     }]);
     let reg = vec![mutating_tool(
-        "exec_command",
-        Capability::ShellExecConfirmed,
+        "command_run",
+        Capability::CommandRunConfirmed,
     )];
     let clock = || "t".to_string();
     let mut sink = Collector(Rc::new(RefCell::new(String::new())));
@@ -5875,7 +5881,7 @@ async fn ai_agent_retries_invalid_tool_arguments_once_then_fails() {
             calls: Rc::new(RefCell::new(Vec::new())),
             reply: "x".into(),
         };
-        let registry = vec![read_tool("sysinfo", Capability::SystemInfo)];
+        let registry = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
         let clock = || "2026-06-20T00:00:01Z".to_string();
         let outcome = run_agent_turn(
             &deps(&sess, &model, &tools, &registry, &clock),
@@ -5905,15 +5911,15 @@ async fn ai_agent_retries_invalid_tool_arguments_once_then_fails() {
 async fn durable_dispatch_refusal_does_not_claim_owner_rejection_or_execution() {
     let sess = MemSession::default();
     let model = ScriptModel {
-        turns: RefCell::new([tool_use("c1", "exec_command"), answer("not run")].into()),
+        turns: RefCell::new([tool_use("c1", "command_run"), answer("not run")].into()),
         requests: Rc::new(RefCell::new(vec![])),
     };
     let scripted = tools(vec![ExecOutcome::NotExecuted {
         reason: crate::seam::ExecReason::Server("input changed"),
     }]);
     let registry = vec![mutating_tool(
-        "exec_command",
-        Capability::ShellExecConfirmed,
+        "command_run",
+        Capability::CommandRunConfirmed,
     )];
     run_agent_turn(
         &exec_deps(&sess, &model, &scripted, &registry, &|| "now".into()),
@@ -5946,7 +5952,7 @@ async fn automation_turn_cannot_start_a_new_command() {
     let model = ScriptModel {
         turns: RefCell::new(
             [
-                tool_use("c1", "exec_command"),
+                tool_use("c1", "command_run"),
                 tool_use("c2", "read_sys"),
                 answer("done"),
             ]
@@ -5958,8 +5964,8 @@ async fn automation_turn_cannot_start_a_new_command() {
     // it is never reached for the mutating call.
     let scripted = tools(vec![]);
     let reg = vec![
-        mutating_tool("exec_command", Capability::ShellExecConfirmed),
-        read_tool("read_sys", Capability::SystemInfo),
+        mutating_tool("command_run", Capability::CommandRunConfirmed),
+        read_tool("read_sys", Capability::SystemReadInfo),
     ];
     let clock = || "t".to_string();
     let mut sink = Collector(Rc::new(RefCell::new(String::new())));
@@ -5984,7 +5990,7 @@ async fn automation_turn_cannot_start_a_new_command() {
     let reqs = model.requests.borrow();
     let first: Vec<_> = reqs[0].tools.iter().map(|t| t.name.clone()).collect();
     assert!(
-        !first.contains(&"exec_command".to_string()),
+        !first.contains(&"command_run".to_string()),
         "an automation turn must not be offered a mutating tool"
     );
     assert!(first.contains(&"read_sys".to_string()));
@@ -6143,7 +6149,7 @@ async fn mutating_unknown_returns_inspection_guidance_and_keeps_mutating() {
     let model = ScriptModel {
         turns: RefCell::new(
             [
-                tool_use("c1", "exec_command"),
+                tool_use("c1", "command_run"),
                 tool_use("c2", "read_sys"),
                 answer("status"),
             ]
@@ -6155,8 +6161,8 @@ async fn mutating_unknown_returns_inspection_guidance_and_keeps_mutating() {
         crate::session::ActionIdentity::agent_exec(5, "r1", "e1"),
     )]);
     let reg = vec![
-        mutating_tool("exec_command", Capability::ShellExecConfirmed),
-        read_tool("read_sys", Capability::SystemInfo),
+        mutating_tool("command_run", Capability::CommandRunConfirmed),
+        read_tool("read_sys", Capability::SystemReadInfo),
     ];
     let clock = || "2026-06-20T00:00:09Z".to_string();
     let mut sink = Collector(Rc::new(RefCell::new(String::new())));
@@ -6194,11 +6200,11 @@ async fn mutating_unknown_returns_inspection_guidance_and_keeps_mutating() {
     // Receipt uncertainty keeps both authorized mutations and inspection available.
     let reqs = model.requests.borrow();
     let follow_up: Vec<_> = reqs[1].tools.iter().map(|t| t.name.clone()).collect();
-    assert!(follow_up.contains(&"exec_command".to_string()));
+    assert!(follow_up.contains(&"command_run".to_string()));
     assert!(follow_up.contains(&"read_sys".to_string()));
     // The first model call DID advertise the mutating tool.
     let first: Vec<_> = reqs[0].tools.iter().map(|t| t.name.clone()).collect();
-    assert!(first.contains(&"exec_command".to_string()));
+    assert!(first.contains(&"command_run".to_string()));
 }
 
 /// A dispatched-to-background outcome closes the tool call with a task-id result
@@ -6210,7 +6216,7 @@ async fn mutating_dispatched_closes_with_task_id_and_keeps_mutating_available() 
     let model = ScriptModel {
         turns: RefCell::new(
             [
-                tool_use("c1", "exec_command"),
+                tool_use("c1", "command_run"),
                 tool_use("c2", "read_sys"),
                 answer("status"),
             ]
@@ -6222,8 +6228,8 @@ async fn mutating_dispatched_closes_with_task_id_and_keeps_mutating_available() 
         crate::session::ActionIdentity::agent_exec(8, "exec_task9", "e9"),
     )]);
     let reg = vec![
-        mutating_tool("exec_command", Capability::ShellExecConfirmed),
-        read_tool("read_sys", Capability::SystemInfo),
+        mutating_tool("command_run", Capability::CommandRunConfirmed),
+        read_tool("read_sys", Capability::SystemReadInfo),
     ];
     let clock = || "2026-06-20T00:00:09Z".to_string();
     let mut sink = Collector(Rc::new(RefCell::new(String::new())));
@@ -6276,7 +6282,7 @@ async fn mutating_dispatched_closes_with_task_id_and_keeps_mutating_available() 
     let replayed_json: serde_json::Value = serde_json::from_str(&replayed_dispatch.text).unwrap();
     assert_eq!(replayed_json["background_task_id"], "exec_task9");
     let follow_up: Vec<_> = reqs[1].tools.iter().map(|t| t.name.clone()).collect();
-    assert!(follow_up.contains(&"exec_command".to_string()));
+    assert!(follow_up.contains(&"command_run".to_string()));
     assert!(follow_up.contains(&"read_sys".to_string()));
 }
 
@@ -6305,8 +6311,8 @@ fn seeded_executing() -> MemSession {
 /// exposure matrix while `Executing`) plus the wait tool.
 fn wait_reg() -> Vec<RegisteredTool> {
     let mut reg = vec![mutating_tool(
-        "exec_command",
-        Capability::ShellExecConfirmed,
+        "command_run",
+        Capability::CommandRunConfirmed,
     )];
     reg.extend(crate::wait_tools::wait_tool_registry());
     reg
@@ -6323,7 +6329,7 @@ async fn wait_for_task_completes_clears_executing_and_acks() {
             [
                 tool_use_args(
                     "c2",
-                    "wait_for_task",
+                    "background_wait_task",
                     r#"{"background_task_id":"exec_task9"}"#,
                 ),
                 answer("it finished"),
@@ -6391,7 +6397,7 @@ async fn wait_for_task_still_running_keeps_the_task() {
             [
                 tool_use_args(
                     "c2",
-                    "wait_for_task",
+                    "background_wait_task",
                     r#"{"background_task_id":"exec_task9"}"#,
                 ),
                 answer("still going"),
@@ -6457,7 +6463,7 @@ async fn wait_for_task_unknown_degrades_to_outcome_unknown() {
             [
                 tool_use_args(
                     "c2",
-                    "wait_for_task",
+                    "background_wait_task",
                     r#"{"background_task_id":"exec_task9"}"#,
                 ),
                 answer("its outcome is unknown"),
@@ -6509,7 +6515,7 @@ async fn wait_for_task_unknown_degrades_to_outcome_unknown() {
 async fn executed_keys_the_result_message_on_the_delivery_id() {
     let sess = MemSession::default();
     let model = ScriptModel {
-        turns: RefCell::new([tool_use("c1", "exec_command"), answer("done")].into()),
+        turns: RefCell::new([tool_use("c1", "command_run"), answer("done")].into()),
         requests: Rc::new(RefCell::new(vec![])),
     };
     let scripted = tools(vec![ExecOutcome::Executed {
@@ -6526,8 +6532,8 @@ async fn executed_keys_the_result_message_on_the_delivery_id() {
         event_id: Some("work:8:done".into()),
     }]);
     let reg = vec![mutating_tool(
-        "exec_command",
-        Capability::ShellExecConfirmed,
+        "command_run",
+        Capability::CommandRunConfirmed,
     )];
     let clock = || "t".to_string();
     let mut sink = Collector(Rc::new(RefCell::new(String::new())));
@@ -6565,12 +6571,12 @@ async fn mutating_rejected_skips_remaining_in_turn() {
         tool_calls: vec![
             ToolCall {
                 id: "c1".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: r#"{"shell":"bash","command":"pwd","timeout_ms":10000}"#.into(),
             },
             ToolCall {
                 id: "c2".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: r#"{"shell":"bash","command":"pwd","timeout_ms":10000}"#.into(),
             },
         ],
@@ -6611,8 +6617,8 @@ async fn mutating_rejected_skips_remaining_in_turn() {
         reason: Some(crate::seam::ExecReason::Server("not now")),
     }]);
     let reg = vec![mutating_tool(
-        "exec_command",
-        Capability::ShellExecConfirmed,
+        "command_run",
+        Capability::CommandRunConfirmed,
     )];
     let clock = || "t".to_string();
     let mut sink = Collector(Rc::new(RefCell::new(String::new())));
@@ -6659,15 +6665,15 @@ async fn mutating_rejected_skips_remaining_in_turn() {
 async fn mutating_cancelled_before_dispatch_closes_truthfully() {
     let sess = MemSession::default();
     let model = ScriptModel {
-        turns: RefCell::new([tool_use("c1", "exec_command"), answer("ok")].into()),
+        turns: RefCell::new([tool_use("c1", "command_run"), answer("ok")].into()),
         requests: Rc::new(RefCell::new(vec![])),
     };
     let scripted = tools(vec![ExecOutcome::Cancelled {
         reason: Some(crate::seam::ExecReason::Server("operator stopped it")),
     }]);
     let reg = vec![mutating_tool(
-        "exec_command",
-        Capability::ShellExecConfirmed,
+        "command_run",
+        Capability::CommandRunConfirmed,
     )];
     let clock = || "t".to_string();
     let mut sink = Collector(Rc::new(RefCell::new(String::new())));
@@ -6725,8 +6731,8 @@ async fn mutating_backend_error_fails_turn() {
     let model = ScriptModel {
         turns: RefCell::new(
             [
-                tool_use("c1", "exec_command"),
-                tool_use("c2", "exec_command"),
+                tool_use("c1", "command_run"),
+                tool_use("c2", "command_run"),
                 answer("done"),
             ]
             .into(),
@@ -6735,8 +6741,8 @@ async fn mutating_backend_error_fails_turn() {
     };
     let failing = FailingExec;
     let reg = vec![mutating_tool(
-        "exec_command",
-        Capability::ShellExecConfirmed,
+        "command_run",
+        Capability::CommandRunConfirmed,
     )];
     let clock = || "t".to_string();
     let mut sink = Collector(Rc::new(RefCell::new(String::new())));
@@ -6811,13 +6817,13 @@ async fn a_failed_turn_closes_its_dangling_call_and_the_conversation_continues()
     let sess = MemSession::default();
     let requests = Rc::new(RefCell::new(vec![]));
     let model = ScriptModel {
-        turns: RefCell::new([tool_use("c1", "exec_command"), answer("restored")].into()),
+        turns: RefCell::new([tool_use("c1", "command_run"), answer("restored")].into()),
         requests: requests.clone(),
     };
     let tools = FailingOnce(std::cell::Cell::new(false));
     let reg = vec![mutating_tool(
-        "exec_command",
-        Capability::ShellExecConfirmed,
+        "command_run",
+        Capability::CommandRunConfirmed,
     )];
     let clock = || "t".to_string();
     let deps = deps(&sess, &model, &tools, &reg, &clock);
@@ -6924,12 +6930,12 @@ async fn retryable_mutating_error_returns_to_model_for_correction() {
             [
                 tool_use_args(
                     "c1",
-                    "exec_command",
+                    "command_run",
                     r#"{"command":"sleep 1","shell":"bash","timeout_ms":10000}"#,
                 ),
                 tool_use_args(
                     "c2",
-                    "exec_command",
+                    "command_run",
                     r#"{"command":"Start-Sleep 1","shell":"powershell","timeout_ms":10000}"#,
                 ),
                 answer("done"),
@@ -6942,8 +6948,8 @@ async fn retryable_mutating_error_returns_to_model_for_correction() {
         calls: RefCell::new(0),
     };
     let reg = vec![mutating_tool(
-        "exec_command",
-        Capability::ShellExecConfirmed,
+        "command_run",
+        Capability::CommandRunConfirmed,
     )];
     let clock = || "t".to_string();
     let mut sink = Collector(Rc::new(RefCell::new(String::new())));
@@ -7047,7 +7053,7 @@ async fn streams_read_tool_lifecycle_events() {
         calls: Rc::new(RefCell::new(vec![])),
         reply: "ok".into(),
     };
-    let reg = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let reg = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "t".to_string();
     let log = Rc::new(RefCell::new(vec![]));
     let mut sink = EventLog(log.clone());
@@ -7106,8 +7112,8 @@ async fn adaptive_read_closes_with_background_identity_and_keeps_followup_reads_
         reads: Rc::new(RefCell::new(vec![])),
     };
     let registry = vec![
-        read_tool("long_read", Capability::SystemInfo),
-        read_tool("read_sys", Capability::ContainerLogs),
+        read_tool("long_read", Capability::SystemReadInfo),
+        read_tool("read_sys", Capability::SystemReadContainerLogs),
     ];
     let clock = || "2026-08-31T00:00:00Z".to_string();
     let log = Rc::new(RefCell::new(vec![]));
@@ -7158,7 +7164,7 @@ async fn adaptive_read_closes_with_background_identity_and_keeps_followup_reads_
 async fn streams_awaiting_approval_event() {
     let sess = MemSession::default();
     let model = ScriptModel {
-        turns: RefCell::new([tool_use("c1", "exec_command"), answer("ok")].into()),
+        turns: RefCell::new([tool_use("c1", "command_run"), answer("ok")].into()),
         requests: Rc::new(RefCell::new(vec![])),
     };
     let scripted = tools(vec![ExecOutcome::Executed {
@@ -7175,8 +7181,8 @@ async fn streams_awaiting_approval_event() {
         event_id: None,
     }]);
     let reg = vec![mutating_tool(
-        "exec_command",
-        Capability::ShellExecConfirmed,
+        "command_run",
+        Capability::CommandRunConfirmed,
     )];
     let clock = || "t".to_string();
     let log = Rc::new(RefCell::new(vec![]));
@@ -7193,7 +7199,7 @@ async fn streams_awaiting_approval_event() {
     assert_eq!(
         *log.borrow(),
         vec![
-            r#"approval:exec_command:c1:{"command":"pwd","schema_version":2,"shell":"bash","timeout_ms":10000}"#
+            r#"approval:command_run:c1:{"command":"pwd","schema_version":2,"shell":"bash","timeout_ms":10000}"#
                 .to_string(),
             "finished:c1:true:exit_code=0".to_string(),
             "answer:ok".to_string(),
@@ -7219,7 +7225,7 @@ async fn streams_discarded_on_truncated_turn() {
         calls: Rc::new(RefCell::new(vec![])),
         reply: "x".into(),
     };
-    let reg = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let reg = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "t".to_string();
     let log = Rc::new(RefCell::new(vec![]));
     let mut sink = EventLog(log.clone());
@@ -7257,7 +7263,7 @@ async fn truncated_turn_retries_once_with_server_recovery_notice() {
         calls: Rc::new(RefCell::new(vec![])),
         reply: "x".into(),
     };
-    let reg = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let reg = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "t".to_string();
     let log = Rc::new(RefCell::new(vec![]));
     let mut sink = EventLog(log.clone());
@@ -7316,7 +7322,7 @@ async fn reasoning_only_max_tokens_reports_runtime_budget_configuration_error() 
         calls: Rc::new(RefCell::new(vec![])),
         reply: "x".into(),
     };
-    let reg = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let reg = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "t".to_string();
     let log = Rc::new(RefCell::new(vec![]));
     let mut sink = EventLog(log.clone());
@@ -7359,7 +7365,7 @@ async fn reasoning_only_end_turn_retries_once_with_server_recovery_notice() {
         calls: Rc::new(RefCell::new(vec![])),
         reply: "x".into(),
     };
-    let reg = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let reg = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "t".to_string();
     let log = Rc::new(RefCell::new(vec![]));
     let mut sink = EventLog(log.clone());
@@ -7409,7 +7415,7 @@ async fn repeated_reasoning_only_end_turn_fails_after_one_bounded_retry() {
         calls: Rc::new(RefCell::new(vec![])),
         reply: "x".into(),
     };
-    let reg = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let reg = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "t".to_string();
     let log = Rc::new(RefCell::new(vec![]));
     let mut sink = EventLog(log.clone());
@@ -7447,7 +7453,7 @@ async fn empty_end_turn_without_reasoning_also_uses_bounded_recovery() {
         calls: Rc::new(RefCell::new(vec![])),
         reply: "x".into(),
     };
-    let reg = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let reg = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "t".to_string();
     let outcome = run_agent_turn(
         &deps(&sess, &model, &tools, &reg, &clock),
@@ -7477,7 +7483,7 @@ async fn context_window_stop_is_not_reported_as_output_truncation() {
         calls: Rc::new(RefCell::new(vec![])),
         reply: "x".into(),
     };
-    let reg = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let reg = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "t".to_string();
     let log = Rc::new(RefCell::new(vec![]));
     let mut sink = EventLog(log.clone());
@@ -7525,7 +7531,7 @@ async fn unknown_stop_is_protocol_error_without_retry_or_tool_execution() {
         calls: calls.clone(),
         reply: "x".into(),
     };
-    let reg = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let reg = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "t".to_string();
     let log = Rc::new(RefCell::new(vec![]));
     let outcome = run_agent_turn(
@@ -7717,8 +7723,8 @@ async fn enforced_model_turn_block_reviews_once_and_persists_only_fixed_placehol
         reply: "must not run".into(),
     };
     let registry = vec![
-        read_tool("sysinfo", Capability::SystemInfo),
-        read_tool("logs", Capability::ContainerLogs),
+        read_tool("sysinfo", Capability::SystemReadInfo),
+        read_tool("logs", Capability::SystemReadContainerLogs),
     ];
     let safety = SafetyScript {
         model_turn_results: RefCell::new(
@@ -7908,7 +7914,7 @@ async fn enforced_allow_persists_and_commits_before_tool_dispatch() {
         calls: Rc::new(RefCell::new(vec![])),
         reply: "ok".into(),
     };
-    let registry = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let registry = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let safety = SafetyScript {
         model_turn_results: RefCell::new(
             [
@@ -8020,8 +8026,8 @@ async fn rejected_tool_image_is_not_persisted_and_remaining_calls_are_paired() {
         raw_content: RAW_TOOL_CONTENT.into(),
     };
     let registry = vec![
-        read_tool("first", Capability::SystemInfo),
-        read_tool("second", Capability::ContainerLogs),
+        read_tool("first", Capability::SystemReadInfo),
+        read_tool("second", Capability::SystemReadContainerLogs),
     ];
     let safety = SafetyScript {
         model_turn_results: RefCell::new(
@@ -8111,7 +8117,7 @@ async fn rejected_mutating_result_image_is_not_persisted_and_delivery_is_acked()
     let image_data_url = "data:image/jpeg;base64,AQID".to_string();
     let sess = MemSession::default();
     let model = ScriptModel {
-        turns: RefCell::new([tool_use("c1", "exec_command")].into()),
+        turns: RefCell::new([tool_use("c1", "command_run")].into()),
         requests: Rc::new(RefCell::new(vec![])),
     };
     let scripted = tools(vec![ExecOutcome::Executed {
@@ -8128,8 +8134,8 @@ async fn rejected_mutating_result_image_is_not_persisted_and_delivery_is_acked()
         event_id: Some("work:8:done".into()),
     }]);
     let registry = vec![mutating_tool(
-        "exec_command",
-        Capability::ShellExecConfirmed,
+        "command_run",
+        Capability::CommandRunConfirmed,
     )];
     let safety = SafetyScript {
         model_turn_results: RefCell::new(
@@ -8214,7 +8220,7 @@ async fn unavailable_wait_result_image_fails_closed_clears_task_and_acks() {
         turns: RefCell::new(
             [tool_use_args(
                 "c2",
-                "wait_for_task",
+                "background_wait_task",
                 r#"{"background_task_id":"exec_task9"}"#,
             )]
             .into(),
@@ -8440,7 +8446,7 @@ fn artifact_consumer_lineage_resolves_a_prior_typed_artifact_result() {
 
     let call = ToolCall {
         id: "outlook-1".into(),
-        name: "prepare_outlook_draft".into(),
+        name: "draft_prepare_email".into(),
         arguments_json: serde_json::json!({
             "attachment": {"artifact": {"content": {
                 "kind": "artifact",
@@ -8553,7 +8559,7 @@ fn artifact_producer_lineage_resolves_preview_and_current_requirement() {
     preview.data_envelope = Some(envelope(
         "preview-envelope-1",
         "spreadsheet.merge",
-        "preview_spreadsheet_merge",
+        "spreadsheet_preview_merge",
         'b',
     ));
     session.conversation.push(preview);
@@ -8562,7 +8568,7 @@ fn artifact_producer_lineage_resolves_preview_and_current_requirement() {
         "",
         vec![ToolCallRef {
             id: "search-call-1".into(),
-            name: "search_public_web".into(),
+            name: "web_search".into(),
             arguments_json: r#"{"query":"public benchmark"}"#.into(),
         }],
     ));
@@ -8582,14 +8588,14 @@ fn artifact_producer_lineage_resolves_preview_and_current_requirement() {
     search.data_envelope = Some(envelope(
         "search-envelope-1",
         "web.search",
-        "search_public_web",
+        "web_search",
         'd',
     ));
     session.conversation.push(search);
 
     let call = ToolCall {
         id: "docx-1".into(),
-        name: "create_word_report".into(),
+        name: "document_create_report".into(),
         arguments_json: serde_json::json!({
             "preview_id": "preview-1",
             "file_name": "report.docx",
@@ -8609,8 +8615,8 @@ fn artifact_producer_lineage_resolves_preview_and_current_requirement() {
     );
     let mut result = Some(envelope(
         "docx-envelope-1",
-        "word.document",
-        "create_word_report",
+        "document.report",
+        "document_create_report",
         'c',
     ));
     bind_tool_input_envelopes(&session, &call, &mut result).unwrap();
@@ -8706,7 +8712,7 @@ fn requested_artifact_projection_restores_only_verbatim_named_typed_artifact() {
     let mut artifact = ChatMessage::tool_result("artifact", "call", artifact_json.to_string());
     artifact.data_envelope = Some(envelope(
         "artifact-envelope",
-        "create_word_report",
+        "document_create_report",
         Sensitivity::Sensitive,
     ));
     let mut user = ChatMessage::text(
@@ -8871,7 +8877,7 @@ fn requested_file_operation_projection_requires_current_verified_device_evidence
         "",
         vec![crate::chat::ToolCallRef {
             id: "delete-call".into(),
-            name: "delete_text_file".into(),
+            name: "file_delete_text".into(),
             arguments_json: "{}".into(),
         }],
     );
@@ -8886,7 +8892,7 @@ fn requested_file_operation_projection_requires_current_verified_device_evidence
             .build(),
         owner.data_envelope.as_ref(),
         "delete-call",
-        "delete_text_file",
+        "file_delete_text",
         false,
     )
     .unwrap();
@@ -8987,7 +8993,7 @@ fn permission_resume_projection_restores_only_bounded_reusable_references() {
     );
     preview.data_envelope = Some(envelope(
         "preview-envelope",
-        "preview_spreadsheet_merge",
+        "spreadsheet_preview_merge",
         Sensitivity::Sensitive,
     ));
     let search_call = ChatMessage::agent_tool_calls(
@@ -8995,7 +9001,7 @@ fn permission_resume_projection_restores_only_bounded_reusable_references() {
         "",
         vec![ToolCallRef {
             id: "search-call-1".into(),
-            name: "search_public_web".into(),
+            name: "web_search".into(),
             arguments_json: r#"{"query":"public benchmark"}"#.into(),
         }],
     );
@@ -9015,7 +9021,7 @@ fn permission_resume_projection_restores_only_bounded_reusable_references() {
     );
     search.data_envelope = Some(envelope(
         "search-envelope",
-        "search_public_web",
+        "web_search",
         Sensitivity::Sensitive,
     ));
     let page = BrowserPageRef {
@@ -9070,7 +9076,7 @@ fn permission_resume_projection_restores_only_bounded_reusable_references() {
         ChatMessage::tool_result("browser-result", "browser-call-1", browser_completion);
     let mut browser_result_envelope = envelope(
         "browser-envelope",
-        "browser_open_page",
+        "browser_navigate",
         Sensitivity::Sensitive,
     );
     browser_result_envelope.retention.expires_at_unix_ms = Some(9_999);
@@ -9127,7 +9133,7 @@ fn permission_resume_projection_restores_only_bounded_reusable_references() {
     );
     let mut gmail_envelope = envelope(
         "gmail-browser-envelope",
-        "browser_take_snapshot",
+        "browser_snapshot_page",
         Sensitivity::Sensitive,
     );
     gmail_envelope.retention.expires_at_unix_ms = Some(9_999);
@@ -9177,7 +9183,7 @@ fn permission_resume_projection_restores_only_bounded_reusable_references() {
     assert!(projection.text.contains("Message Body"));
     let wait_input = ToolCall {
         id: "wait-model".into(),
-        name: "browser_wait_for".into(),
+        name: "browser_wait".into(),
         arguments_json: serde_json::json!({
             "page_id":"page-gmail-1","element_id":"gmail-to","timeout_ms":500
         })
@@ -9229,10 +9235,10 @@ fn permission_resume_projection_restores_only_bounded_reusable_references() {
         .as_mut()
         .unwrap()
         .provenance
-        .source_tool_name = "browser_navigate_page".into();
+        .source_tool_name = "browser_navigate".into();
     after_navigation.push(newer);
     let snapshot_call = ToolCall {
-        name: "browser_take_snapshot".into(),
+        name: "browser_snapshot_page".into(),
         arguments_json: serde_json::json!({"page_id":"page-gmail-1","max_elements":20}).to_string(),
         ..wait_input.clone()
     };
@@ -9255,7 +9261,7 @@ fn permission_resume_projection_restores_only_bounded_reusable_references() {
             .text
             .contains("supersedes only an older catalog claim")
     );
-    assert!(projection.text.contains("browser_take_snapshot"));
+    assert!(projection.text.contains("browser_snapshot_page"));
     assert!(!projection.text.contains("must not be replayed"));
     assert!(!projection.text.contains("raw page title"));
     let projected = projection.data_envelope.unwrap();
@@ -9375,7 +9381,7 @@ fn browser_permission_references_must_match_unexpired_verified_edge_evidence() {
         },
         provenance: DataProvenance {
             source_provider_id: "browser.extension".into(),
-            source_tool_name: "browser_open_page".into(),
+            source_tool_name: "browser_navigate".into(),
             source_object_id: None,
             source_envelope_ids: Vec::new(),
         },
@@ -9399,7 +9405,7 @@ fn browser_permission_references_must_match_unexpired_verified_edge_evidence() {
             launch_confirmation: None,
             skill_materialize_confirmation: None,
             item_id: "activate-compose".into(),
-            provider_id: "browser.element.activate".into(),
+            provider_id: "browser.activate.element".into(),
             tool_name: "browser_activate_element".into(),
             expected_effect: CapabilityEffect::InputFallback,
             resource_scope: Vec::new(),
@@ -9433,7 +9439,7 @@ fn browser_permission_references_must_match_unexpired_verified_edge_evidence() {
         request_for(serde_json::json!({"page": page.clone(), "max_elements": 64}).to_string());
     snapshot_request.items[0].item_id = "take-snapshot".into();
     snapshot_request.items[0].provider_id = snapshot_provider.wire.provider_id.clone();
-    snapshot_request.items[0].tool_name = "browser_take_snapshot".into();
+    snapshot_request.items[0].tool_name = "browser_snapshot_page".into();
     snapshot_request.items[0].expected_effect = snapshot_descriptor.wire.effect;
     let snapshot_inventory = [crate::capability_availability::CapabilityAvailability {
         provider_id: snapshot_provider.wire.provider_id.clone(),
@@ -9474,7 +9480,7 @@ fn browser_permission_references_must_match_unexpired_verified_edge_evidence() {
         "the dynamic candidate must remain closed without verified browser evidence"
     );
 
-    let content = providers.capability_for_tool("read_text_file").unwrap();
+    let content = providers.capability_for_tool("file_read_text").unwrap();
     let content_provider = providers
         .provider_for_capability(&content.wire.capability_id)
         .unwrap();
@@ -9630,7 +9636,7 @@ async fn stage5_fake_same_run_composes_research_artifacts_and_manual_handoffs_wi
                 description: "read".into(),
                 parameters_schema: serde_json::json!({"type":"object"}),
             },
-            required_device_capability: Some(Capability::SystemInfo),
+            required_device_capability: Some(Capability::SystemReadInfo),
             effect: ToolEffect::ReadOnly,
         }
     }
@@ -9649,12 +9655,12 @@ async fn stage5_fake_same_run_composes_research_artifacts_and_manual_handoffs_wi
     let model = ScriptModel {
         turns: RefCell::new(
             [
-                tool_use("read-1", "inspect_spreadsheets"),
-                tool_use("read-2", "preview_spreadsheet_merge"),
-                tool_use("read-3", "search_public_web"),
-                tool_use("xlsx-1", "create_workbook"),
-                tool_use("docx-1", "create_word_report"),
-                tool_use_args("outlook-1", "prepare_outlook_draft", &convert_args),
+                tool_use("read-1", "spreadsheet_inspect_files"),
+                tool_use("read-2", "spreadsheet_preview_merge"),
+                tool_use("read-3", "web_search"),
+                tool_use("xlsx-1", "spreadsheet_create_file"),
+                tool_use("docx-1", "document_create_report"),
+                tool_use_args("outlook-1", "draft_prepare_email", &convert_args),
                 tool_use("fill-1", "browser_fill_form"),
                 answer("combined task complete"),
             ]
@@ -9723,13 +9729,13 @@ async fn stage5_fake_same_run_composes_research_artifacts_and_manual_handoffs_wi
         Some(handoff_envelope("fill-envelope-1", "fill-result-1")),
     ]);
     let registry = vec![
-        read_tool("inspect_spreadsheets"),
-        read_tool("preview_spreadsheet_merge"),
-        read_tool("search_public_web"),
-        mutating_tool("create_workbook", Capability::ShellExecConfirmed),
-        mutating_tool("create_word_report", Capability::ShellExecConfirmed),
-        mutating_tool("prepare_outlook_draft", Capability::ShellExecConfirmed),
-        mutating_tool("browser_fill_form", Capability::ShellExecConfirmed),
+        read_tool("spreadsheet_inspect_files"),
+        read_tool("spreadsheet_preview_merge"),
+        read_tool("web_search"),
+        mutating_tool("spreadsheet_create_file", Capability::CommandRunConfirmed),
+        mutating_tool("document_create_report", Capability::CommandRunConfirmed),
+        mutating_tool("draft_prepare_email", Capability::CommandRunConfirmed),
+        mutating_tool("browser_fill_form", Capability::CommandRunConfirmed),
     ];
     let clock = || "2026-06-20T00:00:00Z".to_string();
     let outcome = run_agent_turn(
@@ -9809,7 +9815,7 @@ async fn exercise_scheduled_permission_pause() {
     session.trigger_origin = crate::session::TriggerOrigin::ScheduledTask;
     let original = ToolCall {
         id: "first".into(),
-        name: "read_system_info".into(),
+        name: "system_read_info".into(),
         arguments_json: "{ \n }".into(),
     };
     let remaining = ToolCall {
@@ -9858,7 +9864,7 @@ async fn exercise_scheduled_permission_pause() {
     let observation_batch = tool_input_metrics::observed(
         &original,
         recorder.clone(),
-        read_tool(&original.name, Capability::SystemInfo).spec,
+        read_tool(&original.name, Capability::SystemReadInfo).spec,
     );
     let observation = observation_batch.input(0);
     let initial_events = recorder.0.lock().unwrap().len();
@@ -9874,7 +9880,7 @@ async fn exercise_scheduled_permission_pause() {
             2 => invalid_request.items[0].suggested_max_uses = 2,
             3 => invalid_session.permission_requests.push(request.clone()),
             4 => invalid_call.arguments_json = r#"{"changed":true}"#.into(),
-            5 => invalid_call.name = "read_process_list".into(),
+            5 => invalid_call.name = "system_list_processes".into(),
             // Changed arguments now fail on the canonical binding, not on a
             // re-check of the in-process resolution.
             6 => invalid_session.conversation[0].role = ChatRole::User,
@@ -9882,7 +9888,7 @@ async fn exercise_scheduled_permission_pause() {
                 let mut other = ChatMessage::text("other", ChatRole::Assistant, "");
                 other.tool_calls = vec![crate::chat::ToolCallRef {
                     id: original.id.clone(),
-                    name: "read_process_list".into(),
+                    name: "system_list_processes".into(),
                     arguments_json: "{}".into(),
                 }];
                 invalid_session.conversation.push(other);
@@ -10044,7 +10050,7 @@ async fn reasoning_display_is_saved_for_tool_turns_and_final_answers() {
         calls: Rc::new(RefCell::new(vec![])),
         reply: "ok".into(),
     };
-    let registry = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let registry = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "2026-06-20T00:00:01Z".to_string();
     let mut sink = Collector(Rc::new(RefCell::new(String::new())));
     let result = run_agent_turn(
@@ -10097,7 +10103,7 @@ async fn personal_agent_rejects_a_mixed_forget_batch_before_dispatching_its_othe
     *store.inner.borrow_mut() = Some(session);
     let mut batch = tool_use_args(
         "forget-call",
-        crate::ai_agent::data_tools::MANAGE_MEMORIES,
+        crate::tool_names::MEMORY_MANAGE,
         r#"{"operation":"forget","memory_id":"memory-1","expected_revision":1}"#,
     );
     batch.tool_calls.push(ToolCall {
@@ -10114,7 +10120,7 @@ async fn personal_agent_rejects_a_mixed_forget_batch_before_dispatching_its_othe
         calls: calls.clone(),
         reply: "unused".into(),
     };
-    let registry = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let registry = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "2026-10-22T00:00:01Z".into();
     let result = run_agent_turn(
         &deps(&store, &model, &tools, &registry, &clock),
@@ -10143,9 +10149,7 @@ async fn personal_agent_rejects_a_mixed_forget_batch_before_dispatching_its_othe
 fn exercise_g1_compaction_and_recall_pipeline() {
     use crate::chat::{ChatMessage, OwnerInputKind, ToolCall, ToolCallRef};
     use crate::conversation_attachment::model_read::{ReadReceipt, settle_covered};
-    use crate::conversation_history::{
-        HistoryPage, LOAD_CONVERSATION_HISTORY_TOOL_NAME, load_history_page_bounded,
-    };
+    use crate::conversation_history::{HistoryPage, load_history_page_bounded};
     use crate::dynamic_run::{
         TASK_STATUS_PROJECTION_SCHEMA_VERSION, TaskStatus, TaskStatusItem, TaskStatusProjection,
     };
@@ -10227,7 +10231,7 @@ fn exercise_g1_compaction_and_recall_pipeline() {
             "",
             vec![ToolCallRef {
                 id: call_id.clone(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: r#"{"command":"ps aux"}"#.into(),
             }],
             ReplayDisposition::Present {
@@ -10265,7 +10269,7 @@ fn exercise_g1_compaction_and_recall_pipeline() {
         .unwrap()
         .data_envelope
         .unwrap();
-        tool_env.provenance.source_tool_name = "exec_command".into();
+        tool_env.provenance.source_tool_name = "command_run".into();
         tool_env.sensitivity = Sensitivity::Sensitive;
         tool.set_label(Some(tool_env));
         if step == 4 {
@@ -10479,7 +10483,7 @@ fn exercise_g1_compaction_and_recall_pipeline() {
     .unwrap()
     .data_envelope
     .unwrap();
-    late_env.provenance.source_tool_name = "exec_command".into();
+    late_env.provenance.source_tool_name = "command_run".into();
     late_env.allowed_destinations.clear();
     assert!(reloaded.apply_completion_with_envelope(
         "evt-bg-6",
@@ -10537,7 +10541,7 @@ fn exercise_g1_compaction_and_recall_pipeline() {
         .to_owned();
     let recall_call = ToolCall {
         id: "recall-1".into(),
-        name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+        name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
         arguments_json:
             serde_json::json!({ "around_message_id": omitted_alias, "limit": 4, "max_bytes":8192 })
                 .to_string(),
@@ -10572,7 +10576,7 @@ fn exercise_g1_compaction_and_recall_pipeline() {
     // Raw native ID rejected by strict msgN expansion.
     let raw_call = ToolCall {
         id: "recall-raw".into(),
-        name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+        name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
         arguments_json: serde_json::json!({ "around_message_id": omitted_id }).to_string(),
     };
     assert!(reloaded.ui_references.expand_call(&raw_call).is_err());
@@ -10580,7 +10584,7 @@ fn exercise_g1_compaction_and_recall_pipeline() {
     // Post-checkpoint message rejected with "already in your context".
     let post_call = ToolCall {
         id: "recall-post".into(),
-        name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+        name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
         arguments_json: r#"{"around_message_id":"evt-bg-6"}"#.into(),
     };
     let post_ctx = crate::conversation_history::HistoryLoadContext {
@@ -10617,7 +10621,7 @@ fn compaction_rehearsal_save_reload_and_recall_fit_small_stacks() {
 }
 
 fn exercise_p2b_pending_events_compaction_recall_and_clear() {
-    use crate::conversation_history::{HistoryPage, LOAD_CONVERSATION_HISTORY_TOOL_NAME};
+    use crate::conversation_history::HistoryPage;
     use crate::model_context::{
         CompressorProvenanceV1, ContextBuildPlan, PinnedContextPolicy, apply_validated_checkpoint,
         parse_validated_context_summary, plan_model_context,
@@ -10707,13 +10711,13 @@ fn exercise_p2b_pending_events_compaction_recall_and_clear() {
         "",
         vec![crate::chat::ToolCallRef {
             id: "call-wait-p2b".into(),
-            name: crate::subagent::tools::WAIT_UPDATES.into(),
+            name: crate::tool_names::SUBAGENT_WAIT.into(),
             arguments_json: "{}".into(),
         }],
     ));
     let wait_msg = crate::subagent::wait::pending_receipt(
         &wait,
-        crate::subagent::tools::WAIT_UPDATES,
+        crate::tool_names::SUBAGENT_WAIT,
         &issuing_env,
     )
     .unwrap();
@@ -10945,7 +10949,7 @@ fn exercise_p2b_pending_events_compaction_recall_and_clear() {
         .ui_references
         .expand_call(&ToolCall {
             id: "h-sub".into(),
-            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
             arguments_json: serde_json::json!({ "around_message_id": sub_alias, "limit": 3 })
                 .to_string(),
         })
@@ -11015,10 +11019,10 @@ async fn read_conversation_attachment_exposed_only_with_real_attachment_sources(
             reply: "unused".into(),
         };
         let reg = vec![
-            read_tool("sysinfo", Capability::SystemInfo),
+            read_tool("sysinfo", Capability::SystemReadInfo),
             crate::registry::RegisteredTool {
                 spec: ToolSpec {
-                    name: crate::conversation_attachment::READ_ATTACHMENT_TOOL.into(),
+                    name: crate::tool_names::CONVERSATION_READ_ATTACHMENT.into(),
                     description: "read".into(),
                     parameters_schema: serde_json::json!({"type":"object"}),
                 },
@@ -11040,7 +11044,7 @@ async fn read_conversation_attachment_exposed_only_with_real_attachment_sources(
         reqs[0]
             .tools
             .iter()
-            .any(|t| t.name == crate::conversation_attachment::READ_ATTACHMENT_TOOL)
+            .any(|t| t.name == crate::tool_names::CONVERSATION_READ_ATTACHMENT)
     };
 
     let base = || {
@@ -11111,7 +11115,7 @@ async fn read_conversation_attachment_exposed_only_with_real_attachment_sources(
         "",
         vec![ToolCallRef {
             id: "tc-slot".into(),
-            name: "exec_command".into(),
+            name: "command_run".into(),
             arguments_json: "{}".into(),
         }],
     ));
@@ -11138,7 +11142,7 @@ async fn read_conversation_attachment_exposed_only_with_real_attachment_sources(
         "",
         vec![ToolCallRef {
             id: "tc-read".into(),
-            name: crate::conversation_attachment::READ_ATTACHMENT_TOOL.into(),
+            name: crate::tool_names::CONVERSATION_READ_ATTACHMENT.into(),
             arguments_json: "{}".into(),
         }],
     ));
@@ -11189,12 +11193,12 @@ async fn compaction_cas_failure_rolls_back_capability_disclosure_working_set() {
 
     let providers = crate::ai_agent::ai_agent_provider_registry();
     let target = providers
-        .capability_for_tool("browser_open_page")
+        .capability_for_tool("browser_navigate")
         .expect("browser descriptor")
         .registered_tool();
     let sys_cap = providers
-        .capability_for_tool("read_system_info")
-        .expect("read_system_info descriptor");
+        .capability_for_tool("system_read_info")
+        .expect("system_read_info descriptor");
     let inventory = providers
         .providers()
         .flat_map(|provider| {
@@ -11229,7 +11233,7 @@ async fn compaction_cas_failure_rolls_back_capability_disclosure_working_set() {
     existing.capability_disclosure.reset_for_input(1);
     existing
         .capability_disclosure
-        .record_use(&["read_system_info".into()]);
+        .record_use(&["system_read_info".into()]);
     existing
         .capability_disclosure
         .record_model_use(target.name(), true);
@@ -11309,14 +11313,14 @@ async fn compaction_cas_failure_rolls_back_capability_disclosure_working_set() {
     assert!(stored.model_context_state.entries.is_empty());
     assert_eq!(
         stored.capability_disclosure.advertised_tool_names,
-        vec!["read_system_info"]
+        vec!["system_read_info"]
     );
     assert_eq!(stored.capability_disclosure.definition_revision, 2);
     assert!(
         stored
             .capability_disclosure
             .used_tool_names
-            .contains("browser_open_page")
+            .contains("browser_navigate")
     );
 }
 
@@ -11326,15 +11330,15 @@ async fn active_context_attachment_promotes_matching_callable_tool_in_tier5() {
 
     let providers = crate::ai_agent::ai_agent_provider_registry();
     let live_doc_cap = providers
-        .capability_for_tool("inspect_live_document")
-        .expect("inspect_live_document descriptor");
+        .capability_for_tool("document_inspect_live")
+        .expect("document_inspect_live descriptor");
     let inventory = providers
         .providers()
         .flat_map(|provider| {
             provider.capabilities.iter().map(|capability| {
                 let ready = matches!(
                     capability.tool_spec.name.as_str(),
-                    "inspect_live_document" | "read_system_info" | "browser_open_page"
+                    "document_inspect_live" | "system_read_info" | "browser_navigate"
                 );
                 crate::capability_availability::CapabilityAvailability {
                     provider_id: provider.wire.provider_id.clone(),
@@ -11357,9 +11361,9 @@ async fn active_context_attachment_promotes_matching_callable_tool_in_tier5() {
         1,
         AgentScope {
             granted: vec![
-                Capability::DocumentLiveInspect,
-                Capability::SystemInfo,
-                Capability::BrowserPageObserve,
+                Capability::DocumentInspectLive,
+                Capability::SystemReadInfo,
+                Capability::BrowserObserve,
             ],
             expires_at: None,
             policy_name: None,
@@ -11431,13 +11435,13 @@ async fn active_context_attachment_promotes_matching_callable_tool_in_tier5() {
     registry.push(live_doc_cap.registered_tool());
     registry.push(
         providers
-            .capability_for_tool("read_system_info")
+            .capability_for_tool("system_read_info")
             .unwrap()
             .registered_tool(),
     );
     registry.push(
         providers
-            .capability_for_tool("browser_open_page")
+            .capability_for_tool("browser_navigate")
             .unwrap()
             .registered_tool(),
     );
@@ -11458,15 +11462,15 @@ async fn active_context_attachment_promotes_matching_callable_tool_in_tier5() {
     let reqs = requests.borrow();
     let tool_names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
     assert!(
-        tool_names.contains(&"inspect_live_document"),
+        tool_names.contains(&"document_inspect_live"),
         "active context attachment tool should be promoted in tier 5: {tool_names:?}"
     );
     assert!(
-        !tool_names.contains(&"read_system_info"),
+        !tool_names.contains(&"system_read_info"),
         "diagnostic read tool must stay deferred in tier 5: {tool_names:?}"
     );
     assert!(
-        !tool_names.contains(&"browser_open_page"),
+        !tool_names.contains(&"browser_navigate"),
         "unrelated non-core tool must NOT be proactively offered in tier 5: {tool_names:?}"
     );
 }
@@ -11480,7 +11484,7 @@ async fn deferred_builtin_tools_enforce_eligibility_cross_phase_pruning_clock_an
         .providers()
         .flat_map(|provider| {
             provider.capabilities.iter().map(|capability| {
-                let ready = capability.tool_spec.name == "read_system_info";
+                let ready = capability.tool_spec.name == "system_read_info";
                 crate::capability_availability::CapabilityAvailability {
                     provider_id: provider.wire.provider_id.clone(),
                     capability_id: capability.wire.capability_id.clone(),
@@ -11502,7 +11506,7 @@ async fn deferred_builtin_tools_enforce_eligibility_cross_phase_pruning_clock_an
     full_registry.extend(crate::goal_tools::open_registry());
     full_registry.push(
         providers
-            .capability_for_tool("read_system_info")
+            .capability_for_tool("system_read_info")
             .unwrap()
             .registered_tool(),
     );
@@ -11568,8 +11572,8 @@ async fn deferred_builtin_tools_enforce_eligibility_cross_phase_pruning_clock_an
             [
                 tool_use_args(
                     "load-sched",
-                    crate::capability_disclosure::LOAD_CAPABILITY_DETAILS_TOOL_NAME,
-                    r#"{"tool_names":["request_scheduled_task"]}"#,
+                    crate::tool_names::DESCRIBE_TOOLS,
+                    r#"{"tool_names":["schedule_request"]}"#,
                 ),
                 answer("done"),
             ]
@@ -11602,39 +11606,39 @@ async fn deferred_builtin_tools_enforce_eligibility_cross_phase_pruning_clock_an
             !reqs[0]
                 .tools
                 .iter()
-                .any(|t| t.name == crate::schedule::proposal::REQUEST_SCHEDULE)
+                .any(|t| t.name == crate::tool_names::SCHEDULE_REQUEST)
         );
         assert!(
             !reqs[0]
                 .tools
                 .iter()
-                .any(|t| t.name == crate::subagent::tools::CREATE)
+                .any(|t| t.name == crate::tool_names::SUBAGENT_MANAGE)
         );
         assert!(
             !reqs[0]
                 .messages
                 .iter()
                 .any(|m| m.text.contains("SCHEDULE PROPOSAL TIME CONTEXT")),
-            "clock_prompt must be omitted when request_scheduled_task is deferred"
+            "clock_prompt must be omitted when schedule_request is deferred"
         );
         assert!(
             reqs[0].messages[0]
                 .text
-                .contains("load create_subagent with describe_tools"),
+                .contains("load subagent_manage with describe_tools"),
             "cold turn must use DELEGATION_DISCOVERY_HINT"
         );
         assert!(
             reqs[1]
                 .tools
                 .iter()
-                .any(|t| t.name == crate::schedule::proposal::REQUEST_SCHEDULE)
+                .any(|t| t.name == crate::tool_names::SCHEDULE_REQUEST)
         );
         assert!(
             reqs[1]
                 .messages
                 .iter()
                 .any(|m| m.text.contains("SCHEDULE PROPOSAL TIME CONTEXT")),
-            "clock_prompt must appear once request_scheduled_task is loaded"
+            "clock_prompt must appear once schedule_request is loaded"
         );
     }
 
@@ -11658,8 +11662,8 @@ async fn deferred_builtin_tools_enforce_eligibility_cross_phase_pruning_clock_an
             [
                 tool_use_args(
                     "bad-load",
-                    crate::capability_disclosure::LOAD_CAPABILITY_DETAILS_TOOL_NAME,
-                    r#"{"tool_names":["request_scheduled_task"]}"#,
+                    crate::tool_names::DESCRIBE_TOOLS,
+                    r#"{"tool_names":["schedule_request"]}"#,
                 ),
                 answer("done"),
             ]
@@ -11716,7 +11720,7 @@ async fn deferred_builtin_tools_enforce_eligibility_cross_phase_pruning_clock_an
     stale_session.focus_epoch.input_revision = 1;
     stale_session.capability_disclosure.reset_for_input(1);
     stale_session.capability_disclosure.loaded_tool_names =
-        vec![crate::schedule::proposal::REQUEST_SCHEDULE.into()];
+        vec![crate::tool_names::SCHEDULE_REQUEST.into()];
     let stale_mem = MemSession {
         inner: RefCell::new(Some(stale_session)),
         ..Default::default()
@@ -11801,13 +11805,13 @@ async fn deferred_builtin_tools_enforce_eligibility_cross_phase_pruning_clock_an
         wb_reqs[0]
             .tools
             .iter()
-            .any(|t| t.name == crate::subagent::tools::CREATE)
+            .any(|t| t.name == crate::tool_names::SUBAGENT_MANAGE)
     );
     assert!(
         wb_reqs[0]
             .tools
             .iter()
-            .any(|t| t.name == crate::subagent::tools::ASSIGN)
+            .any(|t| t.name == crate::tool_names::SUBAGENT_MANAGE_TASK)
     );
     assert!(
         wb_reqs[0].messages[0]
@@ -11941,7 +11945,7 @@ fn task_status_turn(text: &str, finalize: bool, status: &str) -> ModelTurn {
         text: text.to_owned(),
         tool_calls: vec![ToolCall {
             id: "tc-status-1".into(),
-            name: crate::task_status_tools::UPDATE_TASK_STATUS_TOOL_NAME.into(),
+            name: crate::tool_names::PLAN_UPDATE.into(),
             arguments_json: serde_json::json!({
                 "finalize": finalize,
                 "items": [{

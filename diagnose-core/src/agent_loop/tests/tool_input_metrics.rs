@@ -84,7 +84,7 @@ async fn wait_observes_the_real_reference_check_and_never_dispatches_another_ope
         let deps = exec_deps(&store, &model, &runtime, &registry, &clock);
         let call = ToolCall {
             id: "private-provider-call".into(),
-            name: crate::wait_tools::WAIT_TOOL_NAME.into(),
+            name: crate::tool_names::BACKGROUND_WAIT_TASK.into(),
             arguments_json: arguments.into(),
         };
         let recorder = Arc::new(Recorder::default());
@@ -184,7 +184,7 @@ async fn real_empty_and_truncated_recovery_branches_emit_only_the_first_projecte
             calls: Rc::new(RefCell::new(vec![])),
             reply: "not invoked".into(),
         };
-        let registry = vec![read_tool("sysinfo", Capability::SystemInfo)];
+        let registry = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
         let clock = || "t".to_string();
         let outcome = run_agent_turn(
             &deps(&store, &model, &tools, &registry, &clock),
@@ -324,7 +324,7 @@ async fn directory_loop_binds_only_the_published_proposal_and_ends_waiting_for_t
         initial.latest_input_seq = 1;
         *store.inner.borrow_mut() = Some(initial);
         let script=ScriptModel { turns:RefCell::new([
-            tool_use_args("private-provider-call",crate::directory_tools::REQUEST_DIRECTORY,
+            tool_use_args("private-provider-call",crate::tool_names::DIRECTORY_REQUEST,
                 r#"{"path":"/tmp/private-directory","purpose":"private-directory-purpose"}"#),
             answer("directory decision received"),
         ].into()),requests:Rc::new(RefCell::new(vec![])) };
@@ -371,7 +371,7 @@ async fn directory_loop_binds_only_the_published_proposal_and_ends_waiting_for_t
                 .count(),
             1
         );
-        let input_events=events.iter().filter(|event|matches!(&event.payload,ObservationPayload::Tool(tool) if tool.tool_key==crate::directory_tools::REQUEST_DIRECTORY)).collect::<Vec<_>>();
+        let input_events=events.iter().filter(|event|matches!(&event.payload,ObservationPayload::Tool(tool) if tool.tool_key==crate::tool_names::DIRECTORY_REQUEST)).collect::<Vec<_>>();
         assert!(!input_events.is_empty());
         let mut restored = input_events[0].clone();
         for event in &input_events[1..] {
@@ -431,8 +431,8 @@ async fn repeat_limit_closes_the_tail_without_dispatch_or_input_rejection() {
         reply: "ok".into(),
     };
     let registry = vec![
-        read_tool("sysinfo", Capability::SystemInfo),
-        read_tool("logs", Capability::ContainerLogs),
+        read_tool("sysinfo", Capability::SystemReadInfo),
+        read_tool("logs", Capability::SystemReadContainerLogs),
     ];
     let clock = || "2026-06-20T00:00:01Z".into();
     let mut deps = deps(&store, &model, &tools, &registry, &clock);

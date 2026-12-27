@@ -667,7 +667,7 @@ mod tests {
             client_message_id: "message-1".into(),
             conversation_id: Some("agent-1".into()),
             locale: Some("en-US".into()),
-            selected_capability_ids: vec!["desktop.session.inspect".into()],
+            selected_capability_ids: vec!["desktop.inspect.session".into()],
             terminal_output_ref: None,
             selected_attachment_ids: Vec::new(),
             intent: AgentInputIntent::Queue {},
@@ -820,7 +820,7 @@ mod tests {
             conversation_target: crate::ai_agent::AiAgentConversationTarget::FixedDevice,
             conversation_id: "agent-1".into(),
             client_request_id: "context-change-1".into(),
-            selected_capability_ids: vec!["desktop.session.inspect".into()],
+            selected_capability_ids: vec!["desktop.inspect.session".into()],
         };
         update.validate().unwrap();
         let back: AiAgentContextUpdate =

@@ -27,9 +27,10 @@ async fn write_frame_with_memory(
                 let seen = &session.agent_data.as_ref().unwrap().current_memories[0];
                 vec![ToolCall {
                     id: "read-memory-for-update".into(),
-                    name: data_tools::READ_MEMORIES.into(),
-                    arguments_json: serde_json::json!({ "memory_ids": [seen.memory_id] })
-                        .to_string(),
+                    name: desk_agent_protocol::tool_names::MEMORY_READ.into(),
+                    arguments_json:
+                        serde_json::json!({"target": "current", "memory_ids": [seen.memory_id] })
+                            .to_string(),
                 }]
             },
         )
@@ -63,7 +64,7 @@ async fn write_frame_with_memory(
                 });
                 vec![ToolCall {
                     id: "interactive-write-call".into(),
-                    name: data_tools::MANAGE_MEMORIES.into(),
+                    name: desk_agent_protocol::tool_names::MEMORY_MANAGE.into(),
                     arguments_json: arguments.to_string(),
                 }]
             })
@@ -81,7 +82,7 @@ async fn write_frame_with_memory(
             arguments["memory_id"] = seen.memory_id.clone().into();
             arguments["expected_revision"] = (seen.revision + u64::from(unseen)).into();
         }
-        vec![ToolCall { id: "interactive-write-call".into(), name: data_tools::MANAGE_MEMORIES.into(), arguments_json: arguments.to_string() }]
+        vec![ToolCall { id: "interactive-write-call".into(), name: desk_agent_protocol::tool_names::MEMORY_MANAGE.into(), arguments_json: arguments.to_string() }]
     }).await
 }
 fn request(frame: &Frame) -> MemoryWriteRequest {
@@ -318,7 +319,7 @@ fn synchronous_memory_writes_fit_one_and_two_mib_stacks() {
 async fn unobserved_existing_update_target_cannot_be_overwritten() {
     let frame = Frame::with_call_scope("direct-unobserved-existing", true, None, true, false, None, async |store, _| {
         let target = memories::Entity::find().one(&store.db).await.unwrap().unwrap();
-        vec![ToolCall { id:"unobserved-write".into(), name:data_tools::MANAGE_MEMORIES.into(),
+        vec![ToolCall { id:"unobserved-write".into(), name:desk_agent_protocol::tool_names::MEMORY_MANAGE.into(),
             arguments_json:serde_json::json!({"operation":"update","memory_id":target.memory_id,"expected_revision":target.revision,
                 "summary":"Do not replace unseen memory", "content":"Do not replace an unseen memory"}).to_string() }]
     }).await;
@@ -346,7 +347,7 @@ async fn summary_index_alone_cannot_update_existing_memory_without_body_read() {
         let seen = &session.agent_data.as_ref().unwrap().current_memories[0];
         vec![ToolCall {
             id: "summary-only-write".into(),
-            name: data_tools::MANAGE_MEMORIES.into(),
+            name: desk_agent_protocol::tool_names::MEMORY_MANAGE.into(),
             arguments_json: serde_json::json!({
                 "operation": "update",
                 "memory_id": seen.memory_id,
@@ -474,7 +475,7 @@ async fn owner_input_references_resolve_to_the_captured_history_row() {
                 "source_refs":[{"kind":"input","id":"input:0","role":"evidence"}]});
             vec![ToolCall {
                 id: "interactive-write-call".into(),
-                name: data_tools::MANAGE_MEMORIES.into(),
+                name: desk_agent_protocol::tool_names::MEMORY_MANAGE.into(),
                 arguments_json: arguments.to_string(),
             }]
         },

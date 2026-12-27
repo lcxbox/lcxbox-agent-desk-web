@@ -6,7 +6,7 @@ For development, load this directory as an unpacked extension in `chrome://exten
 
 The Chrome extension is the only supported browser adapter. There is no external MCP browser process or development adapter.
 
-After navigation, the `browser_take_snapshot` AI tool (wire action `take_snapshot` in `src/protocol.js`) can refresh an already known tab within its approved origin. It returns new page and element references; writes and element waits still require an exact current observation. Cross-origin navigation requires fresh authorization. A lost mutation response is never replayed: read the current page to recover, preserving an unknown outcome until independently verified.
+After navigation, the `browser_snapshot_page` AI tool (wire action `take_snapshot` in `src/protocol.js`) can refresh an already known tab within its approved origin. It returns new page and element references; writes and element waits still require an exact current observation. Cross-origin navigation requires fresh authorization. A lost mutation response is never replayed: read the current page to recover, preserving an unknown outcome until independently verified.
 
 ## Packaging & Store Assets
 

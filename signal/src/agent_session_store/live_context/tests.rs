@@ -10,7 +10,7 @@ fn params() -> UpdateLiveContext {
         now.timestamp_millis() as u64,
     );
     selection.candidates[0].client_request_id =
-        desk_diagnose_core::live_context::selection_request_id("request-1", "desktop.ui.inspect");
+        desk_diagnose_core::live_context::selection_request_id("request-1", "desktop.inspect.ui");
     UpdateLiveContext {
         run_id: "conversation-1".into(),
         actor_id: "1".into(),
@@ -217,7 +217,7 @@ async fn selectable_live_context_requires_roster_and_keeps_the_physical_source()
     let store = store("sqlite::memory:").await;
     let mut original = params();
     original.update.conversation_target = SelectableDevices;
-    let tool = "inspect_live_document";
+    let tool = "document_inspect_live";
     let registry = desk_diagnose_core::ai_agent::ai_agent_provider_registry_ref();
     let capability = registry.capability_for_tool(tool).unwrap();
     let provider = registry

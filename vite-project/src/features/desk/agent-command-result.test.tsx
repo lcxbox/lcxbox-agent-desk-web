@@ -22,7 +22,7 @@ describe('command receipt presentation', () => {
     it('identifies a late timeout by its original command and supports locating that call', () => {
         const locate = vi.fn();
         render(<AgentCommandResult text={wire({ ...receipt, duration_ms: 300054 })}
-            tool={{ callId: 'search', name: 'exec_command', status: 'failed', output: null,
+            tool={{ callId: 'search', name: 'command_run', status: 'failed', output: null,
                 argumentsJson: JSON.stringify({ shell: 'powershell', command: "Get-ChildItem C:/ -Recurse\nWrite-Output done" }) }} onLocateCall={locate} />);
         expect(screen.getByText('powershell')).toBeTruthy();
         expect(screen.getByText('Get-ChildItem C:/ -Recurse')).toBeTruthy();

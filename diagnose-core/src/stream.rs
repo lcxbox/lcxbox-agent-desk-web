@@ -719,10 +719,10 @@ mod tests {
     fn awaiting_approval_sets_the_flag() {
         let (store, sink) = recorder();
         let mut b = StreamingTurnSink::new(sink, "r");
-        b.on_awaiting_approval("exec_command", "c1", r#"{"command":"uptime"}"#);
+        b.on_awaiting_approval("command_run", "c1", r#"{"command":"uptime"}"#);
         let ev = store.borrow();
         assert_eq!(ev[0].kind, AgentEventKind::ToolStarted);
-        assert_eq!(ev[0].tool_name.as_deref(), Some("exec_command"));
+        assert_eq!(ev[0].tool_name.as_deref(), Some("command_run"));
         assert_eq!(
             ev[0].tool_arguments_json.as_deref(),
             Some(r#"{"command":"uptime"}"#)
@@ -780,7 +780,7 @@ mod tests {
     fn a_finished_tool_keeps_stream_open_for_the_model_answer() {
         let (store, sink) = recorder();
         let mut stream = StreamingTurnSink::new(sink, "forget");
-        stream.on_tool_finished("manage_memories", true, "forgotten", Some("forget-call"));
+        stream.on_tool_finished("memory_manage", true, "forgotten", Some("forget-call"));
         assert!(!stream.is_terminated());
         assert!(store.borrow().iter().all(|event| !event.is_terminal()));
         stream.on_answer_committed("The memory was deleted.");

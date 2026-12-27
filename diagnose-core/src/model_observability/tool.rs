@@ -898,7 +898,7 @@ mod tests {
         let mut session = active_session();
         let mut input = ToolCall {
             id: "provider-schedule-call".into(),
-            name: crate::schedule::management_tools::LIST.into(),
+            name: crate::tool_names::SCHEDULE_LIST.into(),
             arguments_json: "{}".into(),
         };
         let (recorder, batch) = observed(&input);
@@ -968,8 +968,8 @@ mod tests {
         let mut session = active_session();
         let mut call = ToolCall {
             id: "call-id".into(),
-            name: crate::subagent::tools::LIST_TASKS.into(),
-            arguments_json: r#"{"subagent_id":"private-subagent"}"#.into(),
+            name: crate::tool_names::SUBAGENT_LIST.into(),
+            arguments_json: r#"{"target":"tasks","subagent_id":"private-subagent"}"#.into(),
         };
         let (recorder, batch) = observed(&call);
         assert!(matches!(
@@ -981,7 +981,7 @@ mod tests {
             last_tool(&recorder).stages[&Stage::Preflight],
             StageOutcome::Attempted
         );
-        call.arguments_json = r#"{"subagent_id":""}"#.into();
+        call.arguments_json = r#"{"target":"tasks","subagent_id":""}"#.into();
         let (recorder, batch) = observed(&call);
         assert!(crate::subagent::tools::parse_observed(&session, &call, &batch.input(0)).is_err());
         assert_eq!(last_tool(&recorder).conclusion, InputConclusion::Rejected);
@@ -1036,7 +1036,7 @@ mod tests {
         };
         let input = ToolCall {
             id: "private-provider-id".into(),
-            name: crate::conversation_attachment::READ_ATTACHMENT_TOOL.into(),
+            name: crate::tool_names::CONVERSATION_READ_ATTACHMENT.into(),
             arguments_json: r#"{"attachment_id":"attachment"}"#.into(),
         };
         let (recorder, batch) = observed(&input);
@@ -1113,7 +1113,7 @@ mod tests {
         let session = active_session();
         let call = ToolCall {
             id: "call-id".into(),
-            name: crate::schedule::management_tools::LIST.into(),
+            name: crate::tool_names::SCHEDULE_LIST.into(),
             arguments_json: r#"{"limit":3}"#.into(),
         };
         let advertised = BTreeMap::from([(

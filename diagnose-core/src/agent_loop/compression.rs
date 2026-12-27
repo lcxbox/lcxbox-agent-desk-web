@@ -510,7 +510,7 @@ pub(super) async fn apply_checkpoint(
         // Include `load_conversation_history` in the pre-commit rehearsal tool
         // list when it will be exposed after compaction (excluding Goal-control-only
         // or empty adjustment steps).
-        let history_tool_name = crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME;
+        let history_tool_name = crate::tool_names::CONVERSATION_LOAD_HISTORY;
         let is_goal_control_only = !preview_template.tools.is_empty()
             && preview_template.tools.iter().all(|spec| {
                 deps.registry.iter().any(|tool| {

@@ -18,7 +18,7 @@ fn item(device: &str) -> GrantRequestItem {
         skill_materialize_confirmation: None,
         item_id: "first".into(),
         provider_id: "desktop.session".into(),
-        tool_name: "inspect_desktop_session".into(),
+        tool_name: "desktop_inspect_session".into(),
         expected_effect: CapabilityEffect::ReadDevice,
         resource_scope: vec![format!("target:{device}")],
         operation_scope: vec!["observe".into()],
@@ -120,8 +120,8 @@ async fn decide_member(
     let registry = desk_diagnose_core::ai_agent::ai_agent_provider_registry();
     let inventory = [CapabilityAvailability {
         provider_id: "desktop.session".into(),
-        capability_id: "desktop.session.inspect".into(),
-        tool_name: "inspect_desktop_session".into(),
+        capability_id: "desktop.inspect.session".into(),
+        tool_name: "desktop_inspect_session".into(),
         compiled: true,
         enabled: true,
         connected: true,

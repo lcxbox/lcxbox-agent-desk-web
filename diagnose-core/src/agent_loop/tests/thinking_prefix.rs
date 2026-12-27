@@ -176,7 +176,7 @@ async fn signed_thinking_survives_runtime_tail_across_steps_and_turns() {
             calls: Rc::new(RefCell::new(vec![])),
             reply: "os".into(),
         };
-        let registry = vec![read_tool("sysinfo", Capability::SystemInfo)];
+        let registry = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
         let clock = || "2026-06-20T00:00:01Z".to_string();
         let first = run_agent_turn(
             &deps(&sess, &model, &tools, &registry, &clock),

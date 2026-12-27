@@ -169,7 +169,7 @@ pub fn resolve_excel_read_on_device(
         let Some(call) = calls.next() else {
             continue;
         };
-        if calls.next().is_some() || call.name != xlsx::INSPECT_TOOL {
+        if calls.next().is_some() || call.name != crate::tool_names::SPREADSHEET_INSPECT_CELL {
             continue;
         }
         let Ok(normalized) =

@@ -82,7 +82,7 @@ mod tests {
             "",
             vec![ToolCallRef {
                 id: "read-1".into(),
-                name: TOOL_NAME.into(),
+                name: crate::tool_names::ISSUE_READ.into(),
                 arguments_json: "{}".into(),
             }],
         ));

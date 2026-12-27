@@ -56,7 +56,7 @@ describe('agent-device-files', () => {
         const tools: AiAgentToolActivity[] = [
             tool(
                 'inspect-1',
-                'inspect_files',
+                'file_list',
                 { directory_request_id: 'dir-a' },
                 {
                     ReadContext: {
@@ -73,13 +73,13 @@ describe('agent-device-files', () => {
             ),
             tool(
                 'read-1',
-                'read_text_file',
+                'file_read_text',
                 { file_result_call_id: 'inspect-1', entry_name: 'README.md' },
                 { ReadContext: { FileContentRead: { display_name: 'README.md', content: 'hi' } } },
             ),
             tool(
                 'search-1',
-                'search_text_files',
+                'file_search_text',
                 { directory_request_id: 'dir-win' },
                 {
                     ReadContext: {
@@ -91,7 +91,7 @@ describe('agent-device-files', () => {
             ),
             tool(
                 'exec-1',
-                'exec_command',
+                'command_run',
                 {},
                 {
                     Exec: {
@@ -124,7 +124,7 @@ describe('agent-device-files', () => {
             ),
             tool(
                 'write-1',
-                'create_text_file',
+                'file_create_text',
                 { directory_request_id: 'dir-a', relative_path: 'reports/summary.md' },
                 {
                     result: 'verified',

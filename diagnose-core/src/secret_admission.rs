@@ -12,13 +12,20 @@ use serde_json::Value;
 use crate::redaction::KnownSecrets;
 use crate::redaction::user_secrets::{mentions_secret, secret_refs};
 
-/// Tools that may carry placeholders unchanged within the conversation.
-const PASS_THROUGH_TOOLS: [&str; 4] = [
-    crate::subagent::tools::ASSIGN,
-    crate::subagent::tools::MESSAGE_SUBAGENT,
-    crate::subagent::tools::MESSAGE_MAIN,
-    crate::owner_question::TOOL,
-];
+/// Operations that may carry placeholders unchanged within the conversation.
+fn allows_pass_through(tool_name: &str, arguments: &Value) -> bool {
+    match tool_name {
+        crate::tool_names::ASK_USER => true,
+        crate::tool_names::SUBAGENT_MANAGE_TASK => matches!(
+            arguments.get("operation").and_then(Value::as_str),
+            Some("assign" | "message")
+        ),
+        crate::tool_names::SUBAGENT_REPORT => {
+            arguments.get("operation").and_then(Value::as_str) == Some("message_main")
+        }
+        _ => false,
+    }
+}
 
 /// Why a call carrying a secret placeholder is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,7 +47,7 @@ impl SecretAdmissionError {
     pub fn message(self) -> &'static str {
         match self {
             Self::NotAllowedHere => {
-                "secret_not_allowed: a <secret:REF> placeholder may appear only in the command of a non-interactive exec_command (never in cwd, reason, file contents or other tools). To put a secret into a file, write it with a command. Nothing was executed."
+                "secret_not_allowed: a <secret:REF> placeholder may appear only in the command of a non-interactive command_run (never in cwd, reason, file contents or other tools). To put a secret into a file, write it with a command. Nothing was executed."
             }
             Self::Malformed => {
                 "secret_malformed: copy each <secret:REF> placeholder exactly as the owner's message shows it. Nothing was executed."
@@ -69,10 +76,10 @@ pub fn admit(
     if !value_mentions_secret(arguments) {
         return Ok(());
     }
-    if tool_name == crate::exec_tools::EXEC_TOOL_NAME {
+    if tool_name == crate::tool_names::COMMAND_RUN {
         return admit_command(arguments, known);
     }
-    if PASS_THROUGH_TOOLS.contains(&tool_name) {
+    if allows_pass_through(tool_name, arguments) {
         return Ok(());
     }
     if tool_name == crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME {
@@ -136,7 +143,7 @@ fn admit_permission_request(
                 }
                 if field != "exact_input"
                     || item.get("tool_name").and_then(Value::as_str)
-                        != Some(crate::exec_tools::EXEC_TOOL_NAME)
+                        != Some(crate::tool_names::COMMAND_RUN)
                 {
                     return Err(SecretAdmissionError::NotAllowedHere);
                 }

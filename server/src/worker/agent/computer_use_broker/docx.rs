@@ -18,7 +18,7 @@ pub(super) fn readiness(
     session_reason: Option<ComputerUseReadinessReason>,
 ) -> ComputerUseCapabilityReadiness {
     let mut report = super::pptx::readiness(ceiling, session_ready, session_reason);
-    report.capability = Capability::DocumentCopyInspect;
+    report.capability = Capability::DocumentInspectFile;
     report.adapter = ComputerUseAdapterRef {
         kind: ComputerUseAdapterKind::OfficeWord,
         version: office_batch::DOCX_ADAPTER_VERSION.into(),
@@ -32,7 +32,7 @@ pub(super) fn mutation_readiness(
     session_reason: Option<ComputerUseReadinessReason>,
 ) -> ComputerUseCapabilityReadiness {
     let mut report = readiness(ceiling, session_ready, session_reason);
-    report.capability = Capability::DocumentCopyPatchConfirmed;
+    report.capability = Capability::DocumentReplaceCopyBodyConfirmed;
     report
 }
 
@@ -211,8 +211,11 @@ mod tests {
                             office_batch::is_docx(&read.adapter)
                                 && office_batch::is_docx(&write.adapter)
                         );
-                        assert_eq!(read.capability, Capability::DocumentCopyInspect);
-                        assert_eq!(write.capability, Capability::DocumentCopyPatchConfirmed);
+                        assert_eq!(read.capability, Capability::DocumentInspectFile);
+                        assert_eq!(
+                            write.capability,
+                            Capability::DocumentReplaceCopyBodyConfirmed
+                        );
                         if !enabled || !observe || !office_semantic {
                             assert_eq!(
                                 read.reason,
@@ -253,7 +256,7 @@ mod tests {
         );
         assert!(report.context_references.iter().all(|entry| !matches!(
             entry.capability,
-            Capability::DocumentCopyInspect | Capability::DocumentCopyPatchConfirmed
+            Capability::DocumentInspectFile | Capability::DocumentReplaceCopyBodyConfirmed
         )));
     }
 }

@@ -7,7 +7,7 @@ const NOW: u64 = 1_800_000_000_000;
 #[test]
 fn directory_selector_is_in_exact_input_but_never_becomes_a_native_path() {
     let with_selector = call(
-        "create_text_file",
+        "file_create_text",
         json!({"directory_request_id":"approved-directory", "file_name":"notes.txt", "content_utf8":"hello"}),
     );
     let action = artifact_action_from_call(&with_selector).unwrap();
@@ -27,7 +27,7 @@ fn directory_selector_is_in_exact_input_but_never_becomes_a_native_path() {
             .contains("approved-directory")
     );
     let bad = call(
-        "create_text_file",
+        "file_create_text",
         json!({"directory_request_id":{"token":"forged"}, "file_name":"notes.txt", "content_utf8":"hello"}),
     );
     assert!(artifact_action_from_call(&bad).is_err());
@@ -38,7 +38,7 @@ fn text_creation_accepts_empty_files_but_enforces_the_utf8_byte_budget() {
     for content in [String::new(), "文".repeat(21_845)] {
         assert!(
             artifact_action_from_call(&call(
-                "create_text_file",
+                "file_create_text",
                 json!({"file_name":"notes.txt", "content_utf8":content})
             ))
             .is_ok()
@@ -46,7 +46,7 @@ fn text_creation_accepts_empty_files_but_enforces_the_utf8_byte_budget() {
     }
     assert!(
         artifact_action_from_call(&call(
-            "create_text_file",
+            "file_create_text",
             json!({"file_name":"notes.txt", "content_utf8":"文".repeat(21_846)})
         ))
         .is_err()
@@ -74,34 +74,36 @@ fn both_orchestrators_derive_closed_create_new_artifacts() {
     let cases = [
         (
             call(
-                "create_text_file",
+                "file_create_text",
                 json!({"file_name":"notes.txt","content_utf8":"hello"}),
             ),
-            Capability::FileArtifactCreateConfirmed,
+            Capability::FileCreateTextConfirmed,
         ),
         (
             call(
-                "create_workbook",
+                "spreadsheet_create_file",
                 json!({"preview_id":"preview-1","file_name":"merged.xlsx"}),
             ),
-            Capability::SpreadsheetWorkbookCreateConfirmed,
+            Capability::SpreadsheetCreateFileConfirmed,
         ),
         (
             call(
-                "create_formula_workbook",
+                "spreadsheet_create_file",
                 json!({
                     "preview_id":"preview-1",
                     "file_name":"formula.xlsx",
-                    "target_cell":"Merged!C2",
-                    "formula":"=SUM(Merged!A2:B2)",
-                    "locale":"en-US-a1"
+                    "formula_cell": {
+                        "target_cell":"Merged!C2",
+                        "formula":"=SUM(Merged!A2:B2)",
+                        "locale":"en-US-a1"
+                    }
                 }),
             ),
-            Capability::SpreadsheetFormulaWorkbookCreateConfirmed,
+            Capability::SpreadsheetCreateFileConfirmed,
         ),
         (
             call(
-                "create_word_report",
+                "document_create_report",
                 json!({
                     "preview_id":"preview-1",
                     "file_name":"report.docx",
@@ -110,11 +112,11 @@ fn both_orchestrators_derive_closed_create_new_artifacts() {
                     "web_sources":[{"title":"Source","url":"https://example.com/source"}]
                 }),
             ),
-            Capability::WordDocumentCreateConfirmed,
+            Capability::DocumentCreateReportConfirmed,
         ),
         (
             call(
-                "create_local_message_draft",
+                "draft_create_local",
                 json!({
                     "file_name":"message.draft.txt",
                     "draft":{
@@ -126,7 +128,7 @@ fn both_orchestrators_derive_closed_create_new_artifacts() {
                     }
                 }),
             ),
-            Capability::CommunicationLocalDraftCreateConfirmed,
+            Capability::DraftCreateLocalConfirmed,
         ),
     ];
     let registry = ai_agent_provider_registry();
@@ -164,7 +166,7 @@ fn both_orchestrators_derive_closed_create_new_artifacts() {
 fn artifact_preflight_rejects_ambiguous_directory_and_unbounded_inputs() {
     let registry = ai_agent_provider_registry();
     let valid = call(
-        "create_text_file",
+        "file_create_text",
         json!({"file_name":"notes.txt","content_utf8":"hello"}),
     );
     assert!(
@@ -189,19 +191,19 @@ fn artifact_preflight_rejects_ambiguous_directory_and_unbounded_inputs() {
     );
     for invalid in [
         call(
-            "create_text_file",
+            "file_create_text",
             json!({"file_name":"notes.txt","content_utf8":null}),
         ),
         call(
-            "create_text_file",
+            "file_create_text",
             json!({"file_name":"../notes.txt","content_utf8":"hello"}),
         ),
         call(
-            "create_workbook",
+            "spreadsheet_create_file",
             json!({"preview_id":"preview-1","file_name":"merged.txt"}),
         ),
         call(
-            "create_word_report",
+            "document_create_report",
             json!({
                 "preview_id":"preview-1",
                 "file_name":"report.docx",
@@ -226,13 +228,15 @@ fn artifact_preflight_rejects_ambiguous_directory_and_unbounded_inputs() {
 #[test]
 fn formula_policy_digest_is_computed_by_the_shared_validator() {
     let call = call(
-        "create_formula_workbook",
+        "spreadsheet_create_file",
         json!({
             "preview_id":"preview-1",
             "file_name":"formula.xlsx",
-            "target_cell":"Merged!C2",
-            "formula":"=SUM(Merged!A2:B2)",
-            "locale":"en-US-a1"
+            "formula_cell": {
+                "target_cell":"Merged!C2",
+                "formula":"=SUM(Merged!A2:B2)",
+                "locale":"en-US-a1"
+            }
         }),
     );
     let FilePatchAction::CreateSpreadsheetFormulaArtifact {
@@ -252,7 +256,7 @@ fn document_conversion_binds_both_resources_and_the_earliest_expiry_on_both_host
     source.object_kind = ObjectKind::File;
     source.token = "source-file".into();
     let action = call(
-        "convert_document",
+        "document_convert",
         json!({"source":{"kind":"artifact_result", "file_result_call_id":"observed-source"}, "output_name":"converted.pdf", "conversion":{"kind":"markdown_to_pdf"}}),
     );
     let mut explicit_pages: serde_json::Value =

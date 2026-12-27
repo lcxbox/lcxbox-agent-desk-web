@@ -2275,9 +2275,9 @@ async fn prepare_composed_turn(
                             })
                             .map(|target| target.object_ref.clone())
                     };
-                    let selected_live_spreadsheet = live_ref("inspect_live_spreadsheet");
-                    let selected_live_document = live_ref("inspect_live_document");
-                    let selected_live_presentation = live_ref("inspect_live_presentation");
+                    let selected_live_spreadsheet = live_ref("spreadsheet_inspect_live");
+                    let selected_live_document = live_ref("document_inspect_live");
+                    let selected_live_presentation = live_ref("presentation_inspect_live");
                     let selected_browser_surface =
                         desk_diagnose_core::ai_agent::browser_surface_context(readiness.as_ref());
                     let selected_outlook_surface = readiness.as_ref().and_then(|readiness| {
@@ -2286,7 +2286,7 @@ async fn prepare_composed_turn(
                             .iter()
                             .find(|reference| {
                                 reference.capability
-                    == desk_agent_protocol::Capability::CommunicationOutlookNewHandoffConfirmed
+                                    == desk_agent_protocol::Capability::DraftPrepareEmailConfirmed
                             })
                             .map(|reference| reference.object_ref.clone())
                     });
@@ -2403,7 +2403,7 @@ async fn prepare_composed_turn(
                         }
                     }
                     if has_terminal_input {
-                        selected_source_tools.insert("read_terminal_output".into());
+                        selected_source_tools.insert("terminal_read_output".into());
                     }
                     if selected_browser_surface.is_some() {
                         selected_source_tools.extend(
@@ -2416,27 +2416,27 @@ async fn prepare_composed_turn(
                         );
                     }
                     if selected_outlook_surface.is_some() {
-                        selected_source_tools.insert("prepare_outlook_draft".into());
+                        selected_source_tools.insert("draft_prepare_email".into());
                     }
                     if selected_live_spreadsheet.is_some() {
-                        selected_source_tools.insert("inspect_live_spreadsheet".into());
-                        selected_source_tools.insert("patch_live_spreadsheet_cell".into());
+                        selected_source_tools.insert("spreadsheet_inspect_live".into());
+                        selected_source_tools.insert("spreadsheet_update_live".into());
                     }
                     if selected_live_document.is_some() {
-                        selected_source_tools.insert("inspect_live_document".into());
-                        selected_source_tools.insert("replace_live_document_body".into());
+                        selected_source_tools.insert("document_inspect_live".into());
+                        selected_source_tools.insert("document_replace_live_body".into());
                     }
                     if selected_live_presentation.is_some() {
-                        selected_source_tools.insert("inspect_live_presentation".into());
-                        selected_source_tools.insert("patch_live_presentation_slide".into());
+                        selected_source_tools.insert("presentation_inspect_live".into());
+                        selected_source_tools.insert("presentation_update_live".into());
                     }
                     selected_source_tools.insert(
-                        desk_diagnose_core::ai_agent::PREVIEW_COMPUTER_ACTION_TOOL.to_string(),
+                        desk_agent_protocol::tool_names::DESKTOP_PREVIEW_ACTION.to_string(),
                     );
                     selected_source_tools
-                        .insert(crate::web_research::WEB_FETCH_TOOL_NAME.to_string());
+                        .insert(desk_agent_protocol::tool_names::WEB_FETCH_PAGE.to_string());
                     selected_source_tools
-                        .insert(crate::web_research::WEB_SEARCH_TOOL_NAME.to_string());
+                        .insert(desk_agent_protocol::tool_names::WEB_SEARCH.to_string());
                     if targetless {
                         selected_source_tools.extend(
                             desk_diagnose_core::request_devices::default_read_source_tools(
@@ -2452,31 +2452,30 @@ async fn prepare_composed_turn(
                         );
                     }
                     selected_source_tools
-                        .insert(desk_diagnose_core::exec_tools::EXEC_TOOL_NAME.into());
+                        .insert(desk_agent_protocol::tool_names::COMMAND_RUN.into());
                     // Candidates only. Directory consent and every read/write grant remain
                     // independently checked against the authoritative conversation.
                     selected_source_tools.extend(
                         [
-                            desk_diagnose_core::tool_names::CREATE_TEXT_FILE,
-                            "create_local_message_draft",
-                            desk_diagnose_core::tool_names::READ_TEXT_FILE,
-                            desk_diagnose_core::tool_names::SEARCH_TEXT_FILES,
-                            desk_diagnose_core::tool_names::INSPECT_FILES,
-                            desk_diagnose_core::provider_preflight::text_file::UPDATE_TEXT_TOOL,
-                            desk_diagnose_core::provider_preflight::text_file::DELETE_TEXT_TOOL,
-                            desk_diagnose_core::provider_preflight::text_file::RESTORE_CHANGES_TOOL,
+                            desk_diagnose_core::tool_names::FILE_CREATE_TEXT,
+                            "draft_create_local",
+                            desk_diagnose_core::tool_names::FILE_READ_TEXT,
+                            desk_diagnose_core::tool_names::FILE_SEARCH_TEXT,
+                            desk_diagnose_core::tool_names::FILE_LIST,
+                            desk_agent_protocol::tool_names::FILE_UPDATE_TEXT,
+                            desk_agent_protocol::tool_names::FILE_DELETE_TEXT,
+                            desk_agent_protocol::tool_names::FILE_RESTORE_CHANGES,
                         ]
                         .into_iter()
                         .map(str::to_string),
                     );
-                    selected_source_tools.insert(
-                        desk_diagnose_core::ai_agent::EXECUTE_CONFIRMED_UI_ACTION_TOOL.into(),
-                    );
-                    selected_source_tools.insert(
-                        desk_diagnose_core::ai_agent::EXECUTE_CONFIRMED_RAW_INPUT_TOOL.into(),
-                    );
                     selected_source_tools
-                        .insert(desk_diagnose_core::ai_agent::EXECUTE_BACKGROUND_INPUT_TOOL.into());
+                        .insert(desk_agent_protocol::tool_names::DESKTOP_RUN_UI_ACTIONS.into());
+                    selected_source_tools
+                        .insert(desk_agent_protocol::tool_names::DESKTOP_SEND_RAW_INPUT.into());
+                    selected_source_tools.insert(
+                        desk_agent_protocol::tool_names::DESKTOP_SEND_BACKGROUND_INPUT.into(),
+                    );
                     let turn_id = scheduled
                         .as_ref()
                         .map(|resume| resume.claimed.run.turn_id.clone())
@@ -2894,9 +2893,9 @@ async fn prepare_composed_turn(
                             );
                             // The sealed command classifier can dispatch the read-only protocol variant.
                             if granted
-                                .contains(&desk_agent_protocol::Capability::ShellExecConfirmed)
+                                .contains(&desk_agent_protocol::Capability::CommandRunConfirmed)
                             {
-                                granted.push(desk_agent_protocol::Capability::ShellExecReadonly);
+                                granted.push(desk_agent_protocol::Capability::CommandRunReadonly);
                             }
                             config.apply_command_switch(&mut granted);
                             let scope = AgentScope {
@@ -4215,23 +4214,25 @@ mod tests {
         );
 
         assert!(
-            granted.contains(&desk_agent_protocol::Capability::DesktopUiActionConfirmed),
+            granted.contains(&desk_agent_protocol::Capability::DesktopRunUiActionsConfirmed),
             "an exact approved action must remain callable after its observation attachment expires"
         );
         assert!(
-            granted.contains(&desk_agent_protocol::Capability::DesktopInputFallbackConfirmed),
+            granted.contains(&desk_agent_protocol::Capability::DesktopSendRawInputConfirmed),
             "an exact approved raw-input fallback must remain callable after its observation attachment expires"
         );
         assert!(
-            granted.contains(&desk_agent_protocol::Capability::DesktopBackgroundInputConfirmed)
+            granted.contains(&desk_agent_protocol::Capability::DesktopSendBackgroundInputConfirmed)
         );
-        assert!(granted.contains(&desk_agent_protocol::Capability::DesktopOutputInputConfirmed));
+        assert!(
+            granted.contains(&desk_agent_protocol::Capability::DesktopSendOutputInputConfirmed)
+        );
         assert!(desk_diagnose_core::tool_exposure::scope_has_mutation(
             &ai_agent_provider_registry(),
             &granted
         ));
 
-        assert!(granted.contains(&desk_agent_protocol::Capability::ApplicationLaunchConfirmed));
+        assert!(granted.contains(&desk_agent_protocol::Capability::AppLaunchConfirmed));
         tools.clear();
         let mut unavailable = Vec::new();
         desk_diagnose_core::tool_exposure::extend_candidate_scope(
@@ -4263,7 +4264,7 @@ mod tests {
             target_session_id: None,
             provider_id: desk_diagnose_core::ai_agent::DESKTOP_UI_PROVIDER_ID.into(),
             capability_id: desk_diagnose_core::ai_agent::DESKTOP_UI_CAPABILITY_ID.into(),
-            tool_name: "inspect_desktop_ui".into(),
+            tool_name: "desktop_inspect_ui".into(),
             tool_schema_version: 1,
             effect: CapabilityEffect::ReadDevice,
             risk_tier: CapabilityRiskTier::R1,
@@ -4289,10 +4290,10 @@ mod tests {
 
         let providers = ai_agent_provider_registry();
         for name in [
-            "list_applications",
-            "inspect_desktop_session",
-            "inspect_desktop_ui",
-            "read_current_screen",
+            "app_list",
+            "desktop_inspect_session",
+            "desktop_inspect_ui",
+            "desktop_capture_screen",
         ] {
             let descriptor = providers.capability_for_tool(name).unwrap();
             let mut current = grant.clone();
@@ -4342,19 +4343,19 @@ mod tests {
         }
         assert!(has_active_resume_desktop_read_grant(
             std::slice::from_ref(&grant),
-            "inspect_desktop_ui",
+            "desktop_inspect_ui",
             500
         ));
         let mut exhausted = grant.clone();
         exhausted.remaining_uses = 0;
         assert!(!has_active_resume_desktop_read_grant(
             &[exhausted],
-            "inspect_desktop_ui",
+            "desktop_inspect_ui",
             500
         ));
         assert!(has_active_resume_desktop_read_grant(
             std::slice::from_ref(&grant),
-            "inspect_desktop_ui",
+            "desktop_inspect_ui",
             1_000
         ));
         let mut revoked = grant;
@@ -4362,7 +4363,7 @@ mod tests {
         revoked.revoked_reason = Some("owner revoked".into());
         assert!(!has_active_resume_desktop_read_grant(
             &[revoked],
-            "inspect_desktop_ui",
+            "desktop_inspect_ui",
             1_000
         ));
     }
@@ -4485,7 +4486,7 @@ mod tests {
             },
             provenance: DataProvenance {
                 source_provider_id: "windows-uia".into(),
-                source_tool_name: "inspect_desktop_ui".into(),
+                source_tool_name: "desktop_inspect_ui".into(),
                 source_object_id: Some("snapshot-1".into()),
                 source_envelope_ids: Vec::new(),
             },
@@ -4696,7 +4697,7 @@ mod tests {
                 .with_context_db(db.clone()),
             db: db.clone(),
             destination: destination.clone(),
-            selected_source_tools: ["inspect_desktop_ui".to_string()].into_iter().collect(),
+            selected_source_tools: ["desktop_inspect_ui".to_string()].into_iter().collect(),
             export_authorization_id: crate::agent_model::model_export_id(
                 "1",
                 "device",
@@ -4771,7 +4772,7 @@ mod tests {
         let original = selected_tool_envelope(selected_content);
         let exported = lineage
             .iter()
-            .find(|entry| entry.source_tool_name == "inspect_desktop_ui")
+            .find(|entry| entry.source_tool_name == "desktop_inspect_ui")
             .unwrap();
         assert_eq!(
             exported.source_envelope_ids.as_slice(),

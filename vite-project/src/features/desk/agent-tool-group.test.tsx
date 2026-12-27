@@ -7,11 +7,11 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => k
 describe('agent tool activity summary', () => {
     it.each([
         'not executed: the per-turn tool limit was reached',
-        'tool `read_text_file` was not run because the per-turn repeat limit was reached',
+        'tool `file_read_text` was not run because the per-turn repeat limit was reached',
     ])('shows the repeat limit on a collapsed group for %s', output => {
         render(<AgentToolGroup
             messages={[{ id: 'm', role: 'tool_call', toolCallId: 'c', text: '' }]}
-            tools={[{ callId: 'c', name: 'read_text_file', status: 'failed', argumentsJson: '{}', output }]}
+            tools={[{ callId: 'c', name: 'file_read_text', status: 'failed', argumentsJson: '{}', output }]}
             renderMessage={() => <div>Details</div>} />);
         expect(screen.getByText('pages.aiAgent.workspace.toolGroupFailed')).toBeTruthy();
         expect(screen.getByText('pages.aiAgent.toolCall.limitReached')).toBeTruthy();
@@ -20,7 +20,7 @@ describe('agent tool activity summary', () => {
     it('describes a returned historical result without implying a failed operation', () => {
         render(<AgentToolGroup
             messages={[{ id: 'call', role: 'tool_call', toolCallId: 'call-1', text: '' }]}
-            tools={[{ callId: 'call-1', name: 'inspect_desktop_ui', status: 'returned',
+            tools={[{ callId: 'call-1', name: 'desktop_inspect_ui', status: 'returned',
                 argumentsJson: '{}', output: '{"ReadContext":{}}' }]}
             renderMessage={() => <div>Details</div>} />);
         expect(screen.getByText('pages.aiAgent.workspace.toolGroupReturned')).toBeTruthy();
@@ -32,7 +32,7 @@ describe('agent tool activity summary', () => {
             execution_generation: 'generation', result: 'outcome_unknown', facts: [], output: null });
         render(<AgentToolGroup
             messages={[{ id: 'call', role: 'tool_call', toolCallId: 'call-1', text: '' }]}
-            tools={[{ callId: 'call-1', name: 'execute_ui_actions', status: 'returned', toolStatus: 'unknown',
+            tools={[{ callId: 'call-1', name: 'desktop_run_ui_actions', status: 'returned', toolStatus: 'unknown',
                 argumentsJson: '{}', output }]}
             renderMessage={() => <div>Details</div>} />);
         expect(screen.getByText('pages.aiAgent.workspace.toolGroupOutcomeUnknown')).toBeTruthy();
@@ -42,7 +42,7 @@ describe('agent tool activity summary', () => {
     it('shows a readable failure reason without exposing an opaque JSON receipt while folded', () => {
         const { container } = render(<AgentToolGroup
             messages={[{ id: 'call', role: 'tool_call', toolCallId: 'call-1', text: '' }]}
-            tools={[{ callId: 'call-1', name: 'execute_ui_actions', status: 'failed',
+            tools={[{ callId: 'call-1', name: 'desktop_run_ui_actions', status: 'failed',
                 argumentsJson: '{}', output: JSON.stringify({ work_id: '7bca7a6b-75fa-481d-8bc2-e2d026477925',
                     error: { message: 'Window closed before step 2' } }) }]}
             renderMessage={() => <div>Details</div>} />);
@@ -54,7 +54,7 @@ describe('agent tool activity summary', () => {
     it('shows a not-executed result through its localized summary', () => {
         render(<AgentToolGroup
             messages={[{ id: 'call', role: 'tool_call', toolCallId: 'call-1', text: '' }]}
-            tools={[{ callId: 'call-1', name: 'restore_changes', status: 'failed', argumentsJson: '{}',
+            tools={[{ callId: 'call-1', name: 'file_restore_changes', status: 'failed', argumentsJson: '{}',
                 output: 'not executed: the owner refused this call' }]}
             renderMessage={() => <div>Details</div>} />);
         expect(screen.getByText('pages.aiAgent.notExecuted.format')).toBeTruthy();
@@ -68,7 +68,7 @@ describe('agent tool activity summary', () => {
         ]) {
             const { unmount } = render(<AgentToolGroup
                 messages={[{ id: 'call', role: 'tool_call', toolCallId: 'call-1', text: '' }]}
-                tools={[{ callId: 'call-1', name: 'restore_changes', status: 'returned', toolStatus: 'unknown', argumentsJson: '{}', output }]}
+                tools={[{ callId: 'call-1', name: 'file_restore_changes', status: 'returned', toolStatus: 'unknown', argumentsJson: '{}', output }]}
                 renderMessage={() => <div>Details</div>} />);
             expect(screen.getByText('pages.aiAgent.workspace.toolGroupOutcomeUnknown')).toBeTruthy();
             expect(screen.queryByText('pages.aiAgent.workspace.toolGroupFailed')).toBeNull();
@@ -82,7 +82,7 @@ describe('agent tool activity summary', () => {
     it('summarizes a decision receipt by its decision instead of a returned result', () => {
         render(<AgentToolGroup
             messages={[{ id: 'call', role: 'tool_call', toolCallId: 'call-1', text: '' }]}
-            tools={[{ callId: 'call-1', name: 'propose_skill', status: 'ok', argumentsJson: '{}',
+            tools={[{ callId: 'call-1', name: 'skill_propose', status: 'ok', argumentsJson: '{}',
                 output: '{"proposal_id":"p1","status":"pending","awaiting_decision":true}',
                 decision: { kind: 'skill', requestId: 'p1', state: 'approved', decidedBy: 'owner' } }]}
             renderMessage={() => <div>Details</div>} />);

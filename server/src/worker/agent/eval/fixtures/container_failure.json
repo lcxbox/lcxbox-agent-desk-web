@@ -5,7 +5,7 @@
   "schema_version": "evidence-v1",
   "contexts": [
     {
-      "capability": "container.list",
+      "capability": "system.list.containers",
       "outcome": {
         "status": "Ok",
         "data": {
@@ -28,7 +28,7 @@
       "size_bytes": 192
     },
     {
-      "capability": "container.logs",
+      "capability": "system.read.container_logs",
       "outcome": {
         "status": "Ok",
         "data": {
@@ -48,7 +48,7 @@
       "size_bytes": 224
     },
     {
-      "capability": "container.inspect",
+      "capability": "system.inspect.container",
       "outcome": {
         "status": "Err",
         "data": {

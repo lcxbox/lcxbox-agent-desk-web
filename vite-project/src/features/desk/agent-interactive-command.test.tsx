@@ -40,9 +40,9 @@ vi.mock('@/features/exec/exec-pty-terminal', () => ({
 }));
 
 const item: GrantRequestItemDto = {
-    itemId: 'command', providerId: 'system.command', toolName: 'exec_command',
-    reason: 'Check the terminal', expectedEffect: 'execute_command',
-    resourceScope: ['command_input:sha256:x'], operationScope: ['exec_command'],
+    itemId: 'command', providerId: 'command.exec', toolName: 'command_run',
+    reason: 'Check the terminal', expectedEffect: 'run_command',
+    resourceScope: ['command_input:sha256:x'], operationScope: ['command_run'],
     exportDestinations: [], suggestedMaxUses: 1,
     commandConfirmation: {
         command: 'echo start; sleep 1; echo end', shell: 'bash', cwd: null, targetDeviceId: 'd',

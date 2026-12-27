@@ -15,16 +15,16 @@ use serde_json::{Value, json};
 pub fn is_directory_tree_read(tool: &str) -> bool {
     matches!(
         tool,
-        crate::tool_names::INSPECT_FILES
-            | crate::tool_names::SEARCH_TEXT_FILES
-            | crate::tool_names::READ_TEXT_FILE
+        crate::tool_names::FILE_LIST
+            | crate::tool_names::FILE_SEARCH_TEXT
+            | crate::tool_names::FILE_READ_TEXT
     )
 }
 
 pub fn is_read(tool: &str) -> bool {
     is_directory_tree_read(tool)
         || (crate::provider_preflight::text_file::selection::supports(tool)
-            && tool != crate::tool_names::CONVERT_DOCUMENT)
+            && tool != crate::tool_names::DOCUMENT_CONVERT)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -162,7 +162,7 @@ pub(crate) fn restore_sources(
             .iter()
             .find(|(call, _)| call.id == id)
             .ok_or_else(|| invalid("Refresh the source by listing its directory."))?;
-        let listed = call.name == crate::tool_names::INSPECT_FILES;
+        let listed = call.name == crate::tool_names::FILE_LIST;
         if fields.len() != if listed { 2 } else { 1 }
             || listed != fields.get("entry_name").is_some_and(Value::is_string)
         {
@@ -269,11 +269,11 @@ pub(crate) fn project_handles(
             );
         }
     }
-    if tool == crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL {
+    if tool == crate::tool_names::FILE_RESTORE_CHANGES {
         crate::provider_preflight::text_file::project_restore_input(value);
         return;
     }
-    if tool == crate::tool_names::READ_TEXT_FILE {
+    if tool == crate::tool_names::FILE_READ_TEXT {
         let has_dir_or_rel = value.get("directory_request_id").is_some()
             || value.get("directory").is_some()
             || value.get("relative_path").is_some();
@@ -340,7 +340,7 @@ pub(crate) fn project_tool(tool: &mut ToolSpec) {
         };
         require(schema, field);
     }
-    let read = tool.name == crate::tool_names::READ_TEXT_FILE;
+    let read = tool.name == crate::tool_names::FILE_READ_TEXT;
     let mutation = TextMutationPreflight::selects_directory(&tool.name);
     if read || mutation {
         for key in [
@@ -391,10 +391,10 @@ pub(crate) fn project_tool(tool: &mut ToolSpec) {
         require(schema, "file");
         return;
     }
-    if tool.name == crate::tool_names::INSPECT_FILES
-        || tool.name == crate::tool_names::SEARCH_TEXT_FILES
+    if tool.name == crate::tool_names::FILE_LIST
+        || tool.name == crate::tool_names::FILE_SEARCH_TEXT
         || crate::provider_preflight::ArtifactCallPreflight::needs_directory(&tool.name)
-        || tool.name == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
+        || tool.name == crate::tool_names::SKILL_MATERIALIZE_BUNDLE
     {
         if let Some(fields) = schema["properties"].as_object_mut() {
             fields.remove("directory_request_id");
@@ -402,7 +402,7 @@ pub(crate) fn project_tool(tool: &mut ToolSpec) {
         }
         if matches!(
             tool.name.as_str(),
-            crate::tool_names::INSPECT_FILES | crate::tool_names::SEARCH_TEXT_FILES
+            crate::tool_names::FILE_LIST | crate::tool_names::FILE_SEARCH_TEXT
         ) {
             require(schema, "directory");
         }
@@ -446,11 +446,11 @@ pub(crate) fn device_directory_id(
 }
 
 pub(crate) fn uses_handles(tool: &str) -> bool {
-    tool == crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL
+    tool == crate::tool_names::FILE_RESTORE_CHANGES
         || tool == "browser_upload_file"
         || is_read(tool)
         || crate::provider_preflight::ArtifactCallPreflight::needs_directory(tool)
-        || tool == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
+        || tool == crate::tool_names::SKILL_MATERIALIZE_BUNDLE
         || crate::provider_preflight::text_file::TextMutationPreflight::selects_directory(tool)
         || crate::document_model_ids::copy_tool(tool)
 }
@@ -569,9 +569,7 @@ pub(crate) fn expand_handles(
                 .conversation
                 .iter()
                 .find(|m| m.message_id == listing_id)
-                .ok_or_else(|| {
-                    invalid("Directory listing is unavailable. Run inspect_files again.")
-                })?;
+                .ok_or_else(|| invalid("Directory listing is unavailable. Run file_list again."))?;
             let source = message.trusted_tool_result();
             let envelope = source
                 .data_envelope
@@ -581,7 +579,7 @@ pub(crate) fn expand_handles(
                 || crate::model_egress::envelope_expires_by(envelope, now)
             {
                 return Err(invalid(
-                    "Directory listing has expired. Run inspect_files again.",
+                    "Directory listing has expired. Run file_list again.",
                 ));
             }
             crate::result_model_ids::require_model_source(session, envelope)?;
@@ -623,9 +621,9 @@ pub(crate) fn expand_handles(
                 .ok_or_else(|| {
                     invalid("Listed entry does not have a valid file object reference.")
                 })?;
-            let size_bytes = entry.byte_len.ok_or_else(|| {
-                invalid("Listed file size is unavailable; run inspect_files again.")
-            })?;
+            let size_bytes = entry
+                .byte_len
+                .ok_or_else(|| invalid("Listed file size is unavailable; run file_list again."))?;
             if size_bytes == 0 || size_bytes > max_bytes {
                 return Err(invalid(
                     "Uploaded file must be between 1 byte and 16 MiB for browser upload.",
@@ -653,17 +651,17 @@ pub(crate) fn expand_handles(
         fields.insert("digest_sha256".into(), json!(digest_sha256));
         return Ok(());
     }
-    if tool == crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL {
+    if tool == crate::tool_names::FILE_RESTORE_CHANGES {
         return crate::provider_preflight::text_file::freeze_restore_input(
             session, device, value, now,
         );
     }
     let mutation = TextMutationPreflight::selects_directory(tool);
-    let read = tool == crate::tool_names::READ_TEXT_FILE;
-    let list = tool == crate::tool_names::INSPECT_FILES;
-    let search = tool == crate::tool_names::SEARCH_TEXT_FILES;
+    let read = tool == crate::tool_names::FILE_READ_TEXT;
+    let list = tool == crate::tool_names::FILE_LIST;
+    let search = tool == crate::tool_names::FILE_SEARCH_TEXT;
     let creates = crate::provider_preflight::ArtifactCallPreflight::needs_directory(tool)
-        || tool == crate::tool_names::MATERIALIZE_SKILL_BUNDLE;
+        || tool == crate::tool_names::SKILL_MATERIALIZE_BUNDLE;
     let office = selection::supports(tool);
     let copy = crate::document_model_ids::copy_tool(tool);
     if !(read || mutation || list || search || creates || office || copy) {
@@ -820,12 +818,12 @@ pub(crate) fn expand_handles(
         if mutation {
             if binding.name.as_deref().is_some_and(|n| n.contains('/')) {
                 return Err(invalid(
-                    "Nested files read via relative_path cannot be edited or deleted through a parent directory handle. First call request_directory for the file's direct parent directory, inspect that directory to get a direct file handle, then retry.",
+                    "Nested files read via relative_path cannot be edited or deleted through a parent directory handle. First call directory_request for the file's direct parent directory, inspect that directory to get a direct file handle, then retry.",
                 ));
             }
             let version = binding.version.as_ref().ok_or_else(|| {
                 invalid(format!(
-                    "Read the file first with read_text_file {{\"file\":{alias}}}."
+                    "Read the file first with file_read_text {{\"file\":{alias}}}."
                 ))
             })?;
             let envelope = session
@@ -951,7 +949,7 @@ pub(crate) fn expand_handles(
                     device,
                     id,
                     now,
-                    tool != crate::tool_names::CONVERT_DOCUMENT,
+                    tool != crate::tool_names::DOCUMENT_CONVERT,
                 )
                 .is_ok()
             });
@@ -1034,19 +1032,19 @@ pub(crate) fn complete_device_input(
     }
     if is_read(tool)
         || crate::provider_preflight::ArtifactCallPreflight::needs_directory(tool)
-        || tool == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
+        || tool == crate::tool_names::SKILL_MATERIALIZE_BUNDLE
         || crate::provider_preflight::text_file::TextMutationPreflight::is_exact_r3_file_mutation(
             tool,
         )
     {
         crate::model_input::validate_format(tool, value).map_err(invalid)?;
     }
-    let directory_tool = tool == crate::tool_names::INSPECT_FILES
-        || tool == crate::tool_names::SEARCH_TEXT_FILES
+    let directory_tool = tool == crate::tool_names::FILE_LIST
+        || tool == crate::tool_names::FILE_SEARCH_TEXT
         || crate::provider_preflight::ArtifactCallPreflight::needs_directory(tool)
-        || tool == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
+        || tool == crate::tool_names::SKILL_MATERIALIZE_BUNDLE
         || crate::provider_preflight::text_file::TextMutationPreflight::selects_directory(tool)
-        || (tool == crate::tool_names::READ_TEXT_FILE
+        || (tool == crate::tool_names::FILE_READ_TEXT
             && value.get("relative_path").is_some()
             && value.get("file").is_none()
             && value.get("file_result_call_id").is_none()
@@ -1071,7 +1069,7 @@ pub(crate) fn complete_device_input(
 #[cfg(test)]
 pub(crate) fn complete_comparison(tool: &str, original: &mut Value, resolved: &Value) {
     if (crate::provider_preflight::ArtifactCallPreflight::needs_directory(tool)
-        || tool == crate::tool_names::MATERIALIZE_SKILL_BUNDLE)
+        || tool == crate::tool_names::SKILL_MATERIALIZE_BUNDLE)
         && original.get("directory").is_none()
         && let Some(id) = resolved.get("directory")
     {
@@ -1097,7 +1095,7 @@ pub fn directory_read_authority(
         return Ok(None);
     };
     let dir_id = match native_call.name.as_str() {
-        crate::tool_names::INSPECT_FILES | crate::tool_names::SEARCH_TEXT_FILES => {
+        crate::tool_names::FILE_LIST | crate::tool_names::FILE_SEARCH_TEXT => {
             if let Some(id) = value.get("directory_request_id").and_then(Value::as_str) {
                 Some(id.to_owned())
             } else if let Ok(root) =
@@ -1108,7 +1106,7 @@ pub fn directory_read_authority(
                 None
             }
         }
-        crate::tool_names::READ_TEXT_FILE => {
+        crate::tool_names::FILE_READ_TEXT => {
             if let Some(result_id) = value.get("file_result_call_id").and_then(Value::as_str) {
                 let entry_name = value.get("entry_name").and_then(Value::as_str);
                 resolve_file_call_directory_request_id(session, device_id, result_id, entry_name)
@@ -1131,7 +1129,7 @@ pub fn directory_read_authority(
         _ => None,
     };
     let Some(dir_id) = dir_id else {
-        if native_call.name != crate::tool_names::READ_TEXT_FILE
+        if native_call.name != crate::tool_names::FILE_READ_TEXT
             || value.get("relative_path").is_some()
             || value.get("directory_request_id").is_some()
         {

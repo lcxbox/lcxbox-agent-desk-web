@@ -59,7 +59,7 @@ async fn candidate(db: &DatabaseConnection, id: i64) -> Result<Option<Candidate>
         || work.turn_id != origin.turn_fence.turn_id
         || origin.turn_fence.conversation_id != row.conversation_id
         || origin.tool_call_id != row.tool_call_id
-        || origin.tool_name != desk_diagnose_core::command_confirmation::COMMAND_TOOL
+        || origin.tool_name != desk_agent_protocol::tool_names::COMMAND_RUN
         || payload.tool_name != origin.tool_name
         || payload.provider_id != origin.provider_id
         || row.cancel_requested_by.as_deref() != Some(work.actor_id.as_str())

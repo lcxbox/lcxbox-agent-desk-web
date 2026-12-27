@@ -694,33 +694,35 @@ pub fn summarize_output(output: &OperationOutput) -> String {
         OperationOutput::ReadContext(rc) => match rc {
             R::SystemInfo(o) => {
                 format!(
-                    "system.info: {} cores, {} disks",
+                    "system.read.info: {} cores, {} disks",
                     o.cpu.logical_cores,
                     o.disks.len()
                 )
             }
             R::ProcessList(o) => format!(
-                "process.list: {} processes{}",
+                "system.list.processes: {} processes{}",
                 o.processes.len(),
                 if o.truncated { " (truncated)" } else { "" }
             ),
-            R::NetworkPorts(o) => format!("network.ports: {} ports", o.ports.len()),
-            R::ServiceStatus(o) => format!("service.status: {} services", o.services.len()),
-            R::ContainerList(o) => format!("container.list: {} containers", o.containers.len()),
-            R::ContainerInspect(o) => {
-                format!("container.inspect: {} bytes", o.details_json.len())
+            R::NetworkPorts(o) => format!("system.list.network_ports: {} ports", o.ports.len()),
+            R::ServiceStatus(o) => format!("system.list.services: {} services", o.services.len()),
+            R::ContainerList(o) => {
+                format!("system.list.containers: {} containers", o.containers.len())
             }
-            R::ContainerLogs(o) => format!("container.logs: {} lines", o.lines.len()),
+            R::ContainerInspect(o) => {
+                format!("system.inspect.container: {} bytes", o.details_json.len())
+            }
+            R::ContainerLogs(o) => format!("system.read.container_logs: {} lines", o.lines.len()),
             R::ScreenCaptureCurrent(o) => {
                 format!(
-                    "screen.capture.current: {}x{}, {} bytes",
+                    "desktop.capture.screen: {}x{}, {} bytes",
                     o.width,
                     o.height,
                     o.image.len()
                 )
             }
             R::DesktopSessionInspect(o) => format!(
-                "desktop.session.inspect: active_application={}",
+                "desktop.inspect.session: active_application={}",
                 o.active_application.is_some()
             ),
             R::DesktopUiWaitUnmatched(o) => format!(
@@ -728,32 +730,32 @@ pub fn summarize_output(output: &OperationOutput) -> String {
                 o.samples, o.visited_nodes, o.read_bytes
             ),
             R::DesktopUiInspect(o) => format!(
-                "desktop.ui.inspect: {} nodes, {} extra focus, {} scopes{}",
+                "desktop.inspect.ui: {} nodes, {} extra focus, {} scopes{}",
                 o.nodes.len(),
                 usize::from(o.focus_node.is_some()),
                 o.context_ancestors.len(),
                 if o.truncated { " (truncated)" } else { "" }
             ),
             R::SpreadsheetLiveInspect(o) => {
-                format!("spreadsheet.live.inspect: snapshot {}", o.snapshot_id)
+                format!("spreadsheet.inspect.live: snapshot {}", o.snapshot_id)
             }
             R::DocumentLiveInspect(o) => {
-                format!("document.live.inspect: snapshot {}", o.snapshot_id)
+                format!("document.inspect.live: snapshot {}", o.snapshot_id)
             }
             R::PresentationLiveInspect(o) => {
-                format!("presentation.live.inspect: snapshot {}", o.snapshot_id)
+                format!("presentation.inspect.live: snapshot {}", o.snapshot_id)
             }
             R::SpreadsheetCopyInspect(o) => {
-                format!("spreadsheet.copy.inspect: snapshot {}", o.snapshot_id)
+                format!("spreadsheet.inspect.cell: snapshot {}", o.snapshot_id)
             }
             R::DocumentCopyInspect(o) => {
-                format!("document.copy.inspect: snapshot {}", o.snapshot_id)
+                format!("document.inspect.file: snapshot {}", o.snapshot_id)
             }
             R::PresentationCopyInspect(o) => {
-                format!("presentation.copy.inspect: snapshot {}", o.snapshot_id)
+                format!("presentation.inspect.file: snapshot {}", o.snapshot_id)
             }
             R::FileMetadataInspect(o) => format!(
-                "file.metadata.read: {} selected, {} directory entries{}",
+                "file.list: {} selected, {} directory entries{}",
                 o.entries.len(),
                 o.directory_entries.len(),
                 if o.truncated { " (truncated)" } else { "" }
@@ -761,29 +763,27 @@ pub fn summarize_output(output: &OperationOutput) -> String {
             R::FileDirectoryResolve(_) => {
                 "file.directory.resolve: one directory, no contents".into()
             }
-            R::FileContentRead(o) => format!("file.content.read: {} UTF-8 bytes", o.byte_len,),
+            R::FileContentRead(o) => format!("file.read.text: {} UTF-8 bytes", o.byte_len,),
             R::SpreadsheetFileInspect(o) => format!(
-                "spreadsheet.file.inspect: {} workbooks{}",
+                "spreadsheet.inspect.files: {} workbooks{}",
                 o.workbooks.len(),
                 if o.truncated { " (truncated)" } else { "" }
             ),
             R::SpreadsheetMergePreview(o) => format!(
-                "spreadsheet.merge.preview: {} rows, {} statistics{}",
+                "spreadsheet.preview.merge: {} rows, {} statistics{}",
                 o.rows.len(),
                 o.statistics.len(),
                 if o.truncated { " (truncated)" } else { "" }
             ),
             R::TerminalOutputSelected(_) => "terminal snapshot selection updated".to_owned(),
             R::TerminalOutputInspect(o) => format!(
-                "terminal.output.read: {} entries{}",
+                "terminal.read.output: {} entries{}",
                 o.entries.len(),
                 if o.truncated { " (truncated)" } else { "" }
             ),
-            R::ApplicationLaunchResolve(_) => {
-                "application.launch.resolve: one target, no execution".into()
-            }
+            R::ApplicationLaunchResolve(_) => "app.launch.resolve: one target, no execution".into(),
             R::ApplicationList(o) => format!(
-                "application.list: {} entries, complete={}",
+                "app.list: {} entries, complete={}",
                 o.entries.len(),
                 o.enumeration_complete
             ),
@@ -838,68 +838,61 @@ impl Capability {
     /// the audit `capability` column stores.
     pub fn as_str(self) -> &'static str {
         match self {
-            Capability::SystemInfo => "system.info",
-            Capability::ProcessList => "process.list",
-            Capability::NetworkPorts => "network.ports",
-            Capability::ServiceStatus => "service.status",
-            Capability::ContainerList => "container.list",
-            Capability::ContainerInspect => "container.inspect",
-            Capability::ContainerLogs => "container.logs",
-            Capability::ScreenCaptureCurrent => "screen.capture.current",
-            Capability::DesktopSessionInspect => "desktop.session.inspect",
-            Capability::DesktopUiInspect => "desktop.ui.inspect",
-            Capability::SpreadsheetLiveInspect => "spreadsheet.live.inspect",
-            Capability::SpreadsheetCopyInspect => "spreadsheet.copy.inspect",
-            Capability::DocumentLiveInspect => "document.live.inspect",
-            Capability::DocumentCopyInspect => "document.copy.inspect",
-            Capability::PresentationLiveInspect => "presentation.live.inspect",
-            Capability::PresentationCopyInspect => "presentation.copy.inspect",
-            Capability::FileMetadataRead => "file.metadata.read",
-            Capability::FileContentRead => "file.content.read",
-            Capability::SpreadsheetFileInspect => "spreadsheet.file.inspect",
-            Capability::SpreadsheetMergePreview => "spreadsheet.merge.preview",
-            Capability::SpreadsheetWorkbookCreateConfirmed => {
-                "spreadsheet.workbook.create.confirmed"
+            Capability::SystemReadInfo => "system.read.info",
+            Capability::SystemListProcesses => "system.list.processes",
+            Capability::SystemListNetworkPorts => "system.list.network_ports",
+            Capability::SystemListServices => "system.list.services",
+            Capability::SystemListContainers => "system.list.containers",
+            Capability::SystemInspectContainer => "system.inspect.container",
+            Capability::SystemReadContainerLogs => "system.read.container_logs",
+            Capability::DesktopCaptureScreen => "desktop.capture.screen",
+            Capability::DesktopInspectSession => "desktop.inspect.session",
+            Capability::DesktopInspectUi => "desktop.inspect.ui",
+            Capability::SpreadsheetInspectLive => "spreadsheet.inspect.live",
+            Capability::SpreadsheetInspectCell => "spreadsheet.inspect.cell",
+            Capability::DocumentInspectLive => "document.inspect.live",
+            Capability::DocumentInspectFile => "document.inspect.file",
+            Capability::PresentationInspectLive => "presentation.inspect.live",
+            Capability::PresentationInspectFile => "presentation.inspect.file",
+            Capability::FileList => "file.list",
+            Capability::FileReadText => "file.read.text",
+            Capability::SpreadsheetInspectFiles => "spreadsheet.inspect.files",
+            Capability::SpreadsheetPreviewMerge => "spreadsheet.preview.merge",
+            Capability::SpreadsheetCreateFileConfirmed => "spreadsheet.create.file.confirmed",
+            Capability::DocumentCreateReportConfirmed => "document.create.report.confirmed",
+            Capability::WebFetchPage => "web.fetch.page",
+            Capability::WebSearch => "web.search",
+            Capability::TerminalReadOutput => "terminal.read.output",
+            Capability::DesktopPreviewAction => "desktop.preview.action",
+            Capability::CommandRunReadonly => "command.run.readonly",
+            Capability::CommandRunConfirmed => "command.run.confirmed",
+            Capability::DesktopRunUiActionsConfirmed => "desktop.run.ui_actions.confirmed",
+            Capability::DesktopSendBackgroundInputConfirmed => {
+                "desktop.send.background_input.confirmed"
             }
-            Capability::SpreadsheetFormulaWorkbookCreateConfirmed => {
-                "spreadsheet.formula_workbook.create.confirmed"
-            }
-            Capability::WordDocumentCreateConfirmed => "word.document.create.confirmed",
-            Capability::WebResearchFetch => "web.research.fetch",
-            Capability::WebResearchSearch => "web.research.search",
-            Capability::TerminalOutputRead => "terminal.output.read",
-            Capability::AgentActionPreview => "agent.action.preview",
-            Capability::ShellExecReadonly => "shell.exec.readonly",
-            Capability::ShellExecConfirmed => "shell.exec.confirmed",
-            Capability::DesktopUiActionConfirmed => "desktop.ui.action.confirmed",
-            Capability::DesktopBackgroundInputConfirmed => "desktop.input.background.confirmed",
-            Capability::DesktopInputFallbackConfirmed => "desktop.input.fallback.confirmed",
-            Capability::DesktopOutputInputConfirmed => "desktop.output.input.confirmed",
-            Capability::SpreadsheetLivePatchConfirmed => "spreadsheet.live.patch.confirmed",
-            Capability::SpreadsheetCopyPatchConfirmed => "spreadsheet.copy.patch.confirmed",
-            Capability::DocumentLivePatchConfirmed => "document.live.patch.confirmed",
-            Capability::DocumentCopyPatchConfirmed => "document.copy.patch.confirmed",
-            Capability::PresentationLivePatchConfirmed => "presentation.live.patch.confirmed",
-            Capability::PresentationCopyPatchConfirmed => "presentation.copy.patch.confirmed",
-            Capability::FilePatchConfirmed => "file.patch.confirmed",
+            Capability::DesktopSendRawInputConfirmed => "desktop.send.raw_input.confirmed",
+            Capability::DesktopSendOutputInputConfirmed => "desktop.send.output_input.confirmed",
+            Capability::SpreadsheetUpdateLiveConfirmed => "spreadsheet.update.live.confirmed",
+            Capability::SpreadsheetUpdateCopyConfirmed => "spreadsheet.update.copy.confirmed",
+            Capability::DocumentReplaceLiveBodyConfirmed => "document.replace.live_body.confirmed",
+            Capability::DocumentReplaceCopyBodyConfirmed => "document.replace.copy_body.confirmed",
+            Capability::PresentationUpdateLiveConfirmed => "presentation.update.live.confirmed",
+            Capability::PresentationUpdateCopyConfirmed => "presentation.update.copy.confirmed",
+            Capability::FileUpdateTextConfirmed => "file.update.text.confirmed",
             Capability::FileCopyConfirmed => "file.copy.confirmed",
-            Capability::WorkDirectoryCreateConfirmed => "file.work_directory.create.confirmed",
-            Capability::FileArtifactCreateConfirmed => "file.artifact.create.confirmed",
-            Capability::CommunicationLocalDraftCreateConfirmed => {
-                "communication.local_draft.create.confirmed"
-            }
-            Capability::CommunicationOutlookNewHandoffConfirmed => {
-                "communication.outlook_new.handoff.confirmed"
-            }
-            Capability::BrowserPageObserve => "browser.page.observe",
-            Capability::BrowserPageNavigateConfirmed => "browser.page.navigate.confirmed",
-            Capability::BrowserInputFallbackConfirmed => "browser.input.fallback.confirmed",
-            Capability::FileDeleteConfirmed => "file.delete.confirmed",
-            Capability::ApplicationList => "application.list",
-            Capability::ApplicationLaunchConfirmed => "application.launch.confirmed",
+            Capability::DirectoryCreateConfirmed => "directory.create.confirmed",
+            Capability::FileCreateTextConfirmed => "file.create.text.confirmed",
+            Capability::DraftCreateLocalConfirmed => "draft.create.local.confirmed",
+            Capability::DraftPrepareEmailConfirmed => "draft.prepare.email.confirmed",
+            Capability::BrowserObserve => "browser.observe",
+            Capability::BrowserNavigateConfirmed => "browser.navigate.confirmed",
+            Capability::BrowserInputConfirmed => "browser.input.confirmed",
+            Capability::FileDeleteTextConfirmed => "file.delete.text.confirmed",
+            Capability::AppList => "app.list",
+            Capability::AppLaunchConfirmed => "app.launch.confirmed",
             Capability::DocumentPreview => "document.preview",
             Capability::DocumentConvertConfirmed => "document.convert.confirmed",
-            Capability::SkillBundleMaterializeConfirmed => "skill.bundle.materialize.confirmed",
+            Capability::SkillMaterializeBundleConfirmed => "skill.materialize.bundle.confirmed",
         }
     }
 }
@@ -953,7 +946,7 @@ mod tests {
                 adapter: None,
             },
             scope: AgentScope {
-                granted: vec![Capability::ProcessList],
+                granted: vec![Capability::SystemListProcesses],
                 expires_at: None,
                 policy_name: Some("policy_x".into()),
             },
@@ -1007,7 +1000,7 @@ mod tests {
         assert_eq!(e.capability, None);
         assert_eq!(e.duration_ms, None);
         // Input summary names the capability but carries no data.
-        assert_eq!(e.input_summary.as_deref(), Some("process.list"));
+        assert_eq!(e.input_summary.as_deref(), Some("system.list.processes"));
     }
 
     fn model_caller() -> CallerRef {
@@ -1120,12 +1113,12 @@ mod tests {
         );
 
         assert_eq!(e.event_type, "ai.context.collected");
-        assert_eq!(e.capability.as_deref(), Some("process.list"));
+        assert_eq!(e.capability.as_deref(), Some("system.list.processes"));
         assert_eq!(e.result, "ok");
         assert_eq!(e.duration_ms, Some(123));
         assert_eq!(
             e.output_summary.as_deref(),
-            Some("process.list: 2 processes (truncated)")
+            Some("system.list.processes: 2 processes (truncated)")
         );
         // One process carries a redacted command line.
         assert_eq!(e.redaction_count, Some(1));
@@ -1212,7 +1205,7 @@ mod tests {
             }));
         let e = AuditEvent::context_collected("id".into(), "ts".into(), &env, &output, 0);
         let summary = e.output_summary.unwrap();
-        assert_eq!(summary, "system.info: 8 cores, 0 disks");
+        assert_eq!(summary, "system.read.info: 8 cores, 0 disks");
         // The summary must not leak the hostname.
         assert!(!summary.contains("secret-host"));
     }
@@ -1242,7 +1235,7 @@ mod tests {
         let json = serde_json::to_string(&event).unwrap();
         assert_eq!(
             event.output_summary.as_deref(),
-            Some("screen.capture.current: 2x1, 7 bytes")
+            Some("desktop.capture.screen: 2x1, 7 bytes")
         );
         assert!(!json.contains("data:image"));
         assert!(!json.contains("iVBOR"));
@@ -1293,10 +1286,7 @@ mod tests {
 
     #[test]
     fn application_capability_audit_names_match_wire_names() {
-        for capability in [
-            Capability::ApplicationList,
-            Capability::ApplicationLaunchConfirmed,
-        ] {
+        for capability in [Capability::AppList, Capability::AppLaunchConfirmed] {
             assert_eq!(
                 serde_json::to_value(capability).unwrap(),
                 capability.as_str()
@@ -1340,14 +1330,17 @@ mod tests {
             "e1".into(),
             "ts".into(),
             xr,
-            Some("shell.exec.readonly"),
+            Some("command.run.readonly"),
             "low",
             "Read the status of a Windows service".into(),
         );
         assert_eq!(requested.event_type, "ai.capability.requested");
         assert_eq!(requested.request_id, xr);
         assert_eq!(requested.result, "requested");
-        assert_eq!(requested.capability.as_deref(), Some("shell.exec.readonly"));
+        assert_eq!(
+            requested.capability.as_deref(),
+            Some("command.run.readonly")
+        );
         assert_eq!(requested.risk.as_deref(), Some("low"));
 
         let denied = AuditEvent::capability_denied(
@@ -1372,7 +1365,7 @@ mod tests {
             "e5".into(),
             "ts".into(),
             xr,
-            Some("shell.exec.confirmed"),
+            Some("command.run.confirmed"),
             "high",
         );
         assert_eq!(allowed.event_type, "ai.capability.allowed");
@@ -1383,7 +1376,7 @@ mod tests {
             "ts".into(),
             xr,
             "appr_1",
-            Some("shell.exec.confirmed"),
+            Some("command.run.confirmed"),
             "high",
         );
         assert_eq!(executed.event_type, "ai.command.executed");
@@ -1421,7 +1414,7 @@ mod tests {
                 "e1".into(),
                 "ts".into(),
                 xr,
-                Some("shell.exec.confirmed"),
+                Some("command.run.confirmed"),
                 "high",
                 "preview".into(),
             )
@@ -1430,7 +1423,7 @@ mod tests {
                 "e2".into(),
                 "ts".into(),
                 xr,
-                Some("shell.exec.confirmed"),
+                Some("command.run.confirmed"),
                 "high",
             )
             .with_task_id(Some(src)),
@@ -1442,7 +1435,7 @@ mod tests {
                 "ts".into(),
                 xr,
                 "appr_1",
-                Some("shell.exec.confirmed"),
+                Some("command.run.confirmed"),
                 "high",
             )
             .with_task_id(Some(src)),

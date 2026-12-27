@@ -533,7 +533,7 @@ mod tests {
 
         let tools = vec![
             ToolSpec {
-                name: "manage_memories".into(),
+                name: "memory_manage".into(),
                 description: "manage".into(),
                 parameters_schema: json!({
                     "type": "object",
@@ -546,7 +546,7 @@ mod tests {
                 }),
             },
             ToolSpec {
-                name: crate::subagent::tools::CREATE.into(),
+                name: crate::tool_names::SUBAGENT_MANAGE.into(),
                 description: "create".into(),
                 parameters_schema: json!({
                     "type": "object",
@@ -569,7 +569,7 @@ mod tests {
             tool_calls: vec![
                 ToolCall {
                     id: "c1".into(),
-                    name: "manage_memories".into(),
+                    name: "memory_manage".into(),
                     arguments_json: json!({
                         "action": "remember",
                         "scope": "current_device",
@@ -580,7 +580,7 @@ mod tests {
                 },
                 ToolCall {
                     id: "c2".into(),
-                    name: crate::subagent::tools::CREATE.into(),
+                    name: crate::tool_names::SUBAGENT_MANAGE.into(),
                     arguments_json: json!({
                         "name": "worker",
                         "instructions": "Inspect dev1 logs",
@@ -642,7 +642,7 @@ mod tests {
 
         // Exact approval comparison treats devN and native public reference as equal.
         assert!(crate::ui_model_ids::matches_display_with_references(
-            "read_system_info",
+            "system_read_info",
             r#"{"target_ref":"dev1"}"#,
             r#"{"target_ref":"pub-mac"}"#,
             Some(&refs),
@@ -650,7 +650,7 @@ mod tests {
         ));
         assert!(crate::subagent::tools::same_arguments(
             &refs,
-            crate::subagent::tools::CREATE,
+            crate::tool_names::SUBAGENT_MANAGE,
             r#"{"name":"w","instructions":"i","device_refs":["dev1"]}"#,
             r#"{"name":"w","instructions":"i","device_refs":["pub-mac"]}"#,
         ));
@@ -659,8 +659,8 @@ mod tests {
         // without top-level properties; devN aliases in target_ref must resolve cleanly there too.
         let real_memory_tool = crate::ai_agent::data_tools::memory_registry(&Default::default())
             .into_iter()
-            .find(|tool| tool.name() == crate::ai_agent::data_tools::MANAGE_MEMORIES)
-            .expect("manage_memories tool")
+            .find(|tool| tool.name() == crate::tool_names::MEMORY_MANAGE)
+            .expect("memory_manage tool")
             .spec;
         let mut real_mem_req =
             ModelRequest::text_only(Vec::new(), crate::prompt::ResponseFormatSpec::None);
@@ -671,7 +671,7 @@ mod tests {
             tool_calls: vec![
                 ToolCall {
                     id: "m-rem".into(),
-                    name: crate::ai_agent::data_tools::MANAGE_MEMORIES.into(),
+                    name: crate::tool_names::MEMORY_MANAGE.into(),
                     arguments_json: json!({
                         "operation": "remember",
                         "kind": "fact",
@@ -683,7 +683,7 @@ mod tests {
                 },
                 ToolCall {
                     id: "m-upd".into(),
-                    name: crate::ai_agent::data_tools::MANAGE_MEMORIES.into(),
+                    name: crate::tool_names::MEMORY_MANAGE.into(),
                     arguments_json: json!({
                         "operation": "update",
                         "memory_id": "mem1",
@@ -768,7 +768,7 @@ mod tests {
         search.data_envelope = Some(test_envelope(
             "sm1",
             "agent-data",
-            "search_memories",
+            "memory_search",
             &search.text,
         ));
         crate::agent_data_model::project_message(&mut search, Some(&refs));
@@ -839,12 +839,12 @@ mod tests {
                 Some(&originals),
             );
             display.on_tool_started(
-                "manage_memories",
+                "memory_manage",
                 "call-1",
                 &json!({"target_ref": "pub-mac", "content": "dev1"}).to_string(),
             );
             display.on_awaiting_approval(
-                crate::subagent::tools::CREATE,
+                crate::tool_names::SUBAGENT_MANAGE,
                 "call-2",
                 &json!({"device_refs": ["pub-mac", "pub-removed"], "name": "worker"}).to_string(),
             );

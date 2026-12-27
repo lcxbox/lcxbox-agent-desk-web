@@ -180,7 +180,7 @@ pub fn resolve_presentation_read_on_device(
             .flat_map(|entry| &entry.tool_calls)
             .filter(|call| call.id == call_id);
         let Some(call) = calls.next() else { continue };
-        if calls.next().is_some() || !matches!(call.name.as_str(), "inspect_presentation_file") {
+        if calls.next().is_some() || !matches!(call.name.as_str(), "presentation_inspect_file") {
             continue;
         }
         let Some(capability) = registry.capability_for_tool(&call.name) else {
@@ -317,7 +317,7 @@ mod tests {
         ))
         .unwrap();
         let hash = format!("{:x}", Sha256::digest(text.as_bytes()));
-        let tool = "inspect_presentation_file";
+        let tool = "presentation_inspect_file";
         let mut proposal = ChatMessage::text("proposal", ChatRole::Assistant, "");
         proposal.tool_calls.push(ToolCallRef {
             id: "read".into(),
@@ -378,7 +378,7 @@ mod tests {
                         .source_provider_id = "other".into()
                 }
                 4 => {
-                    invalid.conversation[0].tool_calls[0].name = "inspect_live_presentation".into()
+                    invalid.conversation[0].tool_calls[0].name = "presentation_inspect_live".into()
                 }
                 5 => invalid.conversation.push(invalid.conversation[1].clone()),
                 6 => invalid.conversation.push(invalid.conversation[0].clone()),

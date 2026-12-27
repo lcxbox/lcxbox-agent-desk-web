@@ -330,7 +330,7 @@ impl ActionResultOrigin {
             source_envelope_ids: source.provenance.source_envelope_ids,
             sensitivity,
             retention,
-            ephemeral: call.name.starts_with("browser_"),
+            ephemeral: crate::browser_model_ids::is_browser_tool(&call.name),
         };
         origin.validate()?;
         Ok(origin)
@@ -558,7 +558,7 @@ pub(crate) mod tests {
         user.data_envelope.as_mut().unwrap().sensitivity = Sensitivity::Secret;
         let call = ToolCall {
             id: "call".into(),
-            name: "browser_open_page".into(),
+            name: "browser_navigate".into(),
             arguments_json: "{}".into(),
         };
         let mut proposal = ChatMessage::agent_tool_calls(
@@ -798,7 +798,7 @@ pub(crate) mod tests {
         let envelope = read.data_envelope.unwrap();
         assert_eq!(envelope.envelope_id, "read-1");
         assert_eq!(envelope.allowed_destinations, vec![recipient.clone()]);
-        assert_eq!(envelope.provenance.source_tool_name, "exec_command");
+        assert_eq!(envelope.provenance.source_tool_name, "command_run");
         assert_eq!(
             envelope.content.size_bytes(),
             read.output.content.len() as u64
@@ -1096,7 +1096,7 @@ pub(crate) mod tests {
             origin,
             ActionResultOrigin::capture(&registry, &session, &reformatted).unwrap()
         );
-        assert_eq!(origin.tool_name, "browser_open_page");
+        assert_eq!(origin.tool_name, "browser_navigate");
         assert!(origin.ephemeral);
         assert_eq!(origin.sensitivity, Sensitivity::Secret);
         assert_eq!(origin.retention.expires_at_unix_ms, Some(7000));

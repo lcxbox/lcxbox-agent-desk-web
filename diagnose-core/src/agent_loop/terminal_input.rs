@@ -4,8 +4,6 @@
 use super::*;
 use crate::chat::ToolCall;
 
-pub(super) const TOOL: &str = "read_terminal_output";
-
 pub(super) fn owns(deps: &LoopDeps<'_>, id: &str) -> bool {
     deps.tools.original_read_context().is_some_and(|selection| {
         selection
@@ -29,7 +27,7 @@ fn read_completed(
     message.tool_ok == Some(true)
         && message.tool_call_id.as_deref() == Some(&snapshot.attachment_id)
         && label.is_some_and(|label| {
-            label.provenance.source_tool_name == TOOL
+            label.provenance.source_tool_name == crate::tool_names::TERMINAL_READ_OUTPUT
                 && label
                     .provenance
                     .source_envelope_ids
@@ -72,7 +70,7 @@ pub(super) async fn prepare<M: FnMut() -> String>(
     for item in outputs {
         let call = ToolCall {
             id: item.attachment_id.clone(),
-            name: TOOL.into(),
+            name: crate::tool_names::TERMINAL_READ_OUTPUT.into(),
             arguments_json: "{}".into(),
         };
         if let Some(result) = session
@@ -107,7 +105,7 @@ pub(super) async fn prepare<M: FnMut() -> String>(
         let (tool, callable) = if session.uses_request_device_tools() {
             let (tool, callable) = selected_reads
                 .iter()
-                .find(|(tool, _)| tool.name() == TOOL)
+                .find(|(tool, _)| tool.name() == crate::tool_names::TERMINAL_READ_OUTPUT)
                 .ok_or_else(unavailable)?;
             (tool, *callable)
         } else {
@@ -115,7 +113,7 @@ pub(super) async fn prepare<M: FnMut() -> String>(
                 .registry
                 .iter()
                 .chain(deps.capability_permission_candidates)
-                .find(|tool| tool.name() == TOOL)
+                .find(|tool| tool.name() == crate::tool_names::TERMINAL_READ_OUTPUT)
                 .ok_or_else(unavailable)?;
             (
                 tool,

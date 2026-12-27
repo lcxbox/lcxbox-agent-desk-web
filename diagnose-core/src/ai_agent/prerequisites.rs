@@ -55,7 +55,7 @@ mod tests {
             DESKTOP_SESSION_CAPABILITY_ID,
             DESKTOP_UI_CAPABILITY_ID,
             CURRENT_SCREEN_CAPABILITY_ID,
-            BROWSER_OPEN_CAPABILITY_ID,
+            BROWSER_NAVIGATE_CAPABILITY_ID,
             linux::OUTPUT_CAPABILITY_ID,
         ] {
             assert!(

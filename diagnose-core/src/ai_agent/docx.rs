@@ -1,11 +1,9 @@
 //! File-backed document inspection and create-new copy tools.
 use super::*;
 pub const PROVIDER_ID: &str = "document.copy";
-pub const INSPECT_CAPABILITY_ID: &str = "document.copy.inspect";
-pub const PATCH_CAPABILITY_ID: &str = "document.copy.patch";
+pub const INSPECT_CAPABILITY_ID: &str = "document.inspect.file";
+pub const PATCH_CAPABILITY_ID: &str = "document.replace.copy_body";
 pub const ADAPTER_ID: &str = "file.docx";
-pub const INSPECT_TOOL: &str = "inspect_document_file";
-pub const PATCH_TOOL: &str = "replace_document_copy_body";
 pub(super) const READINESS_IDENTITIES: [(&str, &str, &str, &str); 1] = [(
     PROVIDER_ID,
     INSPECT_CAPABILITY_ID,
@@ -21,16 +19,16 @@ pub(super) const PATCH_READINESS_IDENTITIES: [(&str, &str, &str, &str); 1] = [(
 
 pub(super) fn inspect_tool() -> RegisteredTool {
     batch_inspect_tool(
-        INSPECT_TOOL,
+        crate::tool_names::DOCUMENT_INSPECT_FILE,
         "Read the bounded stored body text of exactly one DOCX or supported single-file Pages document. Only DOCX supports a replacement copy. Read a single file. No Word application or Live session is opened. Fields are not evaluated. The model cannot nominate a path, source token, or interactive target.",
-        Capability::DocumentCopyInspect,
+        Capability::DocumentInspectFile,
     )
 }
 pub(super) fn patch_tool() -> RegisteredTool {
     let mut tool = document_live_patch_tool();
-    tool.required_device_capability = Some(Capability::DocumentCopyPatchConfirmed);
-    tool.spec.name = PATCH_TOOL.into();
-    tool.spec.description = "Replace the body of a fresh document returned by inspect_document_file with exact bounded plain text and create a new DOCX in an owner-approved directory. Existing body formatting, tables and images are replaced; section settings and other package parts are preserved. Revalidate the source and read back the copy. Never overwrite the source. No Word application, Live session or native export is used.".into();
+    tool.required_device_capability = Some(Capability::DocumentReplaceCopyBodyConfirmed);
+    tool.spec.name = crate::tool_names::DOCUMENT_REPLACE_COPY_BODY.into();
+    tool.spec.description = "Replace the body of a fresh document returned by document_inspect_file with exact bounded plain text and create a new DOCX in an owner-approved directory. Existing body formatting, tables and images are replaced; section settings and other package parts are preserved. Revalidate the source and read back the copy. Never overwrite the source. No Word application, Live session or native export is used.".into();
     tool.spec.parameters_schema["properties"]["output"] = batch_output_schema("docx");
     tool.spec.parameters_schema["required"] = json!(["target", "output", "text"]);
     tool
@@ -41,7 +39,7 @@ pub(super) fn provider() -> ProviderDescriptor {
         crate::tool_exposure::ExposureRequirement::NoAttachment,
         PROVIDER_ID,
         INSPECT_CAPABILITY_ID,
-        "agent.capability.documentCopyInspect",
+        "agent.capability.document_inspect_file",
         vec![ADAPTER_ID.into()],
         ExecutionLocality::Edge,
         CapabilityEffect::ReadFile,
@@ -56,7 +54,7 @@ pub(super) fn provider() -> ProviderDescriptor {
         crate::tool_exposure::ExposureRequirement::NoAttachment,
         PROVIDER_ID,
         PATCH_CAPABILITY_ID,
-        "agent.capability.documentCopyPatch",
+        "agent.capability.document_replace_copy_body",
         vec![ADAPTER_ID.into()],
         ExecutionLocality::Edge,
         CapabilityEffect::WriteArtifact,
@@ -124,7 +122,7 @@ mod tests {
             },
             context_references: vec![],
             capabilities: vec![ComputerUseCapabilityReadiness {
-                capability: Capability::DocumentCopyInspect,
+                capability: Capability::DocumentInspectFile,
                 adapter: ComputerUseAdapterRef {
                     kind: ComputerUseAdapterKind::OfficeWord,
                     version: office_batch::DOCX_ADAPTER_VERSION.into(),
@@ -141,7 +139,7 @@ mod tests {
         assert_eq!(reports[0].adapter_id.as_deref(), Some(ADAPTER_ID));
         assert!(reports[0].ready);
         let mut mutation = readiness.clone();
-        mutation.capabilities[0].capability = Capability::DocumentCopyPatchConfirmed;
+        mutation.capabilities[0].capability = Capability::DocumentReplaceCopyBodyConfirmed;
         let mutation_reports = provider_readiness_reports(&mutation).unwrap();
         assert_eq!(mutation_reports.len(), 1);
         assert_eq!(mutation_reports[0].capability_id, PATCH_CAPABILITY_ID);
@@ -159,7 +157,7 @@ mod tests {
         };
         readiness.os = "macos".into();
         assert!(provider_readiness_reports(&readiness).is_err());
-        readiness.capabilities[0].capability = Capability::DocumentLiveInspect;
+        readiness.capabilities[0].capability = Capability::DocumentInspectLive;
         let iwork = provider_readiness_reports(&readiness).unwrap();
         assert_eq!(iwork.len(), 1);
         assert!(
@@ -189,7 +187,12 @@ mod tests {
         }
         assert!(spec["properties"].get("source").is_some());
         assert_eq!(spec["additionalProperties"], false);
-        assert!(!crate::input_read_context::object_read::implicit_object_tool(INSPECT_TOOL, &[]));
+        assert!(
+            !crate::input_read_context::object_read::implicit_object_tool(
+                crate::tool_names::DOCUMENT_INSPECT_FILE,
+                &[]
+            )
+        );
         let _ = ai_agent_edge_adapter_registry();
     }
 }

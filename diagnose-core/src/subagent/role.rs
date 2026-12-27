@@ -270,7 +270,6 @@ impl AgentRole {
                 effect,
                 ToolEffect::GoalOpenPlanning
                     | ToolEffect::GoalControl
-                    | ToolEffect::SubAgentPlanning
                     | ToolEffect::SubAgentControl
                     | ToolEffect::SubAgentQuery
                     | ToolEffect::SubAgentWait
@@ -321,7 +320,6 @@ mod tests {
         for effect in [
             ToolEffect::GoalOpenPlanning,
             ToolEffect::GoalControl,
-            ToolEffect::SubAgentPlanning,
             ToolEffect::SubAgentControl,
             ToolEffect::SubAgentQuery,
             ToolEffect::SubAgentWait,

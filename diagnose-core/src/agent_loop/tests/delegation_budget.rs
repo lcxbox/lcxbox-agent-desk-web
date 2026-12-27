@@ -203,7 +203,7 @@ async fn denied_tool_budget_closes_history_before_any_device_dispatch() {
         calls: Rc::new(RefCell::new(Vec::new())),
         reply: "unused".into(),
     };
-    let registry = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let registry = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
     let clock = || "2026-06-20T00:00:01Z".into();
     let mut deps = deps(&sessions.sessions, &model, &tools, &registry, &clock);
     deps.session_seam = &sessions;

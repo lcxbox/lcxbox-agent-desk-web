@@ -67,8 +67,12 @@ fn hidden_alias_is_unusable_until_a_later_visible_inspection() {
     assert!(text.contains("e2 button") && !text.contains("假名"));
     refs.commit_visible_ui(&shown);
     let can_query = |refs: &UiReferenceState, id: &str| {
-        refs.expand_arguments(INSPECT_DESKTOP_UI, &mut json!({"root_id":id}), &mut vec![])
-            .is_ok()
+        refs.expand_arguments(
+            crate::tool_names::DESKTOP_INSPECT_UI,
+            &mut json!({"root_id":id}),
+            &mut vec![],
+        )
+        .is_ok()
     };
     assert!(can_query(&refs, "e2"));
     assert!(!can_query(&refs, "e3"));
@@ -504,21 +508,24 @@ fn focus_and_scope_round_trip_and_project_without_promoting_an_extra_match() {
             .to_string();
         assert!(refs.observed_actions(&root).is_empty());
         let mut args = json!({"root_id":root,"query":"done"});
-        refs.expand_arguments("inspect_desktop_ui", &mut args, &mut vec![])
+        refs.expand_arguments("desktop_inspect_ui", &mut args, &mut vec![])
             .unwrap();
         assert_eq!(args["root_id"], "scope-test");
         for (tool, mut input) in [
-            ("inspect_desktop_ui", json!({"element_id":root})),
+            ("desktop_inspect_ui", json!({"element_id":root})),
             (
-                "inspect_desktop_ui",
+                "desktop_inspect_ui",
                 json!({"root_id":root,"element_only":true}),
             ),
-            ("execute_ui_actions", json!({"steps":[{"element_id":root}]})),
             (
-                "send_background_input",
+                "desktop_run_ui_actions",
+                json!({"steps":[{"element_id":root}]}),
+            ),
+            (
+                "desktop_send_background_input",
                 json!({"action":{"element_id":root}}),
             ),
-            ("preview_computer_action", json!({"target_id":root})),
+            ("desktop_preview_action", json!({"target_id":root})),
         ] {
             assert!(
                 refs.expand_arguments(tool, &mut input, &mut vec![])

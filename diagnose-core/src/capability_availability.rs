@@ -512,7 +512,7 @@ mod tests {
         )
         .unwrap();
         let tools = callable_tools(&registry, &inventory).unwrap();
-        assert!(tools.iter().any(|tool| tool.name() == "inspect_desktop_ui"));
+        assert!(tools.iter().any(|tool| tool.name() == "desktop_inspect_ui"));
 
         let expired = project_capability_availability(
             &registry,
@@ -526,7 +526,7 @@ mod tests {
             !callable_tools(&registry, &expired)
                 .unwrap()
                 .iter()
-                .any(|tool| tool.name() == "inspect_desktop_ui")
+                .any(|tool| tool.name() == "desktop_inspect_ui")
         );
     }
 
@@ -577,6 +577,6 @@ mod tests {
         }
         let tools = callable_tools(&registry, &inventory).unwrap();
         assert_eq!(tools.len(), 1);
-        assert_eq!(tools[0].name(), "preview_computer_action");
+        assert_eq!(tools[0].name(), "desktop_preview_action");
     }
 }

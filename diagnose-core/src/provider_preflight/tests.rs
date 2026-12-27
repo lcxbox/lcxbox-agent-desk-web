@@ -31,7 +31,7 @@ fn subject() -> ProviderCallSubject<'static> {
 fn open() -> ToolCall {
     ToolCall {
         id: "model-call".into(),
-        name: "browser_open_page".into(),
+        name: "browser_navigate".into(),
         arguments_json: json!({"target": {
             "url": "https://example.com/path?q=hello",
             "origin": {"kind":"https", "host_ascii":"example.com", "port":443}
@@ -220,7 +220,9 @@ fn generic_form_and_activation_are_always_input_fallback() {
 #[test]
 fn process_command_lines_raise_the_shared_risk_floor() {
     let registry = crate::ai_agent::ai_agent_provider_registry();
-    let descriptor = registry.capability_for_tool("read_process_list").unwrap();
+    let descriptor = registry
+        .capability_for_tool("system_list_processes")
+        .unwrap();
     for (input, expected) in [
         (r#"{"allow_unfiltered":true}"#, CapabilityRiskTier::R0),
         (
@@ -230,7 +232,7 @@ fn process_command_lines_raise_the_shared_risk_floor() {
     ] {
         let call = ToolCall {
             id: "call".into(),
-            name: "read_process_list".into(),
+            name: "system_list_processes".into(),
             arguments_json: input.into(),
         };
         assert_eq!(classify_provider_call(descriptor, &call).unwrap(), expected);
@@ -291,7 +293,7 @@ fn outlook_handoff_pins_application_destination_and_manual_compose_request() {
     };
     let call = ToolCall {
         id: "call".into(),
-        name: "prepare_outlook_draft".into(),
+        name: "draft_prepare_email".into(),
         arguments_json: json!({"draft": {
             "schema_version": COMMUNICATION_SCHEMA_VERSION,
             "recipients": [{"role":"to","address":"alice@example.com","display_name":null}],

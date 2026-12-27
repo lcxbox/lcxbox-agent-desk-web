@@ -10,23 +10,22 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use sha2::{Digest, Sha256};
 
-pub const PROVIDER_ID: &str = "application.launch";
-pub const CAPABILITY_ID: &str = "application.launch.confirmed";
+pub const PROVIDER_ID: &str = "app.launch";
+pub const CAPABILITY_ID: &str = "app.launch";
 pub const ADAPTER_ID: &str = "native-application-launch";
 pub const ADAPTER_VERSION: &str = "native-application-launch/v1";
-pub const TOOL_NAME: &str = "launch_application";
 
 pub fn tool() -> crate::registry::RegisteredTool {
     crate::registry::RegisteredTool {
         spec: crate::chat::ToolSpec {
-            name: TOOL_NAME.into(),
-            description: "Start a generic application or long-running executable on the selected device. Supply an absolute executable path, an absolute macOS .app bundle path, or an exact Windows packaged application ID. list_applications is optional discovery only: choose the arguments yourself; catalog arguments and working directories are never inherited automatically. args defaults to []; cwd is optional and must be absolute when provided (unsupported for macOS bundles and Windows packaged apps). run_as_admin defaults to false and is Windows-executable-only: it uses this user's already available elevated token, never SYSTEM, never UAC or a password prompt. Ordinary launches that require elevation fail. No URL or document association lookup is performed; pass URLs as arguments to an explicitly selected executable. Unlike exec_command, this tool does not capture stdout/stderr and does not reclaim the application process tree when the task finishes or is cancelled. A receipt proves only the reported launch outcome, not window/browser readiness. Observation and control calls are approved separately. Explain failures from diagnostic.stage, operation, domain and code; native OS refusal after approval is not an approval denial. Distinguish target elevation requirements from unavailable host administrator tokens and helper failures. Do not infer a UAC dialog. Never retry OutcomeUnknown automatically.".into(),
+            name: crate::tool_names::APP_LAUNCH.into(),
+            description: "Start a generic application or long-running executable on the selected device. Supply an absolute executable path, an absolute macOS .app bundle path, or an exact Windows packaged application ID. app_list is optional discovery only: choose the arguments yourself; catalog arguments and working directories are never inherited automatically. args defaults to []; cwd is optional and must be absolute when provided (unsupported for macOS bundles and Windows packaged apps). run_as_admin defaults to false and is Windows-executable-only: it uses this user's already available elevated token, never SYSTEM, never UAC or a password prompt. Ordinary launches that require elevation fail. No URL or document association lookup is performed; pass URLs as arguments to an explicitly selected executable. Unlike command_run, this tool does not capture stdout/stderr and does not reclaim the application process tree when the task finishes or is cancelled. A receipt proves only the reported launch outcome, not window/browser readiness. Observation and control calls are approved separately. Explain failures from diagnostic.stage, operation, domain and code; native OS refusal after approval is not an approval denial. Distinguish target elevation requirements from unavailable host administrator tokens and helper failures. Do not infer a UAC dialog. Never retry OutcomeUnknown automatically.".into(),
             parameters_schema: serde_json::json!({
                 "type": "object", "additionalProperties": false,
                 "properties": {
                     "target": {"type":"object", "additionalProperties":false,
-                        "description":"Copy the target of a list_applications entry when available. executable is an absolute executable file (not supported on macOS); macos_bundle is an absolute .app bundle path; windows_app_id is a Windows packaged application ID.",
-                        "examples":[{"kind":"macos_bundle","value":"<target.value copied from list_applications>"}],
+                        "description":"Copy the target of an app_list entry when available. executable is an absolute executable file (not supported on macOS); macos_bundle is an absolute .app bundle path; windows_app_id is a Windows packaged application ID.",
+                        "examples":[{"kind":"macos_bundle","value":"<target.value copied from app_list>"}],
                         "properties": {"kind":{"type":"string","enum":["executable","macos_bundle","windows_app_id"]},
                             "value":{"type":"string","minLength":1,"maxLength":4096}},
                         "required":["kind","value"]},
@@ -36,7 +35,7 @@ pub fn tool() -> crate::registry::RegisteredTool {
                 }, "required":["target"]
             }),
         },
-        required_device_capability: Some(desk_agent_protocol::Capability::ApplicationLaunchConfirmed),
+        required_device_capability: Some(desk_agent_protocol::Capability::AppLaunchConfirmed),
         effect: crate::registry::ToolEffect::Mutating,
     }
 }
@@ -223,7 +222,7 @@ pub async fn bind_permission_request(
     tools: &dyn crate::seam::ToolSeam,
 ) -> Result<(), desk_agent_protocol::AgentError> {
     for item in &mut request.items {
-        if item.tool_name != "launch_application" {
+        if item.tool_name != "app_launch" {
             continue;
         }
         let canonical = item
@@ -295,7 +294,7 @@ pub fn find_approved_binding(
     let input: LaunchApplicationRequest = serde_json::from_str(&call.arguments_json)
         .map_err(|_| permission_error("Invalid launch input"))?;
     input.validate().map_err(permission_error)?;
-    if call.name != TOOL_NAME {
+    if call.name != crate::tool_names::APP_LAUNCH {
         return Err(permission_error("Not an application launch"));
     }
     for request in session.permission_requests.iter().rev() {
@@ -312,7 +311,7 @@ pub fn find_approved_binding(
                 continue;
             };
             let subject = binding.subject();
-            if item.tool_name != TOOL_NAME
+            if item.tool_name != crate::tool_names::APP_LAUNCH
                 || item.validate().is_err()
                 || binding.target().is_none()
                 || binding.request() != &input
@@ -425,11 +424,11 @@ mod tests {
         let canonical = serde_json::to_string(&input).unwrap();
         let mut item = GrantRequestItem {
             item_id: "launch".into(),
-            provider_id: "application.launch".into(),
-            tool_name: "launch_application".into(),
-            expected_effect: CapabilityEffect::LaunchApplication,
+            provider_id: "app.launch".into(),
+            tool_name: "app_launch".into(),
+            expected_effect: CapabilityEffect::LaunchApp,
             resource_scope: binding.resource_scope(),
-            operation_scope: vec!["launch_application".into()],
+            operation_scope: vec!["app_launch".into()],
             export_destinations: vec![],
             canonical_input_digest_sha256: Some(format!(
                 "{:x}",
@@ -463,10 +462,12 @@ mod tests {
     #[test]
     fn launch_contract_is_exact_one_shot_and_not_command_authority() {
         let providers = crate::ai_agent::ai_agent_provider_registry();
-        let launch = providers.capability_for_tool(TOOL_NAME).unwrap();
+        let launch = providers
+            .capability_for_tool(crate::tool_names::APP_LAUNCH)
+            .unwrap();
         assert_eq!(
             launch.required_capability,
-            desk_agent_protocol::Capability::ApplicationLaunchConfirmed
+            desk_agent_protocol::Capability::AppLaunchConfirmed
         );
         assert_eq!(launch.wire.authorization_hint.resources,
             vec![desk_agent_protocol::capability_provider::AuthorizationResourceKind::ExactApplication]);
@@ -487,9 +488,16 @@ mod tests {
         let short = serde_json::json!({"target":{"kind":"executable","value":"/app"}});
         let full = serde_json::json!({"target":{"kind":"executable","value":"/app"},"args":[],"cwd":null,"run_as_admin":false});
         assert_eq!(
-            crate::permission_tools::canonical_tool_permission_input_json(TOOL_NAME, short)
-                .unwrap(),
-            crate::permission_tools::canonical_tool_permission_input_json(TOOL_NAME, full).unwrap()
+            crate::permission_tools::canonical_tool_permission_input_json(
+                crate::tool_names::APP_LAUNCH,
+                short
+            )
+            .unwrap(),
+            crate::permission_tools::canonical_tool_permission_input_json(
+                crate::tool_names::APP_LAUNCH,
+                full
+            )
+            .unwrap()
         );
         assert!(
             providers
@@ -501,10 +509,10 @@ mod tests {
     #[test]
     fn application_catalog_requires_permission_and_is_not_a_diagnostic_tool() {
         let providers = crate::ai_agent::ai_agent_provider_registry();
-        let capability = providers.capability_for_tool("list_applications").unwrap();
+        let capability = providers.capability_for_tool("app_list").unwrap();
         assert_eq!(
             capability.required_capability,
-            desk_agent_protocol::Capability::ApplicationList
+            desk_agent_protocol::Capability::AppList
         );
         assert_eq!(
             crate::capability_risk::classify_provider_descriptor_floor(
@@ -513,17 +521,15 @@ mod tests {
             ),
             desk_agent_protocol::capability_grant::CapabilityRiskTier::R1
         );
-        assert!(crate::ai_agent::is_requestable_desktop_read(
-            "list_applications"
-        ));
+        assert!(crate::ai_agent::is_requestable_desktop_read("app_list"));
         assert!(
             crate::read_tools::read_tool_registry()
                 .iter()
-                .all(|tool| tool.name() != "list_applications")
+                .all(|tool| tool.name() != "app_list")
         );
         let call = crate::chat::ToolCall {
             id: "catalog".into(),
-            name: "list_applications".into(),
+            name: "app_list".into(),
             arguments_json: "{}".into(),
         };
         assert!(crate::read_tools::build_read_operation(&call).is_err());

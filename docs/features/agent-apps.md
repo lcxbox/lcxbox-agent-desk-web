@@ -46,7 +46,7 @@ Native UI actions require an approved application scope and action set, bounded 
 
 AI Agent screenshots are stored as separate conversation attachments. Reloading, reconnecting, and context compression do not delete them. The conversation lets you view full images, load more images, or delete an individual image. The stored image is the reviewed screenshot supplied to the model for that tool call; a new capture never substitutes for a historical image. Pixels discarded by earlier versions cannot be recovered.
 
-Images enter model context only when needed. Text history retains the original tool-call reference; compression does not clean up attachments. The agent can use `read_conversation_attachment` to retrieve an image using the `attachment_id` in its historical result. Retrieval checks the current model destination and applies image safety review again. After a model change, this conversation's images remain readable by the new model; historical images neither restore expired UI references nor count as fresh screen observations.
+Images enter model context only when needed. Text history retains the original tool-call reference; compression does not clean up attachments. The agent can use `conversation_read_attachment` to retrieve an image using the `attachment_id` in its historical result. Retrieval checks the current model destination and applies image safety review again. After a model change, this conversation's images remain readable by the new model; historical images neither restore expired UI references nor count as fresh screen observations.
 
 Each image can contain up to 400,000 bytes. Images, JSON and text share a 100 MiB limit per conversation. When space runs out, the least recently accessed attachments are removed first.
 
@@ -150,9 +150,9 @@ Device capability readiness reports remain valid for 60 seconds and refresh ever
 
 ### macOS background mouse and keyboard (experimental)
 
-Prefer semantic UI actions. When semantic UI cannot express the operation or observations and results show it is impractical or unreliable, combine background input with a current screenshot of the target application window. Obtain that screenshot with `read_current_screen` and `window_id`, refreshing it when needed. Do not default to background input when a suitable semantic UI action can accomplish the task.
+Prefer semantic UI actions. When semantic UI cannot express the operation or observations and results show it is impractical or unreliable, combine background input with a current screenshot of the target application window. Obtain that screenshot with `desktop_capture_screen` and `window_id`, refreshing it when needed. Do not default to background input when a suitable semantic UI action can accomplish the task.
 
-`send_background_input` supports click, double click, scroll, Unicode text input or named key with modifiers to an observed application window. It accepts application/window IDs. Click/double-click accept either a control ID or original window screenshot pixel coordinates; scroll requires screenshot pixel coordinates (top-left origin; x < image width, y < image height). The server resolves PID, geometry and reference metadata. Mouse clicks currently use the primary button; dragging is not supported.
+`desktop_send_background_input` supports click, double click, scroll, Unicode text input or named key with modifiers to an observed application window. It accepts application/window IDs. Click/double-click accept either a control ID or original window screenshot pixel coordinates; scroll requires screenshot pixel coordinates (top-left origin; x < image width, y < image height). The server resolves PID, geometry and reference metadata. Mouse clicks currently use the primary button; dragging is not supported.
 
 The permission card approves an application and action scope in the current conversation, with editable duration, use count and actions. Approved operations reuse that grant and include desktop/UI observation; screenshots require separate permission. Background input and semantic UI actions use separate tool grants. Existing device application access rules still apply.
 

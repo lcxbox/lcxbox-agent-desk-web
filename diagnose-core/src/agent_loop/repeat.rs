@@ -32,7 +32,7 @@ impl Counts {
         steps: u32,
     ) -> bool {
         let prior = self.add(&call.name, 1);
-        if call.name != crate::tool_names::READ_TEXT_FILE {
+        if call.name != crate::tool_names::FILE_READ_TEXT {
             return prior >= limit;
         }
         // Distinct windows are progress, but a single response can contain many.
@@ -56,7 +56,7 @@ mod tests {
 
     fn read(args: Value) -> ToolCall {
         ToolCall {
-            name: crate::tool_names::READ_TEXT_FILE.into(),
+            name: crate::tool_names::FILE_READ_TEXT.into(),
             id: "call".into(),
             arguments_json: args.to_string(),
         }

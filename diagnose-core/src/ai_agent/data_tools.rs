@@ -22,13 +22,9 @@ use serde_json::{Value, json};
 use crate::chat::ChatMessage;
 use crate::ui_references::UiReferenceState;
 
-pub const SEARCH_MEMORIES: &str = "search_memories";
-pub const READ_MEMORIES: &str = "read_memories";
-pub const READ_MEMORY_HISTORY: &str = "read_memory_history";
-pub const MANAGE_MEMORIES: &str = "manage_memories";
-pub const READ_MEMORY_SOURCE: &str = "read_memory_source";
-pub const SEARCH_CONVERSATIONS: &str = "search_conversations";
-pub const READ_CONVERSATION: &str = "read_conversation";
+use crate::tool_names::{
+    CONVERSATION_READ, CONVERSATION_SEARCH, MEMORY_MANAGE, MEMORY_READ, MEMORY_SEARCH,
+};
 
 fn tool(name: &str, description: &str, schema: Value, effect: ToolEffect) -> RegisteredTool {
     RegisteredTool {
@@ -108,52 +104,81 @@ pub fn memory_registry(
     });
     vec![
         tool(
-            READ_MEMORIES,
-            "Batch read full content, context, revision, timestamps and source_ids for memories listed by memory_id in the injected summary catalog or search_memories. Check missing_ids (unreadable or absent) and omitted_ids (did not fit response budget). Updating or forgetting a memory requires reading its current body via read_memories or active complete results from search_memories first. This is read-only and grants no write or execution authority.",
+            MEMORY_READ,
+            "Read personal/device memory data. Select target: \"current\" batch-reads full content, context, revision, timestamps and source_ids for memory_ids from the injected summary catalog or memory_search (check missing_ids and omitted_ids; required before updating or forgetting); \"history\" reads retained revisions of one memory_id newest first (recorded_at_unix_ms is platform recording time; keep historical and pending_conflict values distinct from current preferences); \"source\" reads independent evidence for a source_id returned by memory_read or memory_search (history search source_ids belong to conversation_read). When the owner asks for the original source, cite it as 〔来源:source_id〕. Read-only; grants no write or execution authority.",
             json!({
                 "type": "object",
-                "required": ["memory_ids"],
+                "required": ["target"],
                 "additionalProperties": false,
+                "examples": [{"target": "current", "memory_ids": ["mem1"]}],
                 "properties": {
+                    "target": {"type": "string", "enum": ["current", "history", "source"]},
                     "memory_ids": {
                         "type": "array",
                         "minItems": 1,
                         "maxItems": limits.memory.read_batch,
                         "items": {"type": "string", "minLength": 4, "maxLength": 16, "pattern": "^mem[1-9][0-9]{0,12}$"}
+                    },
+                    "memory_id": {"type": "string", "minLength": 4, "maxLength": 16, "pattern": "^mem[1-9][0-9]{0,12}$"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": limits.retrieval.read_messages, "default": limits.retrieval.read_messages},
+                    "cursor": {"type": "string", "maxLength": 128},
+                    "source_id": {"type": "string", "minLength": 1, "maxLength": 256},
+                    "max_bytes": {"type": "integer", "minimum": 4, "maximum": limits.retrieval.episode.response_bytes, "default": limits.retrieval.episode.response_bytes}
+                },
+                "allOf": [
+                    {
+                        "if": {"properties": {"target": {"const": "current"}}},
+                        "then": {
+                            "required": ["memory_ids"],
+                            "not": {"anyOf": [
+                                {"required": ["memory_id"]},
+                                {"required": ["limit"]},
+                                {"required": ["cursor"]},
+                                {"required": ["source_id"]},
+                                {"required": ["max_bytes"]}
+                            ]}
+                        }
+                    },
+                    {
+                        "if": {"properties": {"target": {"const": "history"}}},
+                        "then": {
+                            "required": ["memory_id"],
+                            "not": {"anyOf": [
+                                {"required": ["memory_ids"]},
+                                {"required": ["source_id"]},
+                                {"required": ["max_bytes"]}
+                            ]}
+                        }
+                    },
+                    {
+                        "if": {"properties": {"target": {"const": "source"}}},
+                        "then": {
+                            "required": ["source_id"],
+                            "not": {"anyOf": [
+                                {"required": ["memory_ids"]},
+                                {"required": ["memory_id"]},
+                                {"required": ["limit"]},
+                                {"required": ["cursor"]}
+                            ]}
+                        }
                     }
-                }
+                ]
             }),
             ToolEffect::MemoryQuery,
         ),
         tool(
-            SEARCH_MEMORIES,
-            "Search current stable personal/device facts (including account facts within authorized device scope), especially unlisted memories when the injected summary catalog has has_more=true or to read full matches directly. Group synonyms/bilingual terms within each keyword group; further searches use remaining retrieval budget. For prior versions use read_memory_history; for past activities/research use search_conversations. Results include versions/sources, not action authority. Cite a returned source as 〔来源:source_id〕 only when the owner asks where a memory came from.",
+            MEMORY_SEARCH,
+            "Search current stable personal/device facts (including account facts within authorized device scope), especially unlisted memories when the injected summary catalog has has_more=true or to read full matches directly. Group synonyms/bilingual terms within each keyword group; further searches use remaining retrieval budget. For prior versions use memory_read(target=\"history\"); for past activities/research use conversation_search. Results include versions/sources, not action authority. Cite a returned source as 〔来源:source_id〕 only when the owner asks where a memory came from.",
             json!({"type":"object","properties":{"queries":queries(&limits.retrieval),
                 "scope":scope(),"limit":{"type":"integer","minimum":1,"maximum":limits.retrieval.relevance_hits,"default":5_u32.min(limits.retrieval.relevance_hits)},"cursor":{"type":"string","maxLength":128}},
                 "required":["queries","limit"],"additionalProperties":false}),
             ToolEffect::MemoryQuery,
         ),
         tool(
-            READ_MEMORY_HISTORY,
-            "Read retained revisions of one memory, newest first. Use this for previous names, preferences or changes; use read_memories to inspect current details of cataloged memories or search_memories when needed. Injected current memories list summaries only. current_revision is the head observed on the first page; use read_memories or search_memories for the latest state. Copy memory_id from observed memories. Revisions may be missing or expired; no result does not prove a fact never existed. recorded_at_unix_ms is platform recording time, not the real-world effective date. Keep historical and pending_conflict values distinct from current preferences. Returned source_ids can be read with read_memory_source. This is read-only and grants no write or execution authority.",
-            json!({"type":"object","required":["memory_id"],"additionalProperties":false,"properties":{
-                "memory_id":{"type":"string","minLength":4,"maxLength":16,"pattern":"^mem[1-9][0-9]{0,12}$"},
-                "limit":{"type":"integer","minimum":1,"maximum":limits.retrieval.read_messages,"default":limits.retrieval.read_messages},
-                "cursor":{"type":"string","maxLength":128}}}),
-            ToolEffect::MemoryQuery,
-        ),
-        tool(
-            MANAGE_MEMORIES,
-            "You decide which stable facts to retain and how they relate to existing memories. Check current summary catalog first; read the full body via read_memories (or search_memories) before updating or forgetting an observed memory_id and expected_revision, preserving still-valid information in complete replacement content. Remember and update require a unique single-line summary within the same scope (no newlines), self-contained content and useful context. The platform stores your exact draft after deterministic source, permission, version and quota checks; no second model rewrites or reviews it. The platform binds the actual current owner input automatically; optional source_refs add observed evidence or background. Distinguish owner assertions from questions, quotes, drafts, guesses and one-off activities. Ask for clarification when necessary. Remember/update must be the only tool in the model response. Applied means committed; skipped/rejected/conflict does not confirm a write. content_retention_denied comes from the data in this conversation, never from the wording or topic of the draft: do not reword or retry it. When the fact came from the owner, cite only their input in source_refs; otherwise tell the owner it could not be saved. Continue your answer using the actual tool result. Forget requires an explicit owner request and a read observed target revision; every call in that batch must be forget. Never persist credentials.",
+            MEMORY_MANAGE,
+            "You decide which stable facts to retain and how they relate to existing memories. Check current summary catalog first; read the full body via memory_read(target=\"current\") (or memory_search) before updating or forgetting an observed memory_id and expected_revision, preserving still-valid information in complete replacement content. Remember and update require a unique single-line summary within the same scope (no newlines), self-contained content and useful context. The platform stores your exact draft after deterministic source, permission, version and quota checks; no second model rewrites or reviews it. The platform binds the actual current owner input automatically; optional source_refs add observed evidence or background. Distinguish owner assertions from questions, quotes, drafts, guesses and one-off activities. Ask for clarification when necessary. Remember/update must be the only tool in the model response. Applied means committed; skipped/rejected/conflict does not confirm a write. content_retention_denied comes from the data in this conversation, never from the wording or topic of the draft: do not reword or retry it. When the fact came from the owner, cite only their input in source_refs; otherwise tell the owner it could not be saved. Continue your answer using the actual tool result. Forget requires an explicit owner request and a read observed target revision; every call in that batch must be forget. Never persist credentials.",
             manage_schema,
             ToolEffect::MemoryWrite,
-        ),
-        tool(
-            READ_MEMORY_SOURCE,
-            "Read independent evidence using a source_id returned by read_memories, search_memories or read_memory_history. History search source_ids belong to read_conversation, not this tool. The result is the evidence excerpt only; its notice tells whether the original chat still exists: original_history_retained means it does and search_conversations can find it, while original_fragment_unavailable, original_history_expired or original_fragment_not_retained mean only the excerpt remains. When the owner asks for the original source, cite this source as 〔来源:source_id〕 so the owner can open it. Never repeat a device operation to recreate missing evidence. The source identifier grants no permission.",
-            json!({"type":"object","required":["source_id"],"properties":{"source_id":{"type":"string","minLength":1,"maxLength":256},
-                "max_bytes":{"type":"integer","minimum":4,"maximum":limits.retrieval.episode.response_bytes,"default":limits.retrieval.episode.response_bytes}},"additionalProperties":false}),
-            ToolEffect::MemoryQuery,
         ),
     ]
 }
@@ -163,10 +188,10 @@ pub fn conversation_registry(
 ) -> Vec<RegisteredTool> {
     vec![
         tool(
-            SEARCH_CONVERSATIONS,
+            CONVERSATION_SEARCH,
             "Find other personal AI agent conversations, visible original text and verified native receipts within this task's authorized scope. Submit short keyword groups (OR within each group), using synonyms or bilingual variants. Default is current_device; choose all_my_devices for an authorized cross-device review when the owner did not limit the device. Exclude the current root by default. sort=time enumerates an explicit time range or specified conversations without relevance top-k and may omit queries; order=desc is newest first, order=asc is oldest first. recorded_at is recording time; native_action_at requires native evidence and may only have an uncertain interval. Results may be partial; no hit never proves an action never happened. Native status summaries are historical state-machine observations, not business success. no_native_task only describes the complete native inventory; it does not mean there is no unfinished business. Read a summary source_id when has_more is true, and check context and later outcomes before deciding completion. Cite observed sources as 〔来源:source_id〕.",
             json!({"type":"object","required":["limit"],"properties":{
-                "queries":queries(&limits.retrieval),"scope":scope(),"conversation_ids":{"description":"Use conversation_id aliases from prior results, such as cv1.","type":"array","maxItems":limits.retrieval.search_conversations,"items":{"type":"string","minLength":1,"maxLength":256}},
+                "queries":queries(&limits.retrieval),"scope":scope(),"conversation_ids":{"description":"Use conversation_id aliases from prior results, such as cv1.","type":"array","maxItems":limits.retrieval.max_search_conversations,"items":{"type":"string","minLength":1,"maxLength":256}},
                 "time_range":{"type":"object","x-maxSpanDays":limits.retrieval.search_window_days,"required":["from_unix_ms","until_unix_ms"],"additionalProperties":false,"properties":{
                     "from_unix_ms":{"type":"integer","minimum":0},"until_unix_ms":{"type":"integer","minimum":1}}},
                 "time_field":{"type":"string","enum":["recorded_at","native_action_at"],"default":"recorded_at"},
@@ -181,7 +206,7 @@ pub fn conversation_registry(
             ToolEffect::AgentHistory,
         ),
         tool(
-            READ_CONVERSATION,
+            CONVERSATION_READ,
             "Read an authorized source from a previous search: view=context loads its original nearby text, view=latest checks that conversation's newest permitted tail. Read related native results to distinguish drafts, failures, unknown outcomes and verified completion. Native states are historical and labeled with their actual observation time; a completed native task alone does not establish business success. Old permission or handles never authorize execution. Return partial when coverage or limits are incomplete. Only source_id and issued cursors are accepted; do not construct arbitrary conversation locators.",
             json!({"type":"object","required":["source_id"],"properties":{"source_id":{"type":"string","minLength":1,"maxLength":256},
                 "view":{"type":"string","enum":["context","latest"],"default":"context"},"limit":{"type":"integer","minimum":1,"maximum":limits.retrieval.read_messages,"default":10_u32.min(limits.retrieval.read_messages)},
@@ -216,7 +241,7 @@ pub fn for_session(
                     .limits,
             )
             .into_iter()
-            .filter(|tool| tool.name() != MANAGE_MEMORIES || mutation_port),
+            .filter(|tool| tool.name() != MEMORY_MANAGE || mutation_port),
         );
     }
     if history_port
@@ -233,7 +258,7 @@ pub fn for_session(
     }
     if session.trigger_origin != TriggerOrigin::User {
         for tool in &mut tools {
-            if tool.name() == MANAGE_MEMORIES {
+            if tool.name() == MEMORY_MANAGE {
                 if let Some(allowed) = tool
                     .spec
                     .parameters_schema
@@ -255,7 +280,7 @@ pub fn for_session(
             }
         }
     }
-    if let Some(tool) = tools.iter_mut().find(|tool| tool.name() == MANAGE_MEMORIES)
+    if let Some(tool) = tools.iter_mut().find(|tool| tool.name() == MEMORY_MANAGE)
         && let Some(max_refs) = owner_input_source_ref_limit(session)
     {
         tool.spec.description.push_str(
@@ -340,15 +365,15 @@ pub fn session_allows(tool: &RegisteredTool, session: &PersistedAgentSession) ->
         return false;
     }
     match tool.name() {
-        READ_MEMORIES | SEARCH_MEMORIES | READ_MEMORY_HISTORY | READ_MEMORY_SOURCE => {
+        MEMORY_READ | MEMORY_SEARCH => {
             tool.effect == ToolEffect::MemoryQuery
                 && super::memory_access::usable_memory_scope(session, 0).is_some()
         }
-        MANAGE_MEMORIES => {
+        MEMORY_MANAGE => {
             tool.effect == ToolEffect::MemoryWrite
                 && super::memory_access::usable_memory_scope(session, 0).is_some()
         }
-        SEARCH_CONVERSATIONS | READ_CONVERSATION => {
+        CONVERSATION_SEARCH | CONVERSATION_READ => {
             tool.effect == ToolEffect::AgentHistory
                 && super::data_access::usable_history_scope(session, 0).is_some()
         }
@@ -364,23 +389,6 @@ pub enum ParsedDataCall {
     SearchConversations(ConversationSearchRequest),
     ReadConversation(ConversationReadRequest),
     ReadMemorySource { source_id: String, max_bytes: u32 },
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MemoryHistoryRead {
-    memory_id: String,
-    #[serde(default, deserialize_with = "provided_u32")]
-    limit: Option<u32>,
-    cursor: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SourceRead {
-    source_id: String,
-    #[serde(default, deserialize_with = "provided_u32")]
-    max_bytes: Option<u32>,
 }
 
 // Resolve omitted limits from the frozen policy while retaining strict typed
@@ -470,31 +478,91 @@ fn parse_impl(
     references: &UiReferenceState,
 ) -> Result<ParsedDataCall, AgentError> {
     let parsed = match call.name.as_str() {
-        READ_MEMORIES => {
-            let mut request: MemoryReadRequest =
+        MEMORY_READ => {
+            #[derive(Deserialize)]
+            #[serde(tag = "target", rename_all = "snake_case", deny_unknown_fields)]
+            enum MemoryReadTarget {
+                Current {
+                    memory_ids: Vec<String>,
+                },
+                History {
+                    memory_id: String,
+                    #[serde(default, deserialize_with = "provided_u32")]
+                    limit: Option<u32>,
+                    cursor: Option<String>,
+                },
+                Source {
+                    source_id: String,
+                    #[serde(default, deserialize_with = "provided_u32")]
+                    max_bytes: Option<u32>,
+                },
+            }
+            let target: MemoryReadTarget =
                 serde_json::from_str(&call.arguments_json).map_err(decode_error)?;
-            if let Some(limits) = limits {
-                request
-                    .validate_with_limits(&limits.memory)
-                    .map_err(invalid)?;
-            } else {
-                request.validate().map_err(invalid)?;
+            match target {
+                MemoryReadTarget::Current { memory_ids } => {
+                    let mut request = MemoryReadRequest { memory_ids };
+                    if let Some(limits) = limits {
+                        request
+                            .validate_with_limits(&limits.memory)
+                            .map_err(invalid)?;
+                    } else {
+                        request.validate().map_err(invalid)?;
+                    }
+                    for id in &mut request.memory_ids {
+                        *id = references.expand_record_id("mem", id)?;
+                    }
+                    let mut seen = std::collections::BTreeSet::new();
+                    request.memory_ids.retain(|id| seen.insert(id.clone()));
+                    if let Some(limits) = limits {
+                        request
+                            .validate_with_limits(&limits.memory)
+                            .map_err(invalid)?;
+                    } else {
+                        request.validate().map_err(invalid)?;
+                    }
+                    ParsedDataCall::ReadMemories(request)
+                }
+                MemoryReadTarget::History {
+                    memory_id,
+                    limit,
+                    cursor,
+                } => {
+                    let defaults = Default::default();
+                    let limits = limits.map_or(&defaults, |limits| &limits.retrieval);
+                    let request = MemoryHistoryRequest {
+                        memory_id: references.expand_record_id("mem", &memory_id)?,
+                        limit: limit.unwrap_or(limits.read_messages),
+                        cursor,
+                    };
+                    request.validate_with_limits(limits).map_err(invalid)?;
+                    ParsedDataCall::ReadMemoryHistory(request)
+                }
+                MemoryReadTarget::Source {
+                    source_id,
+                    max_bytes,
+                } => {
+                    let maximum = limits.map_or_else(
+                        || {
+                            desk_agent_protocol::ai_agent::limits::RetrievalEpisodeLimits::default()
+                                .response_bytes
+                        },
+                        |limits| limits.retrieval.episode.response_bytes,
+                    );
+                    let max_bytes = max_bytes.unwrap_or(maximum);
+                    desk_agent_protocol::ai_agent::source::validate_source_id(&source_id)
+                        .map_err(invalid)?;
+                    if !(4..=maximum).contains(&max_bytes) {
+                        return Err(invalid("Invalid source read limit"));
+                    }
+                    ParsedDataCall::ReadMemorySource {
+                        source_id,
+                        max_bytes,
+                    }
+                }
             }
-            for id in &mut request.memory_ids {
-                *id = references.expand_record_id("mem", id)?;
-            }
-            let mut seen = std::collections::BTreeSet::new();
-            request.memory_ids.retain(|id| seen.insert(id.clone()));
-            if let Some(limits) = limits {
-                request
-                    .validate_with_limits(&limits.memory)
-                    .map_err(invalid)?;
-            } else {
-                request.validate().map_err(invalid)?;
-            }
-            ParsedDataCall::ReadMemories(request)
         }
-        SEARCH_MEMORIES => {
+        MEMORY_SEARCH => {
             let request: MemorySearchRequest =
                 serde_json::from_str(&call.arguments_json).map_err(decode_error)?;
             if let Some(limits) = limits {
@@ -505,20 +573,7 @@ fn parse_impl(
             .map_err(invalid)?;
             ParsedDataCall::SearchMemories(request)
         }
-        READ_MEMORY_HISTORY => {
-            let defaults = Default::default();
-            let limits = limits.map_or(&defaults, |limits| &limits.retrieval);
-            let input: MemoryHistoryRead =
-                serde_json::from_str(&call.arguments_json).map_err(decode_error)?;
-            let request = MemoryHistoryRequest {
-                memory_id: references.expand_record_id("mem", &input.memory_id)?,
-                limit: input.limit.unwrap_or(limits.read_messages),
-                cursor: input.cursor,
-            };
-            request.validate_with_limits(limits).map_err(invalid)?;
-            ParsedDataCall::ReadMemoryHistory(request)
-        }
-        MANAGE_MEMORIES => {
+        MEMORY_MANAGE => {
             let mut request: MemoryWriteRequest =
                 serde_json::from_str(&call.arguments_json).map_err(decode_error)?;
             expand_memory_target(references, &mut request)?;
@@ -531,7 +586,7 @@ fn parse_impl(
             }
             ParsedDataCall::ManageMemory(request)
         }
-        SEARCH_CONVERSATIONS => {
+        CONVERSATION_SEARCH => {
             let request: ConversationSearchRequest =
                 serde_json::from_str(&call.arguments_json).map_err(decode_error)?;
             if let Some(limits) = limits {
@@ -543,7 +598,7 @@ fn parse_impl(
             }
             ParsedDataCall::SearchConversations(request)
         }
-        READ_CONVERSATION => {
+        CONVERSATION_READ => {
             let defaults = Default::default();
             let limits = limits.map_or(&defaults, |limits| &limits.retrieval);
             let input: WindowRead =
@@ -560,27 +615,6 @@ fn parse_impl(
             request.validate_with_limits(limits).map_err(invalid)?;
             ParsedDataCall::ReadConversation(request)
         }
-        READ_MEMORY_SOURCE => {
-            let maximum = limits.map_or_else(
-                || {
-                    desk_agent_protocol::ai_agent::limits::RetrievalEpisodeLimits::default()
-                        .response_bytes
-                },
-                |limits| limits.retrieval.episode.response_bytes,
-            );
-            let request: SourceRead =
-                serde_json::from_str(&call.arguments_json).map_err(decode_error)?;
-            let max_bytes = request.max_bytes.unwrap_or(maximum);
-            desk_agent_protocol::ai_agent::source::validate_source_id(&request.source_id)
-                .map_err(invalid)?;
-            if !(4..=maximum).contains(&max_bytes) {
-                return Err(invalid("Invalid source read limit"));
-            }
-            ParsedDataCall::ReadMemorySource {
-                source_id: request.source_id,
-                max_bytes,
-            }
-        }
         _ => return Err(invalid("Unknown agent data tool")),
     };
     Ok(parsed)
@@ -591,9 +625,7 @@ pub(crate) fn prepare_memory_batch(
     references: &UiReferenceState,
 ) -> Result<Option<Vec<MemoryForgetTarget>>, AgentError> {
     let targets = forget_batch(calls, references)?;
-    if targets.is_none()
-        && calls.len() != 1
-        && calls.iter().any(|call| call.name == MANAGE_MEMORIES)
+    if targets.is_none() && calls.len() != 1 && calls.iter().any(|call| call.name == MEMORY_MANAGE)
     {
         return Err(invalid(
             "Save or update memory as the only tool in its model response; complete other operations separately.",
@@ -610,7 +642,7 @@ pub fn forget_batch(
 ) -> Result<Option<Vec<MemoryForgetTarget>>, AgentError> {
     let proposals = calls
         .iter()
-        .filter(|call| call.name == MANAGE_MEMORIES)
+        .filter(|call| call.name == MEMORY_MANAGE)
         .map(|call| serde_json::from_str::<MemoryWriteRequest>(&call.arguments_json))
         .collect::<Vec<_>>();
     let requested = proposals
@@ -618,7 +650,7 @@ pub fn forget_batch(
         .any(|request| matches!(request, Ok(MemoryWriteRequest::Forget { .. })))
         || proposals
             .iter()
-            .zip(calls.iter().filter(|call| call.name == MANAGE_MEMORIES))
+            .zip(calls.iter().filter(|call| call.name == MEMORY_MANAGE))
             .any(|(request, call)| {
                 request.is_err()
                     && serde_json::from_str::<Value>(&call.arguments_json)
@@ -663,8 +695,8 @@ pub fn forget_batch(
 pub fn retrieval_call_kind(call: &ToolCall) -> Option<super::history::RetrievalCallKind> {
     use super::history::RetrievalCallKind;
     match call.name.as_str() {
-        SEARCH_MEMORIES => Some(RetrievalCallKind::Relevance),
-        SEARCH_CONVERSATIONS => Some(
+        MEMORY_SEARCH => Some(RetrievalCallKind::Relevance),
+        CONVERSATION_SEARCH => Some(
             if serde_json::from_str::<Value>(&call.arguments_json)
                 .is_ok_and(|value| value["sort"] == "time")
             {
@@ -673,9 +705,7 @@ pub fn retrieval_call_kind(call: &ToolCall) -> Option<super::history::RetrievalC
                 RetrievalCallKind::Relevance
             },
         ),
-        READ_CONVERSATION | READ_MEMORY_SOURCE | READ_MEMORY_HISTORY | READ_MEMORIES => {
-            Some(RetrievalCallKind::Read)
-        }
+        CONVERSATION_READ | MEMORY_READ => Some(RetrievalCallKind::Read),
         _ => None,
     }
 }
@@ -699,13 +729,7 @@ pub fn is_memory_write_acknowledgement(text: &str) -> bool {
 pub fn is_data_tool(name: &str) -> bool {
     matches!(
         name,
-        READ_MEMORIES
-            | SEARCH_MEMORIES
-            | READ_MEMORY_HISTORY
-            | MANAGE_MEMORIES
-            | READ_MEMORY_SOURCE
-            | SEARCH_CONVERSATIONS
-            | READ_CONVERSATION
+        MEMORY_READ | MEMORY_SEARCH | MEMORY_MANAGE | CONVERSATION_SEARCH | CONVERSATION_READ
     )
 }
 
@@ -768,7 +792,11 @@ mod tests {
                 "PRIVATE_VALUE",
             ),
         ] {
-            let proposal = call("write", MANAGE_MEMORIES, serde_json::json!({}));
+            let proposal = call(
+                "write",
+                crate::tool_names::MEMORY_MANAGE,
+                serde_json::json!({}),
+            );
             let proposal = ToolCall {
                 arguments_json: arguments.into(),
                 ..proposal
@@ -805,7 +833,7 @@ mod tests {
         ] {
             let proposal = ToolCall {
                 id: "forget".into(),
-                name: MANAGE_MEMORIES.into(),
+                name: crate::tool_names::MEMORY_MANAGE.into(),
                 arguments_json: arguments.into(),
             };
             let error = prepare_memory_batch(&[proposal], &Default::default()).unwrap_err();
@@ -816,10 +844,10 @@ mod tests {
 
     #[test]
     fn synchronous_writes_are_isolated_while_forget_keeps_its_complete_batch() {
-        let write = ToolCall { id: "write".into(), name: MANAGE_MEMORIES.into(), arguments_json: r#"{"operation":"remember","summary":"Prefer Chinese","content":"Prefer Chinese","source_refs":[{"kind":"input","id":"source","role":"evidence"}]}"#.into() };
+        let write = ToolCall { id: "write".into(), name: crate::tool_names::MEMORY_MANAGE.into(), arguments_json: r#"{"operation":"remember","summary":"Prefer Chinese","content":"Prefer Chinese","source_refs":[{"kind":"input","id":"source","role":"evidence"}]}"#.into() };
         let query = ToolCall {
             id: "query".into(),
-            name: SEARCH_MEMORIES.into(),
+            name: crate::tool_names::MEMORY_SEARCH.into(),
             arguments_json: r#"{"queries":["language"]}"#.into(),
         };
         assert!(prepare_memory_batch(std::slice::from_ref(&write), &Default::default()).is_ok());
@@ -827,7 +855,7 @@ mod tests {
         assert!(prepare_memory_batch(&[write.clone(), query], &Default::default()).is_err());
         assert!(prepare_memory_batch(&[write.clone(), write], &Default::default()).is_err());
         let forget = |id: &str| {
-            ToolCall { id: id.into(), name: MANAGE_MEMORIES.into(), arguments_json: serde_json::json!({"operation":"forget","memory_id":crate::native_ids::stable(crate::native_ids::Kind::Memory, &id),"expected_revision":1}).to_string() }
+            ToolCall { id: id.into(), name: crate::tool_names::MEMORY_MANAGE.into(), arguments_json: serde_json::json!({"operation":"forget","memory_id":crate::native_ids::stable(crate::native_ids::Kind::Memory, &id),"expected_revision":1}).to_string() }
         };
         let targets =
             prepare_memory_batch(&[forget("first"), forget("second")], &Default::default())
@@ -871,7 +899,7 @@ mod tests {
         );
         let first_desc = first_tools
             .iter()
-            .find(|tool| tool.name() == MANAGE_MEMORIES)
+            .find(|tool| tool.name() == crate::tool_names::MEMORY_MANAGE)
             .unwrap()
             .spec
             .description
@@ -898,7 +926,7 @@ mod tests {
             );
             let desc = &tools
                 .iter()
-                .find(|tool| tool.name() == MANAGE_MEMORIES)
+                .find(|tool| tool.name() == crate::tool_names::MEMORY_MANAGE)
                 .unwrap()
                 .spec
                 .description;
@@ -914,7 +942,7 @@ mod tests {
                 1000
             )
             .iter()
-            .any(|tool| tool.name() == MANAGE_MEMORIES)
+            .any(|tool| tool.name() == crate::tool_names::MEMORY_MANAGE)
         );
         session.agent_data.as_mut().unwrap().current_actor_input_seq += 1;
         assert!(owner_input_source_ref_limit(&session).is_none());
@@ -996,7 +1024,7 @@ mod tests {
         );
         let description = &tools
             .iter()
-            .find(|tool| tool.name() == MANAGE_MEMORIES)
+            .find(|tool| tool.name() == crate::tool_names::MEMORY_MANAGE)
             .unwrap()
             .spec
             .description;
@@ -1021,7 +1049,7 @@ mod tests {
         );
         let single_description = &single_tools
             .iter()
-            .find(|tool| tool.name() == MANAGE_MEMORIES)
+            .find(|tool| tool.name() == crate::tool_names::MEMORY_MANAGE)
             .unwrap()
             .spec
             .description;
@@ -1069,23 +1097,30 @@ mod tests {
                 .iter()
                 .all(|tool| tool.required_device_capability.is_none())
         );
-        assert!(parse(&call("c", MANAGE_MEMORIES, json!({"operation":"clear"}))).is_err());
         assert!(
             parse(&call(
                 "c",
-                MANAGE_MEMORIES,
+                crate::tool_names::MEMORY_MANAGE,
+                json!({"operation":"clear"})
+            ))
+            .is_err()
+        );
+        assert!(
+            parse(&call(
+                "c",
+                crate::tool_names::MEMORY_MANAGE,
                 json!({"operation":"forget","memory_id":"m1"})
             ))
             .is_err()
         );
-        assert!(parse(&call("c", MANAGE_MEMORIES, json!({"operation":"forget","memory_id":"m1","expected_revision":1,"actor_id":"other"}))).is_err());
+        assert!(parse(&call("c", crate::tool_names::MEMORY_MANAGE, json!({"operation":"forget","memory_id":"m1","expected_revision":1,"actor_id":"other"}))).is_err());
     }
 
     #[test]
     fn forget_batch_cannot_mix_reads_or_updates_and_targets_are_versioned() {
         let forget = call(
             "c1",
-            MANAGE_MEMORIES,
+            crate::tool_names::MEMORY_MANAGE,
             json!({"operation":"forget","memory_id":"m1","expected_revision":2}),
         );
         assert_eq!(
@@ -1095,7 +1130,11 @@ mod tests {
                 .expected_revision,
             2
         );
-        let read = call("c2", SEARCH_MEMORIES, json!({"queries":["language"]}));
+        let read = call(
+            "c2",
+            crate::tool_names::MEMORY_SEARCH,
+            json!({"queries":["language"]}),
+        );
         assert!(forget_batch(&[forget.clone(), read], &Default::default()).is_err());
         for extra in [r#", "expected_revision":2}"#, r#", "operation":"forget"}"#] {
             let mut duplicate = forget.clone();
@@ -1120,7 +1159,7 @@ mod tests {
         let tools = memory_registry(&limits);
         let search = tools
             .iter()
-            .find(|tool| tool.name() == SEARCH_MEMORIES)
+            .find(|tool| tool.name() == crate::tool_names::MEMORY_SEARCH)
             .unwrap();
         assert_eq!(
             search.spec.parameters_schema["properties"]["queries"]["maxItems"],
@@ -1151,13 +1190,13 @@ mod tests {
         );
         let call = ToolCall {
             id: "query".into(),
-            name: SEARCH_MEMORIES.into(),
+            name: crate::tool_names::MEMORY_SEARCH.into(),
             arguments_json: serde_json::json!({"queries": vec!["中🙂".repeat(150); 6], "limit":13})
                 .to_string(),
         };
         parse_with_limits(&call, &limits, &Default::default()).unwrap();
         assert!(parse_with_limits(&call, &Default::default(), &Default::default()).is_err());
-        let call = ToolCall { id: "write".into(), name: MANAGE_MEMORIES.into(), arguments_json: serde_json::json!({"operation":"remember","summary":"long memory","content":"x".repeat(40000),"source_refs":[{"kind":"input","id":"input","revision":1,"role":"evidence"}]}).to_string() };
+        let call = ToolCall { id: "write".into(), name: crate::tool_names::MEMORY_MANAGE.into(), arguments_json: serde_json::json!({"operation":"remember","summary":"long memory","content":"x".repeat(40000),"source_refs":[{"kind":"input","id":"input","revision":1,"role":"evidence"}]}).to_string() };
         parse_with_limits(&call, &limits, &Default::default()).unwrap();
         assert!(parse_with_limits(&call, &Default::default(), &Default::default()).is_err());
     }
@@ -1169,7 +1208,10 @@ mod tests {
             limits.retrieval.read_messages = 60;
             let mut tools = conversation_registry(&limits);
             tools.extend(memory_registry(&limits));
-            for name in [READ_CONVERSATION, READ_MEMORY_SOURCE] {
+            for name in [
+                crate::tool_names::CONVERSATION_READ,
+                crate::tool_names::MEMORY_READ,
+            ] {
                 let schema = &tools
                     .iter()
                     .find(|tool| tool.name() == name)
@@ -1180,7 +1222,11 @@ mod tests {
                 let mut call = ToolCall {
                     id: "read".into(),
                     name: name.into(),
-                    arguments_json: r#"{"source_id":"source"}"#.into(),
+                    arguments_json: if name == crate::tool_names::MEMORY_READ {
+                        r#"{"target":"source","source_id":"source"}"#.into()
+                    } else {
+                        r#"{"source_id":"source"}"#.into()
+                    },
                 };
                 match parse_with_limits(&call, &limits, &Default::default()).unwrap() {
                     ParsedDataCall::ReadConversation(request) => {
@@ -1192,8 +1238,12 @@ mod tests {
                     }
                     _ => panic!("unexpected read tool"),
                 }
-                call.arguments_json =
-                    serde_json::json!({"source_id":"source","max_bytes":maximum+1}).to_string();
+                call.arguments_json = if name == crate::tool_names::MEMORY_READ {
+                    serde_json::json!({"target":"source","source_id":"source","max_bytes":maximum+1})
+                } else {
+                    serde_json::json!({"source_id":"source","max_bytes":maximum+1})
+                }
+                .to_string();
                 assert!(parse_with_limits(&call, &limits, &Default::default()).is_err());
                 for malformed in [
                     r#"{"source_id":"source","source_id":"other"}"#,
@@ -1207,7 +1257,7 @@ mod tests {
             }
             let call = ToolCall {
                 id: "window".into(),
-                name: READ_CONVERSATION.into(),
+                name: crate::tool_names::CONVERSATION_READ.into(),
                 arguments_json:
                     serde_json::json!({"source_id":"source","limit":60,"max_bytes":maximum})
                         .to_string(),
@@ -1224,8 +1274,8 @@ mod tests {
         limits.retrieval.read_messages = 37;
         let mut request = call(
             "history",
-            READ_MEMORY_HISTORY,
-            json!({"memory_id":"memory"}),
+            crate::tool_names::MEMORY_READ,
+            json!({"target":"history","memory_id":"memory"}),
         );
         let ParsedDataCall::ReadMemoryHistory(parsed) =
             parse_with_limits(&request, &limits, &Default::default()).unwrap()
@@ -1239,13 +1289,13 @@ mod tests {
         );
         let registered = memory_registry(&limits)
             .into_iter()
-            .find(|tool| tool.name() == READ_MEMORY_HISTORY)
+            .find(|tool| tool.name() == crate::tool_names::MEMORY_READ)
             .unwrap();
         assert_eq!(
             registered.spec.parameters_schema["properties"]["limit"]["maximum"],
             37
         );
-        assert!(is_data_tool(READ_MEMORY_HISTORY));
+        assert!(is_data_tool(crate::tool_names::MEMORY_READ));
         for arguments in [
             json!({"memory_id":"memory","limit":0}),
             json!({"memory_id":"memory","limit":38}),
@@ -1279,12 +1329,18 @@ mod alias_tests {
             arguments_json: arguments.to_string(),
         };
         let limits = Default::default();
-        let history = call(READ_MEMORY_HISTORY, json!({"memory_id":"mem1"}));
+        let history = call(
+            crate::tool_names::MEMORY_READ,
+            json!({"target":"history","memory_id":"mem1"}),
+        );
         match parse_with_limits(&history, &limits, &references).unwrap() {
             ParsedDataCall::ReadMemoryHistory(request) => assert_eq!(request.memory_id, native),
             _ => panic!("history request"),
         }
-        let read = call(READ_MEMORIES, json!({"memory_ids":["mem1", "mem1"]}));
+        let read = call(
+            crate::tool_names::MEMORY_READ,
+            json!({"target":"current","memory_ids":["mem1", "mem1"]}),
+        );
         match parse_with_limits(&read, &limits, &references).unwrap() {
             ParsedDataCall::ReadMemories(request) => {
                 assert_eq!(request.memory_ids, vec![native.clone()])
@@ -1295,9 +1351,9 @@ mod alias_tests {
             retrieval_call_kind(&read),
             Some(super::super::history::RetrievalCallKind::Read)
         );
-        assert!(is_data_tool(READ_MEMORIES));
+        assert!(is_data_tool(crate::tool_names::MEMORY_READ));
         let forget = call(
-            MANAGE_MEMORIES,
+            crate::tool_names::MEMORY_MANAGE,
             json!({"operation":"forget","memory_id":"mem1","expected_revision":1}),
         );
         let targets = forget_batch(std::slice::from_ref(&forget), &references)
@@ -1311,9 +1367,9 @@ mod alias_tests {
             _ => panic!("forget request"),
         }
         for unknown in [
-            call(READ_MEMORY_HISTORY, json!({"memory_id":"mem9"})),
+            call(crate::tool_names::MEMORY_READ, json!({"memory_id":"mem9"})),
             call(
-                MANAGE_MEMORIES,
+                crate::tool_names::MEMORY_MANAGE,
                 json!({"operation":"forget","memory_id":"mem9","expected_revision":1}),
             ),
         ] {
@@ -1322,7 +1378,7 @@ mod alias_tests {
         assert!(
             forget_batch(
                 &[call(
-                    MANAGE_MEMORIES,
+                    crate::tool_names::MEMORY_MANAGE,
                     json!({"operation":"forget","memory_id":"mem9","expected_revision":1}),
                 )],
                 &references

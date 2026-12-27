@@ -18,7 +18,7 @@ const DEVICE: &str = "segments-mac";
 fn control_goal(id: &str, decision: &str) -> String {
     memory_sse(
         json!({"tool_calls":[{"index":0,"id":id,"type":"function","function":{
-            "name":"control_goal",
+            "name":"goal_control",
             "arguments":json!({"decision":decision,"message":"Segment checked"}).to_string()
         }}]}),
         "tool_calls",

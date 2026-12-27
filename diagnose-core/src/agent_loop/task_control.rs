@@ -20,10 +20,10 @@ fn append_task_error(
             format!("{} error: {}", call.name, error.message),
         ),
         _ => crate::model_content::ModelContent::builder()
-            .text(if call.name == crate::wait_tools::STOP_TASK_TOOL_NAME {
-                "stop_task error: "
+            .text(if call.name == crate::tool_names::COMMAND_STOP {
+                "command_stop error: "
             } else {
-                "read_task_output error: "
+                "command_read_output error: "
             })
             .unverified(&crate::model_content::Unverified::new(
                 error.message.clone(),
@@ -95,7 +95,7 @@ pub(super) async fn run_read<F: FnMut() -> String>(
     sink.on_tool_started(&call.name, &call.id, &call.arguments_json);
     match deps
         .tools
-        .read_task_output(session, &request.task_id, request.max_bytes)
+        .command_read_output(session, &request.task_id, request.max_bytes)
         .await
     {
         Ok(crate::seam::TaskOutputRead {
@@ -229,7 +229,7 @@ pub(super) async fn run_stop<F: FnMut() -> String>(
     };
     passed(observation);
     sink.on_tool_started(&call.name, &call.id, &call.arguments_json);
-    match deps.tools.stop_task(session, &task_id).await {
+    match deps.tools.command_stop(session, &task_id).await {
         Ok(StopTaskOutcome::Stopped {
             action,
             original_call_id,

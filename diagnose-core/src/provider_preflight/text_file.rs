@@ -13,17 +13,14 @@ use desk_agent_protocol::computer_use::{
     MAX_TEXT_EDITS, MAX_TEXT_FILE_BYTES, TextFileChange,
 };
 pub use restore_changes::{
-    RESTORE_CHANGES_TOOL, RestoreChangesReview, partition_restore_entries, restore_model_schema,
-    review_restore_input, settle_restore_completion, validate_restore_completion,
+    RestoreChangesReview, partition_restore_entries, restore_model_schema, review_restore_input,
+    settle_restore_completion, validate_restore_completion,
 };
 pub(crate) use restore_changes::{
     freeze_restore_input, overwrite_eligible as restore_overwrite_eligible, project_restore_input,
     restore_source_envelope_ids,
 };
 pub use text_review::{TextChangeReview, review_exact_input};
-
-pub const UPDATE_TEXT_TOOL: &str = "update_text_file";
-pub const DELETE_TEXT_TOOL: &str = "delete_text_file";
 
 #[cfg(test)]
 /// Owner-only recovery projection. This is evidence, not a terminal result or
@@ -75,7 +72,7 @@ fn check_input_budget(canonical_input_json: &str) -> Result<(), AgentError> {
         return Err(error(
             AgentErrorKind::InvalidInput,
             format!(
-                "The canonical tool input is {} bytes, over the {} byte limit (escaped JSON counts). Split the change into several smaller update_text_file calls. No approval card was created.",
+                "The canonical tool input is {} bytes, over the {} byte limit (escaped JSON counts). Split the change into several smaller file_update_text calls. No approval card was created.",
                 canonical_input_json.len(),
                 crate::dynamic_run::MAX_PERMISSION_EXACT_INPUT_BYTES
             ),
@@ -131,22 +128,22 @@ pub fn registered_tools() -> Vec<crate::registry::RegisteredTool> {
     };
     vec![
         tool(
-            UPDATE_TEXT_TOOL,
-            "Update exactly one verified UTF-8 text file of up to 16 MiB on the controlled device. change is either write (complete new content) or edit: 1 to 32 exact edits applied in order to the result of the previous edit, all or nothing. Each old_text must match exactly once unless replace_all=true; a failure reports the failing edit and its match count and writes nothing. Use a directory currently available to this conversation. Use the observed file handle. The server freezes the verified version from a successful creation, read or update. Windowed and search reads also establish a usable version. If the content needed for the edit is already known, request this update directly; do not list the directory or read again merely to obtain a version. The device checks the original identity and full SHA-256, saves the previous version so restore_changes can undo the change, and reports the filesystem operation result without rereading the written bytes. Conflict means read again and request new approval, never retry automatically.",
+            crate::tool_names::FILE_UPDATE_TEXT,
+            "Update exactly one verified UTF-8 text file of up to 16 MiB on the controlled device. change is either write (complete new content) or edit: 1 to 32 exact edits applied in order to the result of the previous edit, all or nothing. Each old_text must match exactly once unless replace_all=true; a failure reports the failing edit and its match count and writes nothing. Use a directory currently available to this conversation. Use the observed file handle. The server freezes the verified version from a successful creation, read or update. Windowed and search reads also establish a usable version. If the content needed for the edit is already known, request this update directly; do not list the directory or read again merely to obtain a version. The device checks the original identity and full SHA-256, saves the previous version so file_restore_changes can undo the change, and reports the filesystem operation result without rereading the written bytes. Conflict means read again and request new approval, never retry automatically.",
             version(false),
-            Capability::FilePatchConfirmed,
+            Capability::FileUpdateTextConfirmed,
         ),
         tool(
-            DELETE_TEXT_TOOL,
-            "Delete exactly one verified text file of up to 16 MiB on the controlled device after saving its previous content in device-private backup storage; restore_changes can recreate it. Use a directory currently available to this conversation. Use the observed file handle from a verified creation, read or update; a separate read is not required just to obtain a version. Bounded UTF-8 text files only, not installers or arbitrary binary files. Never recursive, never permanent deletion. Preserve the recovery receipt; an unknown result must not be retried.",
+            crate::tool_names::FILE_DELETE_TEXT,
+            "Delete exactly one verified text file of up to 16 MiB on the controlled device after saving its previous content in device-private backup storage; file_restore_changes can recreate it. Use a directory currently available to this conversation. Use the observed file handle from a verified creation, read or update; a separate read is not required just to obtain a version. Bounded UTF-8 text files only, not installers or arbitrary binary files. Never recursive, never permanent deletion. Preserve the recovery receipt; an unknown result must not be retried.",
             version(true),
-            Capability::FileDeleteConfirmed,
+            Capability::FileDeleteTextConfirmed,
         ),
         tool(
-            RESTORE_CHANGES_TOOL,
+            crate::tool_names::FILE_RESTORE_CHANGES,
             "Restore protected changes from a conversation change handle, optionally selecting files. Omit files only for a complete report. A file changed since the recorded operation is skipped. To approve overwriting a conflict, read the same file again in its original approved directory and explicitly include it in overwrite. Review each result. Only verified changes with backups can themselves be undone.",
             restore_changes::native_schema(),
-            Capability::FilePatchConfirmed,
+            Capability::FileUpdateTextConfirmed,
         ),
     ]
 }
@@ -183,7 +180,7 @@ pub fn frozen_resources(
     };
     let (id, resources) = match (call.name.as_str(), action) {
         (
-            UPDATE_TEXT_TOOL,
+            crate::tool_names::FILE_UPDATE_TEXT,
             FilePatchAction::UpdateText {
                 directory,
                 expected_sha256,
@@ -201,7 +198,7 @@ pub fn frozen_resources(
             )
         }
         (
-            DELETE_TEXT_TOOL,
+            crate::tool_names::FILE_DELETE_TEXT,
             FilePatchAction::DeleteText {
                 directory,
                 expected_sha256,
@@ -218,7 +215,7 @@ pub fn frozen_resources(
             )
         }
         (
-            RESTORE_CHANGES_TOOL,
+            crate::tool_names::FILE_RESTORE_CHANGES,
             FilePatchAction::RestoreChanges {
                 recovery_id,
                 entries,
@@ -373,7 +370,7 @@ pub(crate) fn resolve_file_result_from_history(
     let supported = crate::file_handles::creation_tool(&source_call.name)
         || matches!(
             source_call.name.as_str(),
-            crate::tool_names::READ_TEXT_FILE | UPDATE_TEXT_TOOL
+            crate::tool_names::FILE_READ_TEXT | crate::tool_names::FILE_UPDATE_TEXT
         );
     if !supported {
         return Err(unavailable());
@@ -402,7 +399,7 @@ pub(crate) fn resolve_file_result_from_history(
         {
             continue;
         }
-        let mut evidence = if source_call.name == crate::tool_names::READ_TEXT_FILE {
+        let mut evidence = if source_call.name == crate::tool_names::FILE_READ_TEXT {
             let Ok(desk_agent_protocol::OperationOutput::ReadContext(
                 desk_agent_protocol::ReadContextOutput::FileContentRead(output),
             )) = serde_json::from_str(&message.trusted_tool_result().text)
@@ -419,10 +416,13 @@ pub(crate) fn resolve_file_result_from_history(
             if completion.result != ComputerActionResultClass::Verified {
                 continue;
             }
-            let mutation = matches!(source_call.name.as_str(), UPDATE_TEXT_TOOL);
+            let mutation = matches!(
+                source_call.name.as_str(),
+                crate::tool_names::FILE_UPDATE_TEXT
+            );
             match completion.output {
                 Some(ComputerActionOutput::TextCreate(output))
-                    if source_call.name == crate::tool_names::CREATE_TEXT_FILE =>
+                    if source_call.name == crate::tool_names::FILE_CREATE_TEXT =>
                 {
                     VerifiedTextFile::from_artifact(
                         result_call_id,
@@ -430,7 +430,7 @@ pub(crate) fn resolve_file_result_from_history(
                     )?
                 }
                 Some(ComputerActionOutput::FileArtifact(output))
-                    if !mutation && source_call.name != crate::tool_names::CREATE_TEXT_FILE =>
+                    if !mutation && source_call.name != crate::tool_names::FILE_CREATE_TEXT =>
                 {
                     VerifiedTextFile::from_artifact(result_call_id, &output)?
                 }
@@ -522,7 +522,7 @@ impl VerifiedTextFile {
 /// Optional selector for a separately authorized read. It is an immutable
 /// receipt identity, never a model-supplied path or opaque device token.
 pub fn read_result_id(call: &ToolCall) -> Result<Option<String>, AgentError> {
-    if call.name != crate::tool_names::READ_TEXT_FILE {
+    if call.name != crate::tool_names::FILE_READ_TEXT {
         return Ok(None);
     }
     let args = read_window::ReadArgs::parse(call)?;
@@ -578,11 +578,11 @@ pub fn uses_session_file_read(call: &ToolCall) -> Result<bool, AgentError> {
     if read_result_id(call)?.is_some() {
         return Ok(true);
     }
-    if call.name == crate::tool_names::READ_TEXT_FILE {
+    if call.name == crate::tool_names::FILE_READ_TEXT {
         let args = read_window::ReadArgs::parse(call)?;
         return Ok(args.relative_path.is_some());
     }
-    if call.name == crate::tool_names::SEARCH_TEXT_FILES {
+    if call.name == crate::tool_names::FILE_SEARCH_TEXT {
         let value: serde_json::Value =
             serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
         return Ok(value
@@ -593,7 +593,7 @@ pub fn uses_session_file_read(call: &ToolCall) -> Result<bool, AgentError> {
                 .and_then(serde_json::Value::as_str)
                 .is_some_and(|q| !q.is_empty()));
     }
-    if call.name != crate::tool_names::INSPECT_FILES {
+    if call.name != crate::tool_names::FILE_LIST {
         return Ok(false);
     }
     let value: serde_json::Value =
@@ -613,7 +613,7 @@ pub fn validate_restore_permission_input(
     exact_input: Option<&str>,
     now: u64,
 ) -> Result<(), AgentError> {
-    if tool_name != RESTORE_CHANGES_TOOL {
+    if tool_name != crate::tool_names::FILE_RESTORE_CHANGES {
         return Ok(());
     }
     let call = ToolCall {
@@ -658,11 +658,11 @@ pub fn validate_mutation_permission_input(
         .conversation
         .iter()
         .flat_map(|message| &message.tool_calls)
-        .any(|source| source.id == id && source.name == crate::tool_names::INSPECT_FILES)
+        .any(|source| source.id == id && source.name == crate::tool_names::FILE_LIST)
     {
         return Err(error(
             AgentErrorKind::InvalidInput,
-            "Read the file first with read_text_file and its file handle. Then use the same handle for update_text_file or delete_text_file. No approval card was created.",
+            "Read the file first with file_read_text and its file handle. Then use the same handle for file_update_text or file_delete_text. No approval card was created.",
             false,
             true,
         ));
@@ -689,9 +689,9 @@ pub fn validate_read_permission_on_device(
 ) -> Result<(), AgentError> {
     if !matches!(
         tool_name,
-        crate::tool_names::INSPECT_FILES
-            | crate::tool_names::SEARCH_TEXT_FILES
-            | crate::tool_names::READ_TEXT_FILE
+        crate::tool_names::FILE_LIST
+            | crate::tool_names::FILE_SEARCH_TEXT
+            | crate::tool_names::FILE_READ_TEXT
     ) && !selection::supports(tool_name)
     {
         return Ok(());
@@ -699,7 +699,7 @@ pub fn validate_read_permission_on_device(
     let invalid = || {
         error(
             AgentErrorKind::InvalidInput,
-            "Use an approved directory handle for inspect_files and a file handle from that directory or a verified creation for file reads.",
+            "Use an approved directory handle for file_list and a file handle from that directory or a verified creation for file reads.",
             false,
             true,
         )
@@ -751,16 +751,16 @@ fn validate_read_selector(
         return Err(unavailable());
     }
     let has_entry = args.get("entry_name").is_some_and(|v| !v.is_null());
-    let metadata = source.name == crate::tool_names::INSPECT_FILES;
+    let metadata = source.name == crate::tool_names::FILE_LIST;
     let direct_file = crate::file_handles::creation_tool(&source.name)
         || matches!(
             source.name.as_str(),
-            crate::tool_names::READ_TEXT_FILE | UPDATE_TEXT_TOOL
+            crate::tool_names::FILE_READ_TEXT | crate::tool_names::FILE_UPDATE_TEXT
         );
     if !(metadata && has_entry || direct_file && !has_entry) {
         return Err(error(
             AgentErrorKind::InvalidInput,
-            "Choose the file handle returned by inspect_files or a verified text operation.",
+            "Choose the file handle returned by file_list or a verified text operation.",
             false,
             true,
         ));
@@ -809,7 +809,7 @@ fn read_evidence_on_device(
         .flat_map(|m| &m.tool_calls)
         .filter(|c| c.id == id);
     let source_call = calls.next().ok_or_else(unavailable)?;
-    if calls.next().is_some() || source_call.name != crate::tool_names::INSPECT_FILES {
+    if calls.next().is_some() || source_call.name != crate::tool_names::FILE_LIST {
         return Err(unavailable());
     }
     let source_call = ToolCall {
@@ -975,7 +975,7 @@ pub(super) fn batch_source_file_on_device(
     call: &ToolCall,
     now: u64,
 ) -> Result<ObjectRef, AgentError> {
-    let selectors = if call.name == crate::tool_names::READ_TEXT_FILE {
+    let selectors = if call.name == crate::tool_names::FILE_READ_TEXT {
         vec![call.clone()]
     } else {
         selection::selectors(call)?
@@ -1100,7 +1100,7 @@ impl ResultFileRead {
             first.tool_name = call.name.clone();
             return Ok(first);
         }
-        if call.name == crate::tool_names::INSPECT_FILES {
+        if call.name == crate::tool_names::FILE_LIST {
             let arguments: serde_json::Value =
                 serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
             let (_, desk_agent_protocol::OperationInput::ReadContext(input)) =
@@ -1178,7 +1178,7 @@ impl ResultFileRead {
                 valid_until_unix_ms: now.saturating_add(120_000),
             });
         }
-        if call.name == crate::tool_names::SEARCH_TEXT_FILES {
+        if call.name == crate::tool_names::FILE_SEARCH_TEXT {
             let (_, operation) =
                 crate::read_tools::build_read_operation(call).map_err(|_| unavailable())?;
             let OperationInput::ReadContext(ReadContextInput {
@@ -1215,7 +1215,7 @@ impl ResultFileRead {
                 valid_until_unix_ms: now.saturating_add(120_000),
             });
         }
-        if call.name == crate::tool_names::READ_TEXT_FILE {
+        if call.name == crate::tool_names::FILE_READ_TEXT {
             let args = read_window::ReadArgs::parse(call)?;
             if let Some(relative_path) = args.relative_path.clone() {
                 read_result_id(call)?;
@@ -1294,7 +1294,7 @@ impl ResultFileRead {
         if now == 0 || now >= valid_until_unix_ms {
             return Err(unavailable());
         }
-        let (text_window, text_max_bytes) = if call.name == crate::tool_names::READ_TEXT_FILE {
+        let (text_window, text_max_bytes) = if call.name == crate::tool_names::FILE_READ_TEXT {
             let (window, max_bytes) = read_window::selection_with_max_bytes(call)?;
             (Some(window), max_bytes)
         } else {
@@ -1364,7 +1364,7 @@ impl ResultFileRead {
             kind: ContextKind::FileMetadataInspect(params),
         }) = input
         {
-            if self.tool_name != crate::tool_names::INSPECT_FILES
+            if self.tool_name != crate::tool_names::FILE_LIST
                 || self.file.object_kind != ObjectKind::Directory
             {
                 return Err(unavailable());
@@ -1379,7 +1379,7 @@ impl ResultFileRead {
             kind: ContextKind::FileContentSearch(params),
         }) = input
         {
-            if self.tool_name != crate::tool_names::SEARCH_TEXT_FILES
+            if self.tool_name != crate::tool_names::FILE_SEARCH_TEXT
                 || self.file.object_kind != ObjectKind::Directory
             {
                 return Err(unavailable());
@@ -1400,7 +1400,7 @@ impl ResultFileRead {
             return Err(unavailable());
         };
         if let Some(relative_path) = &self.relative_path {
-            if self.tool_name != crate::tool_names::READ_TEXT_FILE
+            if self.tool_name != crate::tool_names::FILE_READ_TEXT
                 || self.file.object_kind != ObjectKind::Directory
             {
                 return Err(unavailable());
@@ -1433,26 +1433,26 @@ impl ResultFileRead {
             };
             use desk_agent_protocol::ReadContextOutput::*;
             match (self.tool_name.as_str(), result) {
-                (crate::tool_names::INSPECT_SPREADSHEETS, SpreadsheetFileInspect(result))
+                (crate::tool_names::SPREADSHEET_INSPECT_FILES, SpreadsheetFileInspect(result))
                     if result.workbooks.len() <= self.files().len() =>
                 {
                     return Ok(());
                 }
-                (crate::tool_names::PREVIEW_SPREADSHEET_MERGE, SpreadsheetMergePreview(result))
+                (crate::tool_names::SPREADSHEET_PREVIEW_MERGE, SpreadsheetMergePreview(result))
                     if result.input_digests_sha256.len() <= self.files().len() =>
                 {
                     return Ok(());
                 }
-                (crate::tool_names::PREVIEW_DOCUMENT, DocumentPreview(result))
+                (crate::tool_names::DOCUMENT_PREVIEW, DocumentPreview(result))
                     if result.source_digest_sha256.len() == 64
                         && result.page_count > 0
                         && !result.preview_id.is_empty() =>
                 {
                     return Ok(());
                 }
-                ("inspect_spreadsheet_cell", SpreadsheetCopyInspect(result))
-                | ("inspect_document_file", DocumentCopyInspect(result))
-                | ("inspect_presentation_file", PresentationCopyInspect(result))
+                ("spreadsheet_inspect_cell", SpreadsheetCopyInspect(result))
+                | ("document_inspect_file", DocumentCopyInspect(result))
+                | ("presentation_inspect_file", PresentationCopyInspect(result))
                     if result
                         .batch_source
                         .as_ref()
@@ -1467,7 +1467,7 @@ impl ResultFileRead {
             return Err(unavailable());
         }
         match self.tool_name.as_str() {
-            crate::tool_names::INSPECT_FILES => {
+            crate::tool_names::FILE_LIST => {
                 if self.file.object_kind != ObjectKind::Directory {
                     return Err(unavailable());
                 }
@@ -1536,7 +1536,7 @@ impl ResultFileRead {
                 }
                 Ok(())
             }
-            crate::tool_names::SEARCH_TEXT_FILES => {
+            crate::tool_names::FILE_SEARCH_TEXT => {
                 if self.file.object_kind != ObjectKind::Directory {
                     return Err(unavailable());
                 }
@@ -1632,7 +1632,7 @@ impl TextMutationPreflight {
         call: &ToolCall,
         now_unix_ms: u64,
     ) -> Result<Self, AgentError> {
-        let mut result = if call.name == RESTORE_CHANGES_TOOL {
+        let mut result = if call.name == crate::tool_names::FILE_RESTORE_CHANGES {
             return Err(error(
                 AgentErrorKind::PermissionDenied,
                 "restoring command changes needs the device's current execution policy",
@@ -1749,7 +1749,7 @@ impl TextMutationPreflight {
             .ok_or_else(unavailable)?;
         let selector = ToolCall {
             id: call.id.clone(),
-            name: crate::tool_names::READ_TEXT_FILE.into(),
+            name: crate::tool_names::FILE_READ_TEXT.into(),
             arguments_json: serde_json::json!({"file_result_call_id":id}).to_string(),
         };
         let evidence = read_evidence_on_device(session, device_id, &selector, now_unix_ms)?;
@@ -1846,17 +1846,23 @@ impl TextMutationPreflight {
         self.valid_until_unix_ms
     }
     pub fn supports(tool: &str) -> bool {
-        matches!(tool, UPDATE_TEXT_TOOL | DELETE_TEXT_TOOL)
+        matches!(
+            tool,
+            crate::tool_names::FILE_UPDATE_TEXT | crate::tool_names::FILE_DELETE_TEXT
+        )
     }
     /// Device file mutations approved once for an exact input at R3: the
     /// text tools and `restore_changes`.
     pub fn is_exact_r3_file_mutation(tool: &str) -> bool {
-        Self::supports(tool) || tool == RESTORE_CHANGES_TOOL
+        Self::supports(tool) || tool == crate::tool_names::FILE_RESTORE_CHANGES
     }
     /// Tools whose input names a file version and selects its directory. A
     /// restore instead inherits the directory of the operation it undoes.
     pub(crate) fn selects_directory(tool: &str) -> bool {
-        matches!(tool, UPDATE_TEXT_TOOL | DELETE_TEXT_TOOL)
+        matches!(
+            tool,
+            crate::tool_names::FILE_UPDATE_TEXT | crate::tool_names::FILE_DELETE_TEXT
+        )
     }
 
     pub fn build(
@@ -1895,7 +1901,7 @@ impl TextMutationPreflight {
             crate::file_scope::select_device_directory(session, device_id, call, now_unix_ms)
                 .map_err(|_| unavailable())?;
         let (result_id, expected_sha256, selector, action) = match call.name.as_str() {
-            UPDATE_TEXT_TOOL => {
+            crate::tool_names::FILE_UPDATE_TEXT => {
                 let args: UpdateArgs =
                     serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
                 let action = FilePatchAction::UpdateText {
@@ -1910,7 +1916,7 @@ impl TextMutationPreflight {
                     action,
                 )
             }
-            DELETE_TEXT_TOOL => {
+            crate::tool_names::FILE_DELETE_TEXT => {
                 let args: DeleteArgs =
                     serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
                 let action = FilePatchAction::DeleteText {
@@ -2038,7 +2044,7 @@ mod tests {
             },
         )
         .unwrap();
-        let call = ToolCall { id: "update-call".into(), name: UPDATE_TEXT_TOOL.into(), arguments_json: serde_json::json!({
+        let call = ToolCall { id: "update-call".into(), name: crate::tool_names::FILE_UPDATE_TEXT.into(), arguments_json: serde_json::json!({
             "directory_request_id": "directory", "file_result_call_id": "read-call", "expected_sha256": evidence.sha256,
             "change": {"kind": "write", "content_utf8": "new"}
         }).to_string() };
@@ -2060,7 +2066,7 @@ mod tests {
         let (session, evidence, call) = fixture();
         let canonical = |call: &ToolCall| {
             canonical_tool_permission_input_json(
-                UPDATE_TEXT_TOOL,
+                crate::tool_names::FILE_UPDATE_TEXT,
                 serde_json::from_str(&call.arguments_json).unwrap(),
             )
             .unwrap()
@@ -2131,14 +2137,17 @@ mod tests {
             .arguments_json,
         )
         .unwrap();
-        crate::model_input::fill_versions(UPDATE_TEXT_TOOL, &mut exact);
+        crate::model_input::fill_versions(crate::tool_names::FILE_UPDATE_TEXT, &mut exact);
         assert_eq!(
             format!(
                 "{:x}",
                 Sha256::digest(
-                    canonical_tool_permission_input_json(UPDATE_TEXT_TOOL, exact)
-                        .unwrap()
-                        .as_bytes()
+                    canonical_tool_permission_input_json(
+                        crate::tool_names::FILE_UPDATE_TEXT,
+                        exact
+                    )
+                    .unwrap()
+                    .as_bytes()
                 )
             ),
             omitted
@@ -2155,16 +2164,19 @@ mod tests {
                 "Inspect the directory",
                 vec![crate::chat::ToolCallRef {
                     id: "metadata-call".into(),
-                    name: "inspect_files".into(),
+                    name: "file_list".into(),
                     arguments_json: "{}".into(),
                 }],
             ));
-        for tool in [UPDATE_TEXT_TOOL, DELETE_TEXT_TOOL] {
+        for tool in [
+            crate::tool_names::FILE_UPDATE_TEXT,
+            crate::tool_names::FILE_DELETE_TEXT,
+        ] {
             let input = serde_json::json!({"file_result_call_id":"metadata-call", "expected_sha256":"a".repeat(64)}).to_string();
             let error =
                 validate_mutation_permission_input(&session, tool, Some(&input), 1000).unwrap_err();
             assert!(error.safe_for_model);
-            assert!(error.message.contains("read_text_file and its file handle"));
+            assert!(error.message.contains("file_read_text and its file handle"));
             assert!(error.message.contains("No approval card was created"));
         }
     }
@@ -2176,7 +2188,7 @@ mod tests {
         assert_eq!(plan.resource_scope().len(), 2);
         assert_eq!(
             ComputerActionKind::File(plan.action().clone()).required_capability(),
-            Capability::FilePatchConfirmed
+            Capability::FileUpdateTextConfirmed
         );
         assert!(session.scope_snapshot.granted.is_empty());
         let original_digest = plan.canonical_input_digest_sha256().to_string();
@@ -2338,14 +2350,14 @@ mod tests {
         .unwrap();
         let hash = format!("{:x}", Sha256::digest(text.as_bytes()));
         let registry = crate::ai_agent::ai_agent_provider_registry();
-        let cap = registry.capability_for_tool("read_text_file").unwrap();
+        let cap = registry.capability_for_tool("file_read_text").unwrap();
         let provider = registry
             .provider_for_capability(&cap.wire.capability_id)
             .unwrap();
         let mut parent = ChatMessage::text("proposal", ChatRole::Assistant, "");
         parent.tool_calls.push(ToolCallRef {
             id: "read-call".into(),
-            name: "read_text_file".into(),
+            name: "file_read_text".into(),
             arguments_json: "{}".into(),
         });
         let mut result = ChatMessage::tool_result("receipt", "read-call", text.clone());
@@ -2360,7 +2372,7 @@ mod tests {
             },
             provenance: DataProvenance {
                 source_provider_id: provider.wire.provider_id.clone(),
-                source_tool_name: "read_text_file".into(),
+                source_tool_name: "file_read_text".into(),
                 source_object_id: Some("device:read-call".into()),
                 source_envelope_ids: vec![],
             },
@@ -2381,7 +2393,7 @@ mod tests {
         };
         let call = ToolCall {
             id: "next-read".into(),
-            name: "read_text_file".into(),
+            name: "file_read_text".into(),
             arguments_json: serde_json::json!({"file_result_call_id":"read-call"}).to_string(),
         };
         assert!(ResultFileRead::build(&session, &call, &destination, 1).is_err());
@@ -2454,7 +2466,7 @@ mod tests {
         .unwrap();
         let source = ToolCall {
             id: "metadata".into(),
-            name: "inspect_files".into(),
+            name: "file_list".into(),
             arguments_json:
                 serde_json::json!({"directory_request_id":"directory","query":"^notes[.]txt$"})
                     .to_string(),
@@ -2571,7 +2583,7 @@ mod tests {
         assert_eq!(session.conversation[2].text, text);
         let mut call = ToolCall {
             id: "read-child".into(),
-            name: "read_text_file".into(),
+            name: "file_read_text".into(),
             arguments_json:
                 serde_json::json!({"file_result_call_id":"metadata","entry_name":"notes.txt"})
                     .to_string(),
@@ -2804,7 +2816,7 @@ mod tests {
             .flat_map(|provider| &provider.capabilities)
         {
             let name = descriptor.wire.tool_name.as_str();
-            if !selection::supports(name) || name == "convert_document" {
+            if !selection::supports(name) || name == "document_convert" {
                 continue;
             }
             assert!(
@@ -2857,7 +2869,7 @@ mod tests {
     }
 
     fn document_read_arguments(name: &str) -> serde_json::Value {
-        let mut args = if name == "preview_document" {
+        let mut args = if name == "document_preview" {
             serde_json::json!({})
         } else {
             serde_json::json!({"max_bytes":4096})
@@ -2869,14 +2881,14 @@ mod tests {
         } else {
             args["source"] = selector;
         }
-        if name == "inspect_spreadsheet_cell" {
+        if name == "spreadsheet_inspect_cell" {
             args["sheet_name"] = "Sheet1".into();
             args["address"] = "A1".into();
         }
-        if name == "inspect_presentation_file" {
+        if name == "presentation_inspect_file" {
             args["slide_number"] = 1.into();
         }
-        if name == "preview_spreadsheet_merge" {
+        if name == "spreadsheet_preview_merge" {
             args["columns"] =
                 serde_json::json!([{"output_header":"name", "source_headers":["name"]}]);
         }
@@ -2889,11 +2901,11 @@ mod tests {
         file: &ObjectRef,
     ) {
         for name in [
-            "inspect_presentation_file",
-            "inspect_document_file",
-            "inspect_spreadsheet_cell",
-            "inspect_spreadsheets",
-            "preview_spreadsheet_merge",
+            "presentation_inspect_file",
+            "document_inspect_file",
+            "spreadsheet_inspect_cell",
+            "spreadsheet_inspect_files",
+            "spreadsheet_preview_merge",
         ] {
             let mut args = document_read_arguments(name);
             let selector = serde_json::json!({"kind":"directory_entry",
@@ -3010,7 +3022,7 @@ mod tests {
         use desk_agent_protocol::data_lineage::{ContentRef, DestinationIdentity};
         let (mut session, evidence, call) = fixture();
         session.bind_agent_input_targets(&[]).unwrap();
-        let tool = "create_text_file";
+        let tool = "file_create_text";
         let destination = DestinationIdentity::Model {
             connection_id: "test".into(),
             connection_revision: 1,
@@ -3118,20 +3130,20 @@ mod tests {
                 .conversation
                 .iter()
                 .flat_map(|m| &m.tool_calls)
-                .all(|c| c.name != "read_text_file" && c.name != "inspect_files")
+                .all(|c| c.name != "file_read_text" && c.name != "file_list")
         );
         let bad = r#"{"file_result_call_id":"read-call","entry_name":"notes.txt"}"#;
-        let failure = validate_read_permission_input(&session, "read_text_file", Some(bad), 1000)
+        let failure = validate_read_permission_input(&session, "file_read_text", Some(bad), 1000)
             .unwrap_err();
         assert!(failure.message.contains("file handle"));
         let corrected = r#"{"file_result_call_id":"read-call"}"#;
         assert!(
-            validate_read_permission_input(&session, "read_text_file", Some(corrected), 1000)
+            validate_read_permission_input(&session, "file_read_text", Some(corrected), 1000)
                 .is_ok()
         );
         let artifact_read = ToolCall {
             id: "artifact-read".into(),
-            name: "inspect_document_file".into(),
+            name: "document_inspect_file".into(),
             arguments_json: serde_json::json!({
                 "source":{"kind":"artifact_result","file_result_call_id":"read-call"},
                 "max_bytes":4096
@@ -3270,10 +3282,13 @@ mod tests {
         use crate::dynamic_run::{PermissionDecisionItem, PermissionItemDecision};
         use crate::permission_grant::{PermissionGrantIssuanceContext, build_permission_grants};
         let registry = crate::ai_agent::ai_agent_provider_registry();
-        for tool in [UPDATE_TEXT_TOOL, DELETE_TEXT_TOOL] {
+        for tool in [
+            crate::tool_names::FILE_UPDATE_TEXT,
+            crate::tool_names::FILE_DELETE_TEXT,
+        ] {
             let mut call = fixture().2;
             call.name = tool.into();
-            if tool == DELETE_TEXT_TOOL {
+            if tool == crate::tool_names::FILE_DELETE_TEXT {
                 let mut value: serde_json::Value =
                     serde_json::from_str(&call.arguments_json).unwrap();
                 value.as_object_mut().unwrap().remove("change");
@@ -3357,7 +3372,7 @@ mod tests {
                 assert_eq!(grants[0].resource_scope.len(), 2);
                 crate::capability_grant::match_capability_grant(&grants[0], &authority).unwrap();
                 let mut wrong = grants[0].clone();
-                wrong.tool_name = "create_text_file".into();
+                wrong.tool_name = "file_create_text".into();
                 assert!(
                     crate::capability_grant::match_capability_grant(&wrong, &authority).is_err()
                 );

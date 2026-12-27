@@ -127,7 +127,7 @@ pub(crate) fn metadata_session(files: &[&str], truncated: bool) -> PersistedAgen
     };
     // The original model omitted the directory; the authenticated output retains it.
     session.conversation = crate::result_model_ids::tests::evidence(
-        "inspect_files",
+        "file_list",
         "metadata-call",
         json!({}),
         json!(OperationOutput::ReadContext(
@@ -140,7 +140,7 @@ pub(crate) fn metadata_session(files: &[&str], truncated: bool) -> PersistedAgen
         .unwrap()
         .provenance
         .source_object_id = Some("device:metadata-call".into());
-    let mut listed = call("inspect_files", json!({"directory_request_id":"directory"}));
+    let mut listed = call("file_list", json!({"directory_request_id":"directory"}));
     listed.id = "metadata-call".into();
     crate::file_handles::remember_call(&mut session, &listed, &listed);
     session
@@ -154,12 +154,12 @@ pub(crate) fn metadata_session(files: &[&str], truncated: bool) -> PersistedAgen
 fn source_types_are_restored_from_verified_results_and_hidden_in_all_views() {
     let session = metadata_session(&["notes.txt"], false);
     for tool in [
-        "inspect_document_file",
-        "inspect_spreadsheets",
-        "preview_document",
-        "convert_document",
+        "document_inspect_file",
+        "spreadsheet_inspect_files",
+        "document_preview",
+        "document_convert",
     ] {
-        let mut input = if tool == "convert_document" {
+        let mut input = if tool == "document_convert" {
             json!({"output_name":"notes.pdf","conversion":{"kind":"text_to_pdf"}})
         } else {
             json!({})
@@ -202,7 +202,7 @@ fn incomplete_or_ambiguous_directory_results_require_the_selected_file_handle() 
     ] {
         assert!(
             crate::ui_model_ids::resolve_session_call_with_context(
-                &call("read_text_file", args),
+                &call("file_read_text", args),
                 &session,
                 NOW,
                 None
@@ -211,7 +211,7 @@ fn incomplete_or_ambiguous_directory_results_require_the_selected_file_handle() 
         );
     }
     let selected = crate::ui_model_ids::resolve_session_call_with_context(
-        &call("read_text_file", json!({"file":"f2"})),
+        &call("file_read_text", json!({"file":"f2"})),
         &session,
         NOW,
         None,
@@ -223,7 +223,7 @@ fn incomplete_or_ambiguous_directory_results_require_the_selected_file_handle() 
     );
     assert!(
         crate::ui_model_ids::resolve_session_call_with_context(
-            &call("delete_text_file", json!({"file":"f2"})),
+            &call("file_delete_text", json!({"file":"f2"})),
             &session,
             NOW,
             None
@@ -236,7 +236,7 @@ fn incomplete_or_ambiguous_directory_results_require_the_selected_file_handle() 
 fn directory_and_created_content_freeze_before_human_or_ai_review() {
     let mut session = session();
     let original = call(
-        "create_text_file",
+        "file_create_text",
         json!({"file_name":"notes.txt","content_utf8":""}),
     );
     let frozen =
@@ -276,7 +276,7 @@ fn directory_and_created_content_freeze_before_human_or_ai_review() {
     let mut changed = value;
     changed["content_utf8"] = json!("different");
     assert!(!crate::ui_model_ids::matches_display(
-        "create_text_file",
+        "file_create_text",
         &original.arguments_json,
         &changed.to_string()
     ));
@@ -307,7 +307,7 @@ fn missing_creation_business_fields_are_explained_before_permission_creation() {
         json!({"content_utf8":"text"}),
     ] {
         let error = crate::ui_model_ids::resolve_session_call_with_context(
-            &call("create_text_file", input.clone()),
+            &call("file_create_text", input.clone()),
             &session,
             NOW,
             None,
@@ -324,13 +324,13 @@ fn missing_creation_business_fields_are_explained_before_permission_creation() {
 #[test]
 fn metadata_root_is_recovered_from_original_result_after_more_directories_are_approved() {
     let mut session = metadata_session(&["notes.txt"], false);
-    let original = call("read_text_file", json!({"file":"f1"}));
+    let original = call("file_read_text", json!({"file":"f1"}));
     let frozen =
         crate::ui_model_ids::resolve_session_call_with_context(&original, &session, NOW, None)
             .unwrap();
     approve_directory(&mut session, "second");
     let conversion = call(
-        "convert_document",
+        "document_convert",
         json!({"source":{"file":"f1"},"output_name":"notes.pdf","conversion":{"kind":"text_to_pdf"}}),
     );
     let converted =
@@ -381,9 +381,9 @@ fn metadata_root_is_recovered_from_original_result_after_more_directories_are_ap
 fn file_reads_require_explicit_file_sources_before_approval() {
     let session = session();
     for tool in [
-        "read_text_file",
-        "inspect_spreadsheets",
-        "inspect_document_file",
+        "file_read_text",
+        "spreadsheet_inspect_files",
+        "document_inspect_file",
     ] {
         assert!(
             crate::provider_preflight::text_file::validate_read_permission_input(
@@ -490,7 +490,7 @@ fn office_freezes_binary_creation_or_a_separately_authorized_directory_entry() {
         output: Some(ComputerActionOutput::FileArtifact(artifact.clone())),
     };
     let mut messages = crate::result_model_ids::tests::evidence(
-        "create_workbook",
+        "spreadsheet_create_file",
         "create",
         json!({"directory_request_id":"directory"}),
         json!(output),
@@ -503,7 +503,7 @@ fn office_freezes_binary_creation_or_a_separately_authorized_directory_entry() {
         .provenance
         .source_object_id = Some("device:create".into());
     let mut create = call(
-        "create_workbook",
+        "spreadsheet_create_file",
         json!({"directory_request_id":"directory"}),
     );
     create.id = "create".into();
@@ -513,7 +513,10 @@ fn office_freezes_binary_creation_or_a_separately_authorized_directory_entry() {
         .ui_references
         .observe_file_history(&session.conversation, &session.file_scope)
         .unwrap();
-    let selection = call("inspect_spreadsheets", json!({"sources":[{"file":"f1"}]}));
+    let selection = call(
+        "spreadsheet_inspect_files",
+        json!({"sources":[{"file":"f1"}]}),
+    );
     let freeze = |s: &PersistedAgentSession| {
         crate::ui_model_ids::resolve_session_call_with_context(&selection, s, NOW, None).unwrap()
     };
@@ -541,7 +544,7 @@ fn office_freezes_binary_creation_or_a_separately_authorized_directory_entry() {
     );
     assert!(
         crate::ui_model_ids::resolve_session_call_with_context(
-            &call("delete_text_file", json!({"file":"f1"})),
+            &call("file_delete_text", json!({"file":"f1"})),
             &session,
             NOW,
             None
@@ -665,7 +668,7 @@ fn browser_upload_expands_created_and_approved_listing_files_up_to_16_mib() {
         ),
     };
     let mut created_hist = crate::result_model_ids::tests::evidence(
-        "create_text_file",
+        "file_create_text",
         "create-upload",
         json!({"directory_request_id":"directory"}),
         json!(completed),
@@ -678,7 +681,7 @@ fn browser_upload_expands_created_and_approved_listing_files_up_to_16_mib() {
         .provenance
         .source_object_id = Some("device:create-upload".into());
     let creation_call = call(
-        "create_text_file",
+        "file_create_text",
         json!({"directory_request_id":"directory"}),
     );
     let mut creation_call = creation_call;
@@ -832,7 +835,7 @@ fn directory_read_authority_covers_tree_reads_and_blocks_revoked_and_nested_muta
             &session,
             "device",
             &call(
-                "search_text_files",
+                "file_search_text",
                 json!({"directory_request_id":"dir-1","query":"needle"})
             ),
             NOW,
@@ -892,7 +895,7 @@ fn directory_read_authority_covers_tree_reads_and_blocks_revoked_and_nested_muta
             &session,
             "device",
             &call(
-                "read_text_file",
+                "file_read_text",
                 json!({"directory_request_id":"dir-ai","relative_path":"logs/app.log"})
             ),
             NOW,
@@ -908,7 +911,7 @@ fn directory_read_authority_covers_tree_reads_and_blocks_revoked_and_nested_muta
     session.conversation.push(list_msg);
     session.observe_references().unwrap();
     let first_read_call = call(
-        "read_text_file",
+        "file_read_text",
         json!({"file_result_call_id": "list-call", "entry_name": "notes.txt"}),
     );
     assert_eq!(
@@ -926,7 +929,7 @@ fn directory_read_authority_covers_tree_reads_and_blocks_revoked_and_nested_muta
 
     // ContextAttachment reads have no directory_read_authority (returns Ok(None)).
     let attach_call = call(
-        "read_text_file",
+        "file_read_text",
         json!({"file_result_call_id": "attachment-only"}),
     );
     assert_eq!(
@@ -940,7 +943,7 @@ fn directory_read_authority_covers_tree_reads_and_blocks_revoked_and_nested_muta
     let mut mixed = json!({"file":"f1","directory":"d1","relative_path":"notes.txt"});
     assert!(
         crate::file_model_input::expand_handles(
-            "read_text_file",
+            "file_read_text",
             &mut mixed,
             &session,
             "device",
@@ -952,7 +955,7 @@ fn directory_read_authority_covers_tree_reads_and_blocks_revoked_and_nested_muta
     let mut dir_only = json!({"directory":"d1"});
     assert!(
         crate::file_model_input::expand_handles(
-            "read_text_file",
+            "file_read_text",
             &mut dir_only,
             &session,
             "device",
@@ -963,7 +966,7 @@ fn directory_read_authority_covers_tree_reads_and_blocks_revoked_and_nested_muta
     );
     let mut rel_ok = json!({"directory":"d1","relative_path":"src/main.rs"});
     crate::file_model_input::expand_handles(
-        "read_text_file",
+        "file_read_text",
         &mut rel_ok,
         &session,
         "device",
@@ -978,7 +981,7 @@ fn directory_read_authority_covers_tree_reads_and_blocks_revoked_and_nested_muta
     let mut update_nested = json!({"directory":"d1","relative_path":"sub/a.txt","change":{"kind":"write","content_utf8":"x"}});
     assert!(
         crate::file_model_input::expand_handles(
-            "update_text_file",
+            "file_update_text",
             &mut update_nested,
             &session,
             "device",
@@ -988,7 +991,7 @@ fn directory_read_authority_covers_tree_reads_and_blocks_revoked_and_nested_muta
         .is_err()
     );
     let create_nested = json!({"directory":"d1","file_name":"sub/a.txt","content_utf8":"x"});
-    assert!(crate::model_input::validate_format("create_text_file", &create_nested).is_err());
+    assert!(crate::model_input::validate_format("file_create_text", &create_nested).is_err());
 
     // Revoking directory blocks directory_read_authority with PermissionDenied.
     session
@@ -998,7 +1001,7 @@ fn directory_read_authority_covers_tree_reads_and_blocks_revoked_and_nested_muta
     let revoked_err = crate::file_model_input::directory_read_authority(
         &session,
         "device",
-        &call("inspect_files", json!({"directory_request_id":"dir-1"})),
+        &call("file_list", json!({"directory_request_id":"dir-1"})),
         NOW,
     )
     .unwrap_err();
@@ -1046,11 +1049,11 @@ fn all_projected_tool_schemas_never_emit_null_required_arrays() {
         crate::ui_model_ids::strip_server_keywords(&mut registered.spec.parameters_schema);
         assert_no_null_required(registered.name(), &registered.spec.parameters_schema);
 
-        if registered.name() == "read_text_file" {
+        if registered.name() == "file_read_text" {
             let schema = &registered.spec.parameters_schema;
             assert!(
                 schema.get("required").is_none(),
-                "read_text_file must not serialize required: null: {schema}"
+                "file_read_text must not serialize required: null: {schema}"
             );
             assert!(schema["properties"].get("file").is_some());
             assert!(schema["properties"].get("directory").is_some());

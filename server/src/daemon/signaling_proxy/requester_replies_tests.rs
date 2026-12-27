@@ -861,7 +861,7 @@ fn remote_read_frame(request_id: &str) -> String {
     remote_read_for(
         request_id,
         ContextKind::SystemInfo(SystemInfoParams::default()),
-        Capability::SystemInfo,
+        Capability::SystemReadInfo,
     )
 }
 
@@ -1531,27 +1531,27 @@ async fn central_worker_reads_recheck_collection_permissions_on_every_upstream()
             for (kind, granted, enabled) in [
                 (
                     ContextKind::ContainerLogs(Default::default()),
-                    Capability::ContainerLogs,
+                    Capability::SystemReadContainerLogs,
                     allow,
                 ),
                 (
                     ContextKind::ContainerInspect(Default::default()),
-                    Capability::ContainerInspect,
+                    Capability::SystemInspectContainer,
                     allow,
                 ),
                 (
                     ContextKind::ContainerList(Default::default()),
-                    Capability::ContainerList,
+                    Capability::SystemListContainers,
                     true,
                 ),
                 (
                     ContextKind::ScreenCaptureCurrent(Default::default()),
-                    Capability::ScreenCaptureCurrent,
+                    Capability::DesktopCaptureScreen,
                     !allow,
                 ),
                 (
                     ContextKind::ContainerLogs(Default::default()),
-                    Capability::ContainerList,
+                    Capability::SystemListContainers,
                     false,
                 ),
             ] {

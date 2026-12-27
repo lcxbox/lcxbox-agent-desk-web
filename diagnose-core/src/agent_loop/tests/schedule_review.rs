@@ -91,7 +91,7 @@ impl SessionSeam for ProposalStore<'_> {
         self.mem.save(session).await?;
         Ok(id)
     }
-    async fn propose_skill(
+    async fn skill_propose(
         &self,
         session: &mut PersistedAgentSession,
         call: &ToolCall,
@@ -219,9 +219,9 @@ async fn continuations_of_the_owner_request_create_timers_and_ask_the_owner() {
             turns: RefCell::new(
                 [
                     answer("Checking the backups."),
-                    tool_use_args("timer", crate::schedule::proposal::REQUEST_SCHEDULE, r#"{"kind":"conversation_resume","title":"Backups","prompt":"Check the backups again","rule":{"kind":"after_confirmation","delay_seconds":600}}"#),
+                    tool_use_args("timer", crate::tool_names::SCHEDULE_REQUEST, r#"{"kind":"conversation_resume","title":"Backups","prompt":"Check the backups again","rule":{"kind":"after_confirmation","delay_seconds":600}}"#),
                     answer("The check is scheduled."),
-                    tool_use_args("question", crate::owner_question::TOOL, r#"{"questions":[{"question":"Keep the old backups?"}]}"#),
+                    tool_use_args("question", crate::tool_names::ASK_USER, r#"{"questions":[{"question":"Keep the old backups?"}]}"#),
                 ]
                 .into(),
             ),
@@ -280,9 +280,9 @@ async fn continuations_of_the_owner_request_create_timers_and_ask_the_owner() {
                 .map(|spec| spec.name.as_str())
                 .collect();
             for name in [
-                crate::schedule::proposal::REQUEST_SCHEDULE,
-                crate::schedule::management_tools::LIST,
-                crate::owner_question::TOOL,
+                crate::tool_names::SCHEDULE_REQUEST,
+                crate::tool_names::SCHEDULE_LIST,
+                crate::tool_names::ASK_USER,
             ] {
                 assert!(names.contains(&name), "{origin:?} {names:?}");
             }
@@ -321,7 +321,7 @@ async fn a_schedule_proposal_ends_the_turn_and_its_decision_resumes_it() {
         let model = ScriptModel {
             turns: RefCell::new(
                 [
-                    tool_use_args("create", crate::schedule::proposal::REQUEST_SCHEDULE, r#"{"kind":"fresh_task","title":"Reminder","prompt":"Remind me","rule":{"kind":"once","at":"2026-09-10T00:00:00Z"}}"#),
+                    tool_use_args("create", crate::tool_names::SCHEDULE_REQUEST, r#"{"kind":"fresh_task","title":"Reminder","prompt":"Remind me","rule":{"kind":"once","at":"2026-09-10T00:00:00Z"}}"#),
                     answer("decision received"),
                 ]
                 .into(),
@@ -334,7 +334,7 @@ async fn a_schedule_proposal_ends_the_turn_and_its_decision_resumes_it() {
         };
         let providers = crate::ai_agent::ai_agent_provider_registry();
         let mut registry = crate::schedule::proposal::registry();
-        let name = crate::schedule::proposal::REQUEST_SCHEDULE;
+        let name = crate::tool_names::SCHEDULE_REQUEST;
         if recover {
             registry.extend(crate::capability_disclosure::capability_discovery_tool_registry());
             let params = claim();
@@ -430,7 +430,7 @@ async fn a_schedule_proposal_ends_the_turn_and_its_decision_resumes_it() {
             second
                 .tools
                 .iter()
-                .all(|spec| spec.name != crate::schedule::proposal::REQUEST_SCHEDULE)
+                .all(|spec| spec.name != crate::tool_names::SCHEDULE_REQUEST)
         );
         // The stored receipt is unchanged; only the model sees the decision on it.
         assert!(
@@ -454,18 +454,18 @@ async fn a_skill_proposal_ends_the_turn_and_later_calls_wait_for_the_decision() 
     let model = ScriptModel {
         turns: RefCell::new(
             [
-                tool_use_args("load",crate::capability_disclosure::LOAD_CAPABILITY_DETAILS_TOOL_NAME,r#"{"tool_names":["propose_skill"]}"#),
+                tool_use_args("load",crate::tool_names::DESCRIBE_TOOLS,r#"{"tool_names":["skill_propose"]}"#),
                 ModelTurn {
                     text: String::new(),
                     tool_calls: vec![
                         ToolCall {
                             id: "propose".into(),
-                            name: crate::skills::authoring::PROPOSE_TOOL.into(),
+                            name: crate::tool_names::SKILL_PROPOSE.into(),
                             arguments_json: r#"{"name":"disk-report","description":"Report disks","body":"Run df -h","reason":"Owner asked"}"#.into(),
                         },
                         ToolCall {
                             id: "after".into(),
-                            name: crate::skills::authoring::PROPOSE_TOOL.into(),
+                            name: crate::tool_names::SKILL_PROPOSE.into(),
                             arguments_json: r#"{"name":"other","description":"Other","body":"x","reason":"y"}"#.into(),
                         },
                     ],
@@ -474,7 +474,7 @@ async fn a_skill_proposal_ends_the_turn_and_later_calls_wait_for_the_decision() 
                     ..Default::default()
                 },
                 answer("noted"),
-                tool_use_args("propose-again",crate::skills::authoring::PROPOSE_TOOL,r#"{"name":"disk-report-next","description":"Report disks","body":"Run df -h","reason":"Owner asked"}"#),
+                tool_use_args("propose-again",crate::tool_names::SKILL_PROPOSE,r#"{"name":"disk-report-next","description":"Report disks","body":"Run df -h","reason":"Owner asked"}"#),
                 answer("not proposed"),
             ]
             .into(),
@@ -548,10 +548,10 @@ async fn a_skill_proposal_ends_the_turn_and_later_calls_wait_for_the_decision() 
         !second
             .tools
             .iter()
-            .any(|tool| tool.name == crate::skills::authoring::PROPOSE_TOOL)
+            .any(|tool| tool.name == crate::tool_names::SKILL_PROPOSE)
     );
 
-    let name = crate::skills::authoring::PROPOSE_TOOL;
+    let name = crate::tool_names::SKILL_PROPOSE;
     {
         let saved = mem.inner.borrow();
         let state = &saved.as_ref().unwrap().capability_disclosure;

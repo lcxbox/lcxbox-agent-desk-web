@@ -37,7 +37,7 @@ fn output(value: ReadContextOutput) -> ToolRunOutput {
 #[test]
 fn read_limits_narrow_typed_bounds_without_dropping_selected_roots() {
     let registry = crate::ai_agent::ai_agent_provider_registry();
-    let call = call("inspect_files");
+    let call = call("file_list");
     let (_, mut input) = build_read_operation(&call).unwrap();
     let OperationInput::ReadContext(ref mut input_value) = input else {
         panic!()
@@ -97,7 +97,7 @@ fn read_output_limits_count_wire_bytes_and_actual_projections() {
         next_start_byte: None,
         matches: vec![],
     }));
-    let text_call = call("read_text_file");
+    let text_call = call("file_read_text");
     let bytes = text.content.len() as u64;
     validate_output(&registry, &text_call, &text, &limit(bytes, 1)).unwrap();
     assert!(validate_output(&registry, &text_call, &text, &limit(bytes - 1, 1)).is_err());
@@ -107,7 +107,7 @@ fn read_output_limits_count_wire_bytes_and_actual_projections() {
     assert!(
         validate_output(
             &registry,
-            &call("read_terminal_output"),
+            &call("terminal_read_output"),
             &text,
             &limit(1024, 1)
         )
@@ -131,7 +131,7 @@ fn read_output_limits_count_wire_bytes_and_actual_projections() {
             next_cursor: None,
         },
     ));
-    let meta_call = call("inspect_files");
+    let meta_call = call("file_list");
     assert!(validate_output(&registry, &meta_call, &metadata, &limit(4096, 1)).is_err());
     validate_output(&registry, &meta_call, &metadata, &limit(4096, 2)).unwrap();
     let screen = ToolRunOutput {
@@ -143,14 +143,14 @@ fn read_output_limits_count_wire_bytes_and_actual_projections() {
         image_data_url: Some("data:image/png;base64,YQ==".into()),
         document_preview: None,
     };
-    let screen_call = call("read_system_info");
+    let screen_call = call("system_read_info");
     assert!(validate_output(&registry, &screen_call, &screen, &limit(7, 1)).is_err());
 }
 
 #[test]
 fn desktop_ui_limits_narrow_request_and_count_returned_nodes() {
     let registry = crate::ai_agent::ai_agent_provider_registry();
-    let mut ui_call = call("inspect_desktop_ui");
+    let mut ui_call = call("desktop_inspect_ui");
     ui_call.arguments_json = r#"{"allow_unfiltered":true}"#.into();
     let (_, mut input) = build_read_operation(&ui_call).unwrap();
     bind(
@@ -304,7 +304,7 @@ fn desktop_ui_limits_narrow_request_and_count_returned_nodes() {
 #[test]
 fn ui_wait_no_match_counts_non_projected_nodes_and_rejects_ordinary_read() {
     let registry = crate::ai_agent::ai_agent_provider_registry();
-    let mut request = call("inspect_desktop_ui");
+    let mut request = call("desktop_inspect_ui");
     request.arguments_json =
         r#"{"element_id":"known","element_only":true,"wait":{"condition":"enabled"}}"#.into();
     let result = output(ReadContextOutput::DesktopUiWaitUnmatched(UiWaitReport {
@@ -327,7 +327,7 @@ fn central_web_output_is_schema_checked_and_narrowed_by_the_grant() {
     let registry = crate::ai_agent::ai_agent_provider_registry();
     let search_call = ToolCall {
         id: "search-1".into(),
-        name: crate::web_research::WEB_SEARCH_TOOL_NAME.into(),
+        name: crate::tool_names::WEB_SEARCH.into(),
         arguments_json: serde_json::json!({"query":"Rust language","max_results":2}).to_string(),
     };
     let search = ToolRunOutput {
@@ -401,7 +401,7 @@ fn central_web_output_is_schema_checked_and_narrowed_by_the_grant() {
 
     let fetch_call = ToolCall {
         id: "fetch-1".into(),
-        name: crate::web_research::WEB_FETCH_TOOL_NAME.into(),
+        name: crate::tool_names::WEB_FETCH_PAGE.into(),
         arguments_json: serde_json::json!({"url":"https://example.com/"}).to_string(),
     };
     let fetch = ToolRunOutput {
@@ -516,7 +516,7 @@ fn central_web_output_is_schema_checked_and_narrowed_by_the_grant() {
 #[test]
 fn exact_ui_read_checks_identity_and_distinguishes_filtered_empty() {
     let registry = crate::ai_agent::ai_agent_provider_registry();
-    let mut request = call("inspect_desktop_ui");
+    let mut request = call("desktop_inspect_ui");
     request.arguments_json = r#"{"element_id":"known","element_only":true}"#.into();
     let mut node = UiNodeProjection {
         location: Default::default(),
@@ -591,7 +591,7 @@ fn exact_ui_read_checks_identity_and_distinguishes_filtered_empty() {
         large_change: None,
     });
     assert!(!valid(&request, protected));
-    let mut wait_call = call("inspect_desktop_ui");
+    let mut wait_call = call("desktop_inspect_ui");
     wait_call.arguments_json=r#"{"element_id":"known","element_only":true,"wait":{"condition":"enabled","timeout_ms":500}}"#.into();
     let mut matched = tree.clone();
     matched.wait = Some(UiWaitReport {
@@ -640,7 +640,7 @@ fn exact_ui_read_checks_identity_and_distinguishes_filtered_empty() {
 #[test]
 fn ui_context_uses_spare_grant_items_and_never_substitutes_for_an_exact_hit() {
     let registry = crate::ai_agent::ai_agent_provider_registry();
-    let mut request = call("inspect_desktop_ui");
+    let mut request = call("desktop_inspect_ui");
     request.arguments_json = r#"{"query":"Save","max_nodes":4}"#.to_string();
     let focus = UiNodeProjection {
         location: Default::default(),

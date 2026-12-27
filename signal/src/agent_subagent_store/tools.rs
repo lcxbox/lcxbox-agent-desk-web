@@ -251,7 +251,7 @@ impl SubAgentStore {
                 let text = payload.to_string();
                 let mut message = ChatMessage::tool_result(result_message_id, &call.id, &text);
                 message.tool_ok = Some(true);
-                if call.name == desk_diagnose_core::subagent::tools::WAIT_UPDATES {
+                if call.name == desk_agent_protocol::tool_names::SUBAGENT_WAIT {
                     message.tool_status =
                         Some(desk_agent_protocol::agent_event::ToolStatus::Unavailable);
                 }

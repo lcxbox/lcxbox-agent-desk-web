@@ -102,7 +102,7 @@ mod tests {
             surface: ContentSafetySurface::AiAgent,
             text: "check the service".into(),
             tool_calls: vec![super::super::seam::SafetyToolCall {
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 effect: ToolEffect::ReadOnly,
                 canonical_arguments_json: r#"{"command":"systemctl status sshd"}"#.into(),
             }],

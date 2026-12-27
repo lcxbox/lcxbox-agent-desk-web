@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { AgentPermissionDisclosure } from './agent-permission-disclosure';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-const card = (state: string) => <AgentPermissionDisclosure state={state} tools={['exec_command']}>
+const card = (state: string) => <AgentPermissionDisclosure state={state} tools={['command_run']}>
     <div>Full command and scope</div>
 </AgentPermissionDisclosure>;
 
@@ -16,7 +16,7 @@ describe('permission disclosure', () => {
     it.each(['approved', 'partially_approved', 'denied', 'replaced', 'withdrawn'])('collapses %s requests and allows reviewing them', (state) => {
         render(card(state));
         expect(screen.queryByText('Full command and scope')).toBeNull();
-        expect(screen.getByText('exec_command')).toBeTruthy();
+        expect(screen.getByText('command_run')).toBeTruthy();
         fireEvent.click(screen.getByRole('button'));
         expect(screen.getByText('Full command and scope')).toBeTruthy();
         fireEvent.click(screen.getByRole('button'));

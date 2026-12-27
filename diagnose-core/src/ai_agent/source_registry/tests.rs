@@ -527,14 +527,14 @@ fn native_controls_require_their_actual_parents_and_never_become_independent_fac
         "scheduled_task_input",
         "invalid_tool_arguments",
         "memory_batch_rejected",
-        "manage_memories",
+        "memory_manage",
         "memory_control_rejected",
         "schedule_proposal",
         "schedule_query",
         "schedule_cancellation",
         "schedule_proposal_failed",
-        crate::issue_reply::PREPARE_TOOL_NAME,
-        crate::skills::LOAD_TOOL,
+        crate::tool_names::ISSUE_PREPARE_REPLY,
+        crate::tool_names::SKILL_LOAD,
     ] {
         let owner = user();
         let control = control_envelope(Some(&owner), "control", "native observation", tool)
@@ -739,14 +739,14 @@ fn a_native_control_cannot_launder_unknown_private_or_secret_parent_content() {
             "runtime_context",
             "invalid_tool_arguments",
             "memory_batch_rejected",
-            "manage_memories",
+            "memory_manage",
             "memory_control_rejected",
             "schedule_proposal",
             "schedule_query",
             "schedule_cancellation",
             "schedule_proposal_failed",
-            crate::issue_reply::PREPARE_TOOL_NAME,
-            crate::skills::LOAD_TOOL,
+            crate::tool_names::ISSUE_PREPARE_REPLY,
+            crate::tool_names::SKILL_LOAD,
         ] {
             let control = control_envelope(Some(&parent), "control", "native result", tool)
                 .unwrap()
@@ -1017,9 +1017,9 @@ fn data_results_never_register_whatever_their_name() {
         crate::model_message_labels::ServerResultSource::FreezeActionResultOrigin.as_str(),
         crate::model_message_labels::ServerResultSource::GoalProposalDecision.as_str(),
         // Tool names shared with registered receipts, for their error results.
-        crate::ai_agent::data_tools::MANAGE_MEMORIES,
-        crate::goal_tools::CONTROL_GOAL_TOOL_NAME,
-        crate::skills::LOAD_TOOL,
+        crate::tool_names::MEMORY_MANAGE,
+        crate::tool_names::GOAL_CONTROL,
+        crate::tool_names::SKILL_LOAD,
     ];
     for name in names {
         for result in [

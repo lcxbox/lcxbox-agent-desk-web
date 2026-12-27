@@ -26,9 +26,12 @@ fn output_digest_accepts_equivalent_json_and_defaults_but_binds_business_content
         document_preview: None,
     };
     for (name, input) in [
-        ("read_system_info", "{ \n }"),
-        ("read_process_list", r#"{ "query":"worker", "limit": 3 }"#),
-        ("search_public_web", r#"{ "query": "Rust language" }"#),
+        ("system_read_info", "{ \n }"),
+        (
+            "system_list_processes",
+            r#"{ "query":"worker", "limit": 3 }"#,
+        ),
+        ("web_search", r#"{ "query": "Rust language" }"#),
     ] {
         let original = ToolCall {
             id: "call".into(),
@@ -46,7 +49,7 @@ fn output_digest_accepts_equivalent_json_and_defaults_but_binds_business_content
     }
     let original = ToolCall {
         id: "call".into(),
-        name: "search_public_web".into(),
+        name: "web_search".into(),
         arguments_json: r#"{"query":"Rust language"}"#.into(),
     };
     let expected = output_digest(&original, &output).unwrap();
@@ -82,7 +85,7 @@ fn output_digest_accepts_equivalent_json_and_defaults_but_binds_business_content
         assert_ne!(expected, output_digest(&original, &changed).unwrap());
     }
     let other_tool = ToolCall {
-        name: "read_system_info".into(),
+        name: "system_read_info".into(),
         ..original.clone()
     };
     assert_ne!(expected, output_digest(&other_tool, &output).unwrap());
@@ -107,9 +110,9 @@ fn live_read_authority_uses_original_targets_on_both_surfaces() {
     let now = 1_788_134_401_000;
     let destination = destination();
     for name in [
-        "inspect_live_spreadsheet",
-        "inspect_live_document",
-        "inspect_live_presentation",
+        "spreadsheet_inspect_live",
+        "document_inspect_live",
+        "presentation_inspect_live",
     ] {
         let reference = ObjectRef {
             token: "original-token".into(),
@@ -197,7 +200,7 @@ fn selected_device_read_is_bounded_and_mutations_or_unselected_calls_are_refused
     let mut original = ReadContextSelection {
         external_issues: Vec::new(),
         external_issue_sources: Vec::new(),
-        tool_names: vec!["read_system_info".into()],
+        tool_names: vec!["system_read_info".into()],
         expires_at: None,
         terminal_outputs: Vec::new(),
         object_attachments: vec![],
@@ -205,7 +208,7 @@ fn selected_device_read_is_bounded_and_mutations_or_unselected_calls_are_refused
     };
     let call = ToolCall {
         id: "call".into(),
-        name: "read_system_info".into(),
+        name: "system_read_info".into(),
         arguments_json: "{}".into(),
     };
     let preflight = ReadCallPreflight::build(
@@ -238,9 +241,9 @@ fn selected_device_read_is_bounded_and_mutations_or_unselected_calls_are_refused
     stale.readiness_revision = 0;
     assert!(preflight.grant_call(&stale).is_err());
     for name in [
-        "read_process_list",
-        "execute_ui_actions",
-        "fetch_public_web_page",
+        "system_list_processes",
+        "desktop_run_ui_actions",
+        "web_fetch_page",
     ] {
         let other = ToolCall {
             name: name.into(),
@@ -285,7 +288,7 @@ fn web_fetch_preflight_reuses_host_scope_on_both_surfaces_and_freezes_each_input
     let original = ReadContextSelection {
         external_issues: Vec::new(),
         external_issue_sources: Vec::new(),
-        tool_names: vec![crate::web_research::WEB_FETCH_TOOL_NAME.into()],
+        tool_names: vec![crate::tool_names::WEB_FETCH_PAGE.into()],
         expires_at: None,
         terminal_outputs: Vec::new(),
         object_attachments: vec![],
@@ -317,7 +320,7 @@ fn web_fetch_preflight_reuses_host_scope_on_both_surfaces_and_freezes_each_input
         ] {
             let call = ToolCall {
                 id: "fetch".into(),
-                name: crate::web_research::WEB_FETCH_TOOL_NAME.into(),
+                name: crate::tool_names::WEB_FETCH_PAGE.into(),
                 arguments_json: serde_json::json!({"url":url}).to_string(),
             };
             let preflight =
@@ -378,7 +381,7 @@ fn central_web_authority_is_exact_and_fixes_the_search_destination() {
     let original = ReadContextSelection {
         external_issues: Vec::new(),
         external_issue_sources: Vec::new(),
-        tool_names: vec!["search_public_web".into()],
+        tool_names: vec!["web_search".into()],
         expires_at: None,
         terminal_outputs: Vec::new(),
         object_attachments: vec![],
@@ -392,7 +395,7 @@ fn central_web_authority_is_exact_and_fixes_the_search_destination() {
     };
     let call = ToolCall {
         id: "search-call".into(),
-        name: "search_public_web".into(),
+        name: "web_search".into(),
         arguments_json: serde_json::json!({"query":"Rust language","max_results":5}).to_string(),
     };
     let preflight = ReadCallPreflight::build_central_web(
@@ -416,7 +419,7 @@ fn central_web_authority_is_exact_and_fixes_the_search_destination() {
     assert_eq!(authority.effect, CapabilityEffect::ExportData);
     assert_eq!(authority.item_count, 5);
     assert!(authority.resource_scope[0].starts_with("external_query_input:sha256:"));
-    assert_eq!(authority.operation_scope, ["search_public_web"]);
+    assert_eq!(authority.operation_scope, ["web_search"]);
     assert_eq!(
         authority.export_destinations,
         [DestinationIdentity::WebResearch {
@@ -463,7 +466,7 @@ fn central_web_authority_is_exact_and_fixes_the_search_destination() {
 fn terminal_authority_uses_only_original_attachment_refs() {
     let registry = ai_agent_provider_registry();
     let destination = destination();
-    let name = "read_terminal_output";
+    let name = "terminal_read_output";
     let reference = ObjectRef {
         token: format!("original-{name}"),
         snapshot_id: "snapshot".into(),
@@ -602,14 +605,14 @@ fn unselected_desktop_preflight_requires_explicit_r1_authority_on_both_surfaces(
         ProductSurface::ManagerPersonalOwner,
     ] {
         for name in [
-            "inspect_desktop_session",
-            "inspect_desktop_ui",
-            "read_current_screen",
+            "desktop_inspect_session",
+            "desktop_inspect_ui",
+            "desktop_capture_screen",
         ] {
             let call = ToolCall {
                 id: "read".into(),
                 name: name.into(),
-                arguments_json: if name == "inspect_desktop_ui" {
+                arguments_json: if name == "desktop_inspect_ui" {
                     r#"{"allow_unfiltered":true}"#.into()
                 } else {
                     "{}".into()
@@ -641,11 +644,7 @@ fn unselected_desktop_preflight_requires_explicit_r1_authority_on_both_surfaces(
                 CapabilityRiskTier::R1
             );
         }
-        for name in [
-            "inspect_live_document",
-            "inspect_files",
-            "read_terminal_output",
-        ] {
+        for name in ["document_inspect_live", "file_list", "terminal_read_output"] {
             let call = ToolCall {
                 id: "read".into(),
                 name: name.into(),

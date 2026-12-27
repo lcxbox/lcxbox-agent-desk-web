@@ -53,7 +53,7 @@ impl ComputerExportContext {
         let value = Self {
             schema_version: 1,
             destination: policy.destination.clone(),
-            selected_source_tools: [desk_diagnose_core::command_confirmation::COMMAND_TOOL.into()]
+            selected_source_tools: [desk_agent_protocol::tool_names::COMMAND_RUN.into()]
                 .into_iter()
                 .collect(),
             export_authorization_id: policy.export_authorization_id.clone(),
@@ -63,7 +63,7 @@ impl ComputerExportContext {
         };
         if !policy
             .selected_source_tools
-            .contains(desk_diagnose_core::command_confirmation::COMMAND_TOOL)
+            .contains(desk_agent_protocol::tool_names::COMMAND_RUN)
         {
             return Err(invalid());
         }
@@ -230,7 +230,7 @@ impl SignalCapabilityGrantStore {
                 || origin.turn_fence.device_id != work.target_device_id
                 || origin.turn_fence.input_revision != session.input_revision
                 || origin.tool_call_id != task.tool_call_id
-                || origin.tool_name != desk_diagnose_core::command_confirmation::COMMAND_TOOL
+                || origin.tool_name != desk_agent_protocol::tool_names::COMMAND_RUN
                 || !desk_diagnose_core::model_egress::same_recipient(
                     &export.destination,
                     destination,

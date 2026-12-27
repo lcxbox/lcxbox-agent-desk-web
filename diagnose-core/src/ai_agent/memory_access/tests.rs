@@ -1,7 +1,7 @@
 use super::*;
 use crate::ai_agent::{
     data_access::{bind_opened_task, preserve_active_task, task_retrieval_snapshot},
-    data_tools::{self, MANAGE_MEMORIES, SEARCH_MEMORIES},
+    data_tools::{self},
     test_support::personal_session,
 };
 
@@ -85,14 +85,13 @@ fn enabling_memory_later_never_grants_a_preexisting_task_a_new_original_scope() 
     assert!(
         tools
             .iter()
-            .any(|tool| tool.name() == data_tools::SEARCH_CONVERSATIONS)
+            .any(|tool| tool.name() == crate::tool_names::CONVERSATION_SEARCH)
     );
     assert!(!tools.iter().any(|tool| matches!(
         tool.name(),
-        SEARCH_MEMORIES
-            | MANAGE_MEMORIES
-            | data_tools::READ_MEMORY_SOURCE
-            | data_tools::READ_MEMORY_HISTORY
+        crate::tool_names::MEMORY_SEARCH
+            | crate::tool_names::MEMORY_MANAGE
+            | crate::tool_names::MEMORY_READ
     )));
     assert!(usable_memory_scope(&session, 1000).is_none());
     let previous = task_retrieval_snapshot(&session);
@@ -187,13 +186,13 @@ fn tool_advertisement_uses_current_flags_and_original_unexpired_consent() {
     assert!(
         !data_tools::for_session(&session, &settings, true, true, false, 1000)
             .iter()
-            .any(|tool| tool.name() == SEARCH_MEMORIES)
+            .any(|tool| tool.name() == crate::tool_names::MEMORY_SEARCH)
     );
     settings.automatic_memory_enabled = true;
     assert!(
         data_tools::for_session(&session, &settings, true, true, false, 1000)
             .iter()
-            .any(|tool| tool.name() == SEARCH_MEMORIES)
+            .any(|tool| tool.name() == crate::tool_names::MEMORY_SEARCH)
     );
     assert!(data_tools::for_session(&session, &settings, true, true, false, 2000).is_empty());
     session.surface = crate::session::AgentSessionSurface::Unknown;
@@ -253,22 +252,30 @@ fn reading_saved_memory_does_not_advertise_unavailable_mutation_authority() {
     let session = personal_session("actor", "root", "device");
     let settings = AgentDataSettings::default();
     let tools = data_tools::for_session(&session, &settings, true, false, false, 1000);
-    assert!(tools.iter().any(|tool| tool.name() == SEARCH_MEMORIES));
     assert!(
         tools
             .iter()
-            .any(|tool| tool.name() == data_tools::READ_MEMORY_HISTORY)
+            .any(|tool| tool.name() == crate::tool_names::MEMORY_SEARCH)
     );
     assert!(
         tools
             .iter()
-            .any(|tool| tool.name() == data_tools::READ_MEMORY_SOURCE)
+            .any(|tool| tool.name() == crate::tool_names::MEMORY_READ)
     );
-    assert!(!tools.iter().any(|tool| tool.name() == MANAGE_MEMORIES));
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool.name() == crate::tool_names::MEMORY_READ)
+    );
+    assert!(
+        !tools
+            .iter()
+            .any(|tool| tool.name() == crate::tool_names::MEMORY_MANAGE)
+    );
     assert!(
         data_tools::for_session(&session, &settings, true, true, false, 1000)
             .iter()
-            .any(|tool| tool.name() == MANAGE_MEMORIES)
+            .any(|tool| tool.name() == crate::tool_names::MEMORY_MANAGE)
     );
     assert!(data_tools::for_session(&session, &settings, false, true, false, 1000).is_empty());
 }

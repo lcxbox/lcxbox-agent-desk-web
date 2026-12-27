@@ -91,17 +91,18 @@ struct TextArgs {
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SpreadsheetArgs {
-    file_name: String,
+struct FormulaCellArgs {
+    target_cell: String,
+    formula: String,
+    locale: String,
 }
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SpreadsheetFormulaArgs {
+struct SpreadsheetArgs {
     file_name: String,
-    target_cell: String,
-    formula: String,
-    locale: String,
+    #[serde(default)]
+    formula_cell: Option<FormulaCellArgs>,
 }
 
 #[derive(serde::Deserialize)]
@@ -179,14 +180,14 @@ fn table_source(
 pub fn artifact_action_from_call(call: &ToolCall) -> Result<FilePatchAction, AgentError> {
     let mut call = without_directory_selector(call)?;
     match call.name.as_str() {
-        crate::work_directory::TOOL => {
+        crate::tool_names::DIRECTORY_CREATE => {
             let args = crate::work_directory::parse(&call)?;
             Ok(FilePatchAction::CreateWorkDirectory {
                 parent_path: args.parent_path,
                 name: args.name,
             })
         }
-        crate::tool_names::CREATE_TEXT_FILE => {
+        crate::tool_names::FILE_CREATE_TEXT => {
             let args: TextArgs =
                 serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
             if !safe_leaf(&args.file_name, None) || args.content_utf8.len() > 65_536 {
@@ -197,56 +198,59 @@ pub fn artifact_action_from_call(call: &ToolCall) -> Result<FilePatchAction, Age
                 content_utf8: args.content_utf8,
             })
         }
-        "create_workbook" => {
-            let source = table_source(&mut call, 64, 1000)?;
+        crate::tool_names::SPREADSHEET_CREATE_FILE => {
+            let peek: serde_json::Value =
+                serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
+            let has_formula = peek
+                .as_object()
+                .is_some_and(|object| object.contains_key("formula_cell"));
+            let max_columns = if has_formula { 63 } else { 64 };
+            let source = table_source(&mut call, max_columns, 1000)?;
             let args: SpreadsheetArgs =
                 serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
             if !safe_leaf(&args.file_name, Some(".xlsx")) {
                 return Err(unavailable());
             }
-            Ok(FilePatchAction::CreateSpreadsheetArtifact {
-                source,
-                file_name: args.file_name,
-            })
-        }
-        "create_formula_workbook" => {
-            let source = table_source(&mut call, 63, 1000)?;
-            let args: SpreadsheetFormulaArgs =
-                serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
-            if !safe_leaf(&args.file_name, Some(".xlsx")) {
-                return Err(unavailable());
+            if let Some(cell) = args.formula_cell {
+                let sheets = match &source {
+                    TableSource::Table(_) => vec!["Merged".into()],
+                    TableSource::PreviewId(_) => vec!["Merged".into(), "Statistics".into()],
+                };
+                let validated = crate::spreadsheet_formula::validate_formula_patch(
+                    &cell.formula,
+                    &cell.target_cell,
+                    &cell.locale,
+                    &sheets,
+                )
+                .map_err(|_| unavailable())?;
+                if !matches!(
+                    &validated.target,
+                    crate::spreadsheet_formula::FormulaExpr::Cell { reference }
+                        if reference.sheet.as_deref() == Some("Merged") && match &source {
+                            TableSource::PreviewId(_) => true,
+                            TableSource::Table(table) => usize::from(reference.column) == table.columns.len() + 1 && (2..=table.rows.len() + 1).contains(&(reference.row as usize)),
+                        }
+                ) {
+                    return Err(unavailable());
+                }
+                Ok(FilePatchAction::CreateSpreadsheetFormulaArtifact {
+                    source,
+                    file_name: args.file_name,
+                    target_cell: cell.target_cell,
+                    formula: cell.formula,
+                    locale: cell.locale,
+                    formula_policy_digest_sha256: validated.ast_digest_sha256,
+                })
+            } else if has_formula {
+                Err(unavailable())
+            } else {
+                Ok(FilePatchAction::CreateSpreadsheetArtifact {
+                    source,
+                    file_name: args.file_name,
+                })
             }
-            let sheets = match &source {
-                TableSource::Table(_) => vec!["Merged".into()],
-                TableSource::PreviewId(_) => vec!["Merged".into(), "Statistics".into()],
-            };
-            let validated = crate::spreadsheet_formula::validate_formula_patch(
-                &args.formula,
-                &args.target_cell,
-                &args.locale,
-                &sheets,
-            )
-            .map_err(|_| unavailable())?;
-            if !matches!(
-                &validated.target,
-                crate::spreadsheet_formula::FormulaExpr::Cell { reference }
-                    if reference.sheet.as_deref() == Some("Merged") && match &source {
-                        TableSource::PreviewId(_) => true,
-                        TableSource::Table(table) => usize::from(reference.column) == table.columns.len()+1 && (2..=table.rows.len()+1).contains(&(reference.row as usize)),
-                    }
-            ) {
-                return Err(unavailable());
-            }
-            Ok(FilePatchAction::CreateSpreadsheetFormulaArtifact {
-                source,
-                file_name: args.file_name,
-                target_cell: args.target_cell,
-                formula: args.formula,
-                locale: args.locale,
-                formula_policy_digest_sha256: validated.ast_digest_sha256,
-            })
         }
-        "create_word_report" => {
+        crate::tool_names::DOCUMENT_CREATE_REPORT => {
             let source = table_source(&mut call, 16, 250)?;
             let args: WordArgs =
                 serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
@@ -284,7 +288,7 @@ pub fn artifact_action_from_call(call: &ToolCall) -> Result<FilePatchAction, Age
                 web_sources: args.web_sources,
             })
         }
-        "create_local_message_draft" => {
+        "draft_create_local" => {
             let args: LocalDraftArgs =
                 serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
             if !safe_leaf(&args.file_name, Some(".draft.txt")) || args.draft.validate().is_err() {
@@ -334,17 +338,16 @@ pub struct ArtifactCallPreflight {
 
 impl ArtifactCallPreflight {
     pub fn supports(tool_name: &str) -> bool {
-        tool_name == crate::work_directory::TOOL || Self::needs_directory(tool_name)
+        tool_name == crate::tool_names::DIRECTORY_CREATE || Self::needs_directory(tool_name)
     }
     pub fn needs_directory(tool_name: &str) -> bool {
         matches!(
             tool_name,
-            crate::tool_names::CREATE_TEXT_FILE
-                | "create_workbook"
-                | "create_formula_workbook"
-                | "create_word_report"
-                | "create_local_message_draft"
-                | crate::tool_names::CONVERT_DOCUMENT
+            crate::tool_names::FILE_CREATE_TEXT
+                | crate::tool_names::SPREADSHEET_CREATE_FILE
+                | crate::tool_names::DOCUMENT_CREATE_REPORT
+                | crate::tool_names::DRAFT_CREATE_LOCAL
+                | crate::tool_names::DOCUMENT_CONVERT
         )
     }
 
@@ -376,7 +379,7 @@ impl ArtifactCallPreflight {
         let destination =
             crate::file_scope::select_device_directory(session, device_id, call, now_unix_ms)
                 .map_err(|_| unavailable())?;
-        if call.name == crate::tool_names::CONVERT_DOCUMENT {
+        if call.name == crate::tool_names::DOCUMENT_CONVERT {
             let source = crate::provider_preflight::text_file::document_source_evidence_on_device(
                 session,
                 device_id,
@@ -411,7 +414,7 @@ impl ArtifactCallPreflight {
         target: &ObjectRef,
         action: &ComputerActionKind,
     ) -> Result<Vec<String>, AgentError> {
-        if call.name != crate::tool_names::CONVERT_DOCUMENT {
+        if call.name != crate::tool_names::DOCUMENT_CONVERT {
             return Err(unavailable());
         }
         let ComputerActionKind::DocumentConversion(document) = action else {
@@ -517,7 +520,7 @@ impl ArtifactCallPreflight {
         let provider = registry
             .provider_for_capability(&capability.wire.capability_id)
             .ok_or_else(unavailable)?;
-        if call.name != crate::tool_names::CONVERT_DOCUMENT
+        if call.name != crate::tool_names::DOCUMENT_CONVERT
             || !matches!(
                 surface,
                 ProductSurface::OssPersonalOwner | ProductSurface::ManagerPersonalOwner
@@ -672,7 +675,7 @@ pub fn verify_text_artifact_output(
     artifact
         .validate()
         .map_err(|_| "invalid created artifact")?;
-    if tool_name != crate::tool_names::CREATE_TEXT_FILE {
+    if tool_name != crate::tool_names::FILE_CREATE_TEXT {
         return Ok(());
     }
     let call = ToolCall {
@@ -714,7 +717,7 @@ mod inline_tests {
         let table = json!({"columns":["code","total"],"rows":[["001",{"decimal":"1.20"}]]});
         assert!(matches!(
             action(
-                "create_workbook",
+                "spreadsheet_create_file",
                 json!({"file_name":"a.xlsx","table":table})
             ),
             Ok(FilePatchAction::CreateSpreadsheetArtifact {
@@ -727,7 +730,7 @@ mod inline_tests {
             json!({"file_name":"a.xlsx"}),
             json!({"file_name":"a.xlsx","table":null}),
         ] {
-            assert!(action("create_workbook", args).is_err());
+            assert!(action("spreadsheet_create_file", args).is_err());
         }
         for bad in [
             json!({"columns":[" a","a"],"rows":[[1,2]]}),
@@ -737,13 +740,19 @@ mod inline_tests {
             json!({"columns":["a"],"rows":[["\u{1}"]]}),
             json!({"columns":["a"],"rows":[["x".repeat(8193)]]}),
         ] {
-            assert!(action("create_workbook", json!({"file_name":"a.xlsx","table":bad})).is_err());
+            assert!(
+                action(
+                    "spreadsheet_create_file",
+                    json!({"file_name":"a.xlsx","table":bad})
+                )
+                .is_err()
+            );
         }
         let word = json!({"file_name":"a.docx","title":"Test","table":{"columns":["a"],"rows":vec![vec![1];251]}});
-        assert!(action("create_word_report", word).is_err());
-        let mut args = json!({"file_name":"a.xlsx","table":table,"formula":"=SUM(B2:B2)","target_cell":"Merged!C2","locale":"en-US-a1"});
-        assert!(action("create_formula_workbook", args.clone()).is_ok());
-        args["target_cell"] = json!("Merged!B2");
-        assert!(action("create_formula_workbook", args).is_err());
+        assert!(action("document_create_report", word).is_err());
+        let mut args = json!({"file_name":"a.xlsx","table":table,"formula_cell":{"formula":"=SUM(B2:B2)","target_cell":"Merged!C2","locale":"en-US-a1"}});
+        assert!(action("spreadsheet_create_file", args.clone()).is_ok());
+        args["formula_cell"]["target_cell"] = json!("Merged!B2");
+        assert!(action("spreadsheet_create_file", args).is_err());
     }
 }

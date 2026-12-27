@@ -276,12 +276,12 @@ impl ReadCallPreflight {
         )
         .ok_or_else(unavailable)?;
         let (root_count, export_destinations) = match call.name.as_str() {
-            crate::web_research::WEB_FETCH_TOOL_NAME => {
+            crate::tool_names::WEB_FETCH_PAGE => {
                 scope.resources =
                     crate::web_research::validate_fetch_arguments(call)?.resource_scope();
                 (1, Vec::new())
             }
-            crate::web_research::WEB_SEARCH_TOOL_NAME => {
+            crate::tool_names::WEB_SEARCH => {
                 let search = registry.web_search_binding().ok_or_else(unavailable)?;
                 scope.resources = search.resource_scope(&canonical_input_digest_sha256);
                 (

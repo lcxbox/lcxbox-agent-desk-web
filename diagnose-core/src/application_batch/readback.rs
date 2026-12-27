@@ -369,7 +369,11 @@ mod tests {
             );
             assert_eq!(report.receipt, Some((true, body.to_string())));
             assert_eq!(
-                crate::chat::device_result_status("execute_ui_actions", &body.to_string(), true),
+                crate::chat::device_result_status(
+                    "desktop_run_ui_actions",
+                    &body.to_string(),
+                    true
+                ),
                 desk_agent_protocol::agent_event::ToolStatus::Unknown
             );
             for (key, value) in [

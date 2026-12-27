@@ -538,7 +538,7 @@ pub fn reply_request_for(
     original.external_issues.push(access.clone());
     let call = ToolCall {
         id: "read-issue".into(),
-        name: external_tools::TOOL_NAME.into(),
+        name: desk_agent_protocol::tool_names::ISSUE_READ.into(),
         arguments_json: json!({"tool_ref":access.tool_ref(),"args":{"method":"get"}}).to_string(),
     };
     let content = r#"{"title":"macOS problem"}"#;

@@ -150,7 +150,7 @@ pub const POLICY_FIELDS: &[(&str, &[&str])] = &[
             "agent_data_policy.limits.retrieval.time_hits",
             "agent_data_policy.limits.retrieval.read_messages",
             "agent_data_policy.limits.retrieval.search_window_days",
-            "agent_data_policy.limits.retrieval.search_conversations",
+            "agent_data_policy.limits.retrieval.max_search_conversations",
             "agent_data_policy.limits.retrieval.query_candidates",
             "agent_data_policy.limits.retrieval.relevance_roots",
             "agent_data_policy.limits.retrieval.fragments_per_root",

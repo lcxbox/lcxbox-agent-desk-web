@@ -10,7 +10,7 @@ use desk_diagnose_core::ai_agent::seam::{AgentDataCall, AgentDataRead, Conversat
 
 #[async_trait(?Send)]
 impl ConversationSearchSeam for SignalAgentSessionStore {
-    async fn search_conversations(
+    async fn conversation_search(
         &self,
         context: AgentDataCall<'_>,
         request: &ConversationSearchRequest,
@@ -22,7 +22,7 @@ impl ConversationSearchSeam for SignalAgentSessionStore {
         .map_err(crate::agent_data_store::AgentStoreError::into_agent_error)
     }
 
-    async fn read_conversation(
+    async fn conversation_read(
         &self,
         context: AgentDataCall<'_>,
         request: &ConversationReadRequest,

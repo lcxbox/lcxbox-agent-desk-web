@@ -79,8 +79,8 @@ async fn responses_http_errors_never_reflect_provider_payloads() {
 
 #[actix_web::test]
 async fn responses_http_search_keeps_top_level_declarations_through_revocation_and_reload() {
+    use desk_agent_protocol::tool_names::DESCRIBE_TOOLS as LOAD;
     use desk_diagnose_core::{
-        capability_disclosure::LOAD_CAPABILITY_DETAILS_TOOL_NAME as LOAD,
         chat::ToolSpec,
         native_tools::{LoadedTools, NativeTools},
     };

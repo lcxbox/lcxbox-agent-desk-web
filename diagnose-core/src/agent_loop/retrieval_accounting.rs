@@ -36,31 +36,30 @@ pub(super) async fn dispatch_legacy(
 ) -> Result<LegacyToolResult, AgentError> {
     let focus_rem = crate::conversation_history::MAX_HISTORY_LOOKUPS_PER_FOCUS
         .saturating_sub(session.focus_epoch.history_lookup_calls.saturating_add(1));
-    let min_history_bytes =
-        if call.name == crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME {
-            let expected_remaining = if session.surface == AgentSessionSurface::AiAgent
-                && session.uses_owner_agent_data()
-                && let Some(data) = session.agent_data.as_ref()
-            {
-                let budget_rem = data
-                    .retrieval_budget
-                    .limits
-                    .read_calls
-                    .saturating_sub(data.retrieval_budget.read_calls.saturating_add(1));
-                Some(budget_rem.min(focus_rem))
-            } else {
-                Some(focus_rem)
-            };
-            Some(crate::conversation_history::min_settleable_history_bytes(
-                &call.id,
-                expected_remaining,
-            )?)
-        } else if call.name == crate::conversation_attachment::READ_ATTACHMENT_TOOL {
-            let err_json = crate::model_input::describe_error(&call.name, "budget exhausted");
-            Some(serialized_tool_response_bytes(&call.id, &err_json, None).map_err(invalid)?)
+    let min_history_bytes = if call.name == crate::tool_names::CONVERSATION_LOAD_HISTORY {
+        let expected_remaining = if session.surface == AgentSessionSurface::AiAgent
+            && session.uses_owner_agent_data()
+            && let Some(data) = session.agent_data.as_ref()
+        {
+            let budget_rem = data
+                .retrieval_budget
+                .limits
+                .read_calls
+                .saturating_sub(data.retrieval_budget.read_calls.saturating_add(1));
+            Some(budget_rem.min(focus_rem))
         } else {
-            None
+            Some(focus_rem)
         };
+        Some(crate::conversation_history::min_settleable_history_bytes(
+            &call.id,
+            expected_remaining,
+        )?)
+    } else if call.name == crate::tool_names::CONVERSATION_READ_ATTACHMENT {
+        let err_json = crate::model_input::describe_error(&call.name, "budget exhausted");
+        Some(serialized_tool_response_bytes(&call.id, &err_json, None).map_err(invalid)?)
+    } else {
+        None
+    };
     let reservation =
         match reserve_with_min_bytes(deps, session, producer_message_id, call, min_history_bytes)
             .await
@@ -89,7 +88,7 @@ pub(super) async fn dispatch_legacy(
             }
             Err(error) => return Err(error),
         };
-    let result = if call.name == crate::conversation_attachment::READ_ATTACHMENT_TOOL {
+    let result = if call.name == crate::tool_names::CONVERSATION_READ_ATTACHMENT {
         let maximum = reservation.id.as_ref().map(|_| reservation.upper_bytes);
         crate::future::checked_boxed(|| {
             read_conversation_attachment(
@@ -276,8 +275,8 @@ fn legacy_error(
 pub(super) fn kind(call: &ToolCall) -> Option<RetrievalCallKind> {
     crate::ai_agent::data_tools::retrieval_call_kind(call).or({
         match call.name.as_str() {
-            crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME
-            | crate::conversation_attachment::READ_ATTACHMENT_TOOL => Some(RetrievalCallKind::Read),
+            crate::tool_names::CONVERSATION_LOAD_HISTORY
+            | crate::tool_names::CONVERSATION_READ_ATTACHMENT => Some(RetrievalCallKind::Read),
             _ => None,
         }
     })

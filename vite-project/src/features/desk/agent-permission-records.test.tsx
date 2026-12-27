@@ -89,8 +89,8 @@ describe('permission request history', () => {
 const member = (requestId: string, state: PermissionRequestDto['state'], order: number, interactive = false) => ({
     ...request(requestId, state), group: { groupId: 'step', order, size: 3 },
     items: [interactive
-        ? { itemId: 'pty', toolName: 'exec_command', resourceScope: [], operationScope: [], exportDestinations: [], commandConfirmation: { interactive: {} } }
-        : { itemId: `${requestId}-item`, toolName: 'inspect_desktop_session', expectedEffect: 'read_device', resourceScope: [], operationScope: [],
+        ? { itemId: 'pty', toolName: 'command_run', resourceScope: [], operationScope: [], exportDestinations: [], commandConfirmation: { interactive: {} } }
+        : { itemId: `${requestId}-item`, toolName: 'desktop_inspect_session', expectedEffect: 'read_device', resourceScope: [], operationScope: [],
             exportDestinations: [], suggestedMaxUses: 1 }],
 } as unknown as PermissionRequestDto);
 function GroupRecords({ requests, decisions, automaticApproval = false }: {

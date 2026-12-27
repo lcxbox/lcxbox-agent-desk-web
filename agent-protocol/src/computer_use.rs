@@ -194,7 +194,7 @@ pub struct DesktopSessionInspectOutput {
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
 pub struct ScreenCaptureDisplay {
-    /// Opaque reference; copy this exact value into read_current_screen.display.
+    /// Opaque reference; copy this exact value into desktop_capture_screen.display.
     pub display: String,
     pub name: String,
     pub width: u32,
@@ -2063,57 +2063,53 @@ impl ComputerActionKind {
     #[must_use]
     pub const fn required_capability(&self) -> Capability {
         match self {
-            Self::UiInApplication { .. } => Capability::DesktopUiActionConfirmed,
-            Self::RawInput(_) => Capability::DesktopInputFallbackConfirmed,
-            Self::WaylandOutputInput(_) => Capability::DesktopOutputInputConfirmed,
-            Self::BackgroundInput { .. } => Capability::DesktopBackgroundInputConfirmed,
-            Self::SpreadsheetLive(_) => Capability::SpreadsheetLivePatchConfirmed,
-            Self::DocumentLive(_) => Capability::DocumentLivePatchConfirmed,
-            Self::PresentationLive(_) => Capability::PresentationLivePatchConfirmed,
-            Self::SpreadsheetCopy(_) => Capability::SpreadsheetCopyPatchConfirmed,
-            Self::DocumentCopy(_) => Capability::DocumentCopyPatchConfirmed,
-            Self::PresentationCopy(_) => Capability::PresentationCopyPatchConfirmed,
+            Self::UiInApplication { .. } => Capability::DesktopRunUiActionsConfirmed,
+            Self::RawInput(_) => Capability::DesktopSendRawInputConfirmed,
+            Self::WaylandOutputInput(_) => Capability::DesktopSendOutputInputConfirmed,
+            Self::BackgroundInput { .. } => Capability::DesktopSendBackgroundInputConfirmed,
+            Self::SpreadsheetLive(_) => Capability::SpreadsheetUpdateLiveConfirmed,
+            Self::DocumentLive(_) => Capability::DocumentReplaceLiveBodyConfirmed,
+            Self::PresentationLive(_) => Capability::PresentationUpdateLiveConfirmed,
+            Self::SpreadsheetCopy(_) => Capability::SpreadsheetUpdateCopyConfirmed,
+            Self::DocumentCopy(_) => Capability::DocumentReplaceCopyBodyConfirmed,
+            Self::PresentationCopy(_) => Capability::PresentationUpdateCopyConfirmed,
             Self::File(FilePatchAction::Copy { .. }) => Capability::FileCopyConfirmed,
             Self::File(FilePatchAction::CreateWorkDirectory { .. }) => {
-                Capability::WorkDirectoryCreateConfirmed
+                Capability::DirectoryCreateConfirmed
             }
             Self::File(FilePatchAction::CreateTextArtifact { .. }) => {
-                Capability::FileArtifactCreateConfirmed
+                Capability::FileCreateTextConfirmed
             }
-            Self::File(FilePatchAction::CreateSpreadsheetArtifact { .. }) => {
-                Capability::SpreadsheetWorkbookCreateConfirmed
-            }
-            Self::File(FilePatchAction::CreateSpreadsheetFormulaArtifact { .. }) => {
-                Capability::SpreadsheetFormulaWorkbookCreateConfirmed
-            }
+            Self::File(
+                FilePatchAction::CreateSpreadsheetArtifact { .. }
+                | FilePatchAction::CreateSpreadsheetFormulaArtifact { .. },
+            ) => Capability::SpreadsheetCreateFileConfirmed,
             Self::File(FilePatchAction::CreateWordReportArtifact { .. }) => {
-                Capability::WordDocumentCreateConfirmed
+                Capability::DocumentCreateReportConfirmed
             }
             Self::File(FilePatchAction::CreateLocalCommunicationDraftArtifact { .. }) => {
-                Capability::CommunicationLocalDraftCreateConfirmed
+                Capability::DraftCreateLocalConfirmed
             }
-            Self::File(FilePatchAction::DeleteText { .. }) => Capability::FileDeleteConfirmed,
+            Self::File(FilePatchAction::DeleteText { .. }) => Capability::FileDeleteTextConfirmed,
             Self::File(
                 FilePatchAction::UpdateText { .. } | FilePatchAction::RestoreChanges { .. },
-            ) => Capability::FilePatchConfirmed,
+            ) => Capability::FileUpdateTextConfirmed,
             Self::File(FilePatchAction::MaterializeSkillBundle { .. }) => {
-                Capability::SkillBundleMaterializeConfirmed
+                Capability::SkillMaterializeBundleConfirmed
             }
             Self::Browser(request) => match &request.action {
                 BrowserAction::TakeSnapshot { .. } | BrowserAction::WaitFor { .. } => {
-                    Capability::BrowserPageObserve
+                    Capability::BrowserObserve
                 }
                 BrowserAction::OpenPage { .. } | BrowserAction::NavigatePage { .. } => {
-                    Capability::BrowserPageNavigateConfirmed
+                    Capability::BrowserNavigateConfirmed
                 }
                 BrowserAction::FillForm { .. }
                 | BrowserAction::UploadFile { .. }
-                | BrowserAction::ActivateElement { .. } => {
-                    Capability::BrowserInputFallbackConfirmed
-                }
+                | BrowserAction::ActivateElement { .. } => Capability::BrowserInputConfirmed,
             },
-            Self::Communication(_) => Capability::CommunicationOutlookNewHandoffConfirmed,
-            Self::LaunchApplication(_) => Capability::ApplicationLaunchConfirmed,
+            Self::Communication(_) => Capability::DraftPrepareEmailConfirmed,
+            Self::LaunchApplication(_) => Capability::AppLaunchConfirmed,
             Self::DocumentConversion(_) => Capability::DocumentConvertConfirmed,
         }
     }
@@ -3473,17 +3469,17 @@ impl ComputerUseReadiness {
                 ));
             }
             let live_target_matches = match reference.capability {
-                Capability::DesktopUiInspect => {
+                Capability::DesktopInspectUi => {
                     reference.object_ref.object_kind == ObjectKind::DesktopSession
                 }
-                Capability::SpreadsheetLiveInspect | Capability::SpreadsheetLivePatchConfirmed => {
+                Capability::SpreadsheetInspectLive | Capability::SpreadsheetUpdateLiveConfirmed => {
                     reference.object_ref.object_kind == ObjectKind::Range
                 }
-                Capability::DocumentLiveInspect | Capability::DocumentLivePatchConfirmed => {
+                Capability::DocumentInspectLive | Capability::DocumentReplaceLiveBodyConfirmed => {
                     reference.object_ref.object_kind == ObjectKind::Document
                 }
-                Capability::PresentationLiveInspect
-                | Capability::PresentationLivePatchConfirmed => {
+                Capability::PresentationInspectLive
+                | Capability::PresentationUpdateLiveConfirmed => {
                     reference.object_ref.object_kind == ObjectKind::Slide
                 }
                 _ => true,
@@ -3495,16 +3491,16 @@ impl ComputerUseReadiness {
             }
             if matches!(
                 reference.capability,
-                Capability::BrowserPageObserve
-                    | Capability::BrowserPageNavigateConfirmed
-                    | Capability::BrowserInputFallbackConfirmed
+                Capability::BrowserObserve
+                    | Capability::BrowserNavigateConfirmed
+                    | Capability::BrowserInputConfirmed
             ) && reference.object_ref.object_kind != ObjectKind::BrowserSurface
             {
                 return Err(ComputerUseValidationError::InvalidContextReference(
                     "browser capability requires a browser surface object",
                 ));
             }
-            if reference.capability == Capability::CommunicationOutlookNewHandoffConfirmed
+            if reference.capability == Capability::DraftPrepareEmailConfirmed
                 && reference.object_ref.object_kind != ObjectKind::Application
             {
                 return Err(ComputerUseValidationError::InvalidContextReference(
@@ -3801,7 +3797,7 @@ mod tests {
         sealed.validate().expect("bounded raw input plan");
         assert_eq!(
             sealed.actions[0].action.required_capability(),
-            Capability::DesktopInputFallbackConfirmed
+            Capability::DesktopSendRawInputConfirmed
         );
 
         if let ComputerActionKind::RawInput(action) = &mut sealed.actions[0].action {
@@ -4018,7 +4014,7 @@ mod tests {
                 action: UiSemanticAction::Focus
             }
             .required_capability(),
-            Capability::DesktopUiActionConfirmed
+            Capability::DesktopRunUiActionsConfirmed
         );
         assert_eq!(
             ComputerActionKind::File(FilePatchAction::DeleteText {
@@ -4030,7 +4026,7 @@ mod tests {
                 expected_sha256: "a".repeat(64),
             })
             .required_capability(),
-            Capability::FileDeleteConfirmed
+            Capability::FileDeleteTextConfirmed
         );
     }
 
@@ -4072,7 +4068,7 @@ mod tests {
                 ComputerActionKind::SpreadsheetLive(SpreadsheetLivePatchAction::SetCellValue {
                     value: "42".into(),
                 }),
-                Capability::SpreadsheetLivePatchConfirmed,
+                Capability::SpreadsheetUpdateLiveConfirmed,
             ),
             (
                 ComputerUseAdapterKind::IworkPages,
@@ -4080,7 +4076,7 @@ mod tests {
                 ComputerActionKind::DocumentLive(DocumentLivePatchAction::ReplaceBodyText {
                     text: "body".into(),
                 }),
-                Capability::DocumentLivePatchConfirmed,
+                Capability::DocumentReplaceLiveBodyConfirmed,
             ),
             (
                 ComputerUseAdapterKind::IworkKeynote,
@@ -4090,7 +4086,7 @@ mod tests {
                         text: "notes".into(),
                     },
                 ),
-                Capability::PresentationLivePatchConfirmed,
+                Capability::PresentationUpdateLiveConfirmed,
             ),
         ];
         for (adapter_kind, object_kind, action, capability) in cases {
@@ -4262,7 +4258,7 @@ mod tests {
                 root: false,
             },
             capabilities: vec![ComputerUseCapabilityReadiness {
-                capability: Capability::DesktopUiInspect,
+                capability: Capability::DesktopInspectUi,
                 adapter: ComputerUseAdapterRef {
                     kind: ComputerUseAdapterKind::WindowsUia,
                     version: "1".to_string(),
@@ -4306,7 +4302,7 @@ mod tests {
                 root: false,
             },
             capabilities: vec![ComputerUseCapabilityReadiness {
-                capability: Capability::DocumentLiveInspect,
+                capability: Capability::DocumentInspectLive,
                 adapter: ComputerUseAdapterRef {
                     kind: ComputerUseAdapterKind::IworkPages,
                     version: "iwork/v1".into(),
@@ -4316,7 +4312,7 @@ mod tests {
                 reason: None,
             }],
             context_references: vec![ComputerUseContextReference {
-                capability: Capability::DocumentLiveInspect,
+                capability: Capability::DocumentInspectLive,
                 object_ref: document,
             }],
         };
@@ -4378,7 +4374,7 @@ mod tests {
         sealed.validate().unwrap();
         assert_eq!(
             sealed.actions[0].action.required_capability(),
-            Capability::BrowserPageNavigateConfirmed
+            Capability::BrowserNavigateConfirmed
         );
 
         let ComputerActionKind::Browser(request) = &mut sealed.actions[0].action else {
@@ -5052,7 +5048,7 @@ mod relative_path_and_search_tests {
         draft.validate().unwrap();
         assert_eq!(
             draft.actions[0].action.required_capability(),
-            Capability::SkillBundleMaterializeConfirmed
+            Capability::SkillMaterializeBundleConfirmed
         );
 
         let mut bad_draft = draft.clone();

@@ -33,7 +33,7 @@ pub(crate) fn is_built_in_tool(name: &str) -> bool {
         .get_or_init(|| {
             built_in_specs()
                 .map(|spec| spec.name)
-                .chain([crate::skills::LOAD_TOOL.to_string()])
+                .chain([crate::tool_names::SKILL_LOAD.to_string()])
                 .collect()
         })
         .contains(name)
@@ -147,7 +147,7 @@ fn fill_arguments(name: &str, input: &mut Value, canonical: bool) {
             }
         }
     }
-    if matches!(name, "prepare_outlook_draft" | "create_local_message_draft")
+    if matches!(name, "draft_prepare_email" | "draft_create_local")
         && let Some(draft) = input.get_mut("draft").and_then(Value::as_object_mut)
     {
         draft
@@ -165,7 +165,7 @@ pub(crate) fn project_defaults(tool: &mut ToolSpec) {
             required.retain(|key| key != field);
         }
     }
-    if tool.name == "prepare_outlook_draft"
+    if tool.name == "draft_prepare_email"
         && let Some(recipient) = tool
             .parameters_schema
             .pointer_mut("/properties/draft/properties/recipients/items")
@@ -173,12 +173,12 @@ pub(crate) fn project_defaults(tool: &mut ToolSpec) {
     {
         required.retain(|key| key != "display_name");
     }
-    if tool.name == "prepare_outlook_draft"
+    if tool.name == "draft_prepare_email"
         && let Some(draft) = tool.parameters_schema.pointer_mut("/properties/draft")
     {
         remove(draft, "attachment_labels");
     }
-    if tool.name == "create_local_message_draft"
+    if tool.name == "draft_create_local"
         && let Some(required) = tool
             .parameters_schema
             .pointer_mut("/properties/draft/required")
@@ -189,7 +189,7 @@ pub(crate) fn project_defaults(tool: &mut ToolSpec) {
 }
 
 pub(crate) fn project_fixed_arguments(tool: &str, value: &mut Value) {
-    if tool == "prepare_outlook_draft"
+    if tool == "draft_prepare_email"
         && let Some(draft) = value.get_mut("draft").and_then(Value::as_object_mut)
     {
         draft.remove("attachment_labels");
@@ -311,8 +311,8 @@ mod protocol_version_tests {
                 "approved values must survive for {name}"
             );
         }
-        assert!(affected.contains(&crate::exec_tools::EXEC_TOOL_NAME));
-        assert!(affected.contains(&"prepare_outlook_draft"));
+        assert!(affected.contains(&crate::tool_names::COMMAND_RUN));
+        assert!(affected.contains(&"draft_prepare_email"));
         eprintln!(
             "Tools with fixed protocol versions: {}",
             affected.join(", ")
@@ -1036,7 +1036,7 @@ mod tests {
             "properties":{"queries":{"type":"array"},"allow_unfiltered":{"const":true},"io_mode":{"type":"string"}},
             "anyOf":[{"required":["queries"]},{"required":["allow_unfiltered"]}]
         });
-        let error = validate_format_reported("list_applications", &schema, &json!({})).unwrap_err();
+        let error = validate_format_reported("app_list", &schema, &json!({})).unwrap_err();
         assert!(
             error
                 .message
@@ -1056,12 +1056,9 @@ mod tests {
             "{}",
             error.message
         );
-        let error = validate_format_reported(
-            "list_applications",
-            &schema,
-            &json!({"queries":[],"io_mode":null}),
-        )
-        .unwrap_err();
+        let error =
+            validate_format_reported("app_list", &schema, &json!({"queries":[],"io_mode":null}))
+                .unwrap_err();
         assert!(
             error
                 .message
@@ -1073,9 +1070,9 @@ mod tests {
 
     #[test]
     fn file_handle_feedback_names_the_required_field_and_shows_a_valid_example() {
-        let schema = model_schema("delete_text_file");
+        let schema = model_schema("file_delete_text");
         let error =
-            validate_format_reported("delete_text_file", &schema, &json!({"entry_name":"app.js"}))
+            validate_format_reported("file_delete_text", &schema, &json!({"entry_name":"app.js"}))
                 .unwrap_err();
         let message = error.message;
         assert!(
@@ -1101,14 +1098,14 @@ mod tests {
         // delete_text_file is a Provider tool, so loading its details applies.
         assert!(message.contains("indexed discovery entry"));
         // Described feedback is not described twice.
-        assert_eq!(describe_error("read_text_file", &message), message);
+        assert_eq!(describe_error("file_read_text", &message), message);
     }
 
     #[test]
     fn built_in_tool_feedback_does_not_suggest_loading_it() {
-        let schema = model_schema(crate::conversation_attachment::READ_ATTACHMENT_TOOL);
+        let schema = model_schema(crate::tool_names::CONVERSATION_READ_ATTACHMENT);
         let error = validate_format_reported(
-            crate::conversation_attachment::READ_ATTACHMENT_TOOL,
+            crate::tool_names::CONVERSATION_READ_ATTACHMENT,
             &schema,
             &json!({}),
         )
@@ -1134,18 +1131,15 @@ mod tests {
     fn launch_feedback_points_to_the_listed_target_instead_of_a_fixed_kind() {
         let registry = crate::ai_agent::ai_agent_provider_registry();
         let schema = registry
-            .capability_for_tool("launch_application")
+            .capability_for_tool("app_launch")
             .unwrap()
             .tool_spec
             .parameters_schema
             .clone();
-        let error = validate_format_with_schema(
-            "launch_application",
-            &schema,
-            &json!({"queries":["Calculator"]}),
-        )
-        .unwrap_err();
-        assert!(error.contains("copied from list_applications"), "{error}");
+        let error =
+            validate_format_with_schema("app_launch", &schema, &json!({"queries":["Calculator"]}))
+                .unwrap_err();
+        assert!(error.contains("copied from app_list"), "{error}");
         assert!(!error.contains(r#""kind":"executable""#), "{error}");
     }
 
@@ -1178,7 +1172,7 @@ mod tests {
 
     #[test]
     fn final_schemas_hide_derived_fields_and_keep_business_identifiers() {
-        for name in ["cancel_scheduled_task", "preview_computer_action"] {
+        for name in ["schedule_cancel", "desktop_preview_action"] {
             let mut tool = tools()[name].clone();
             crate::ui_model_ids::project_tool(&mut tool);
             let schema = tool.parameters_schema;
@@ -1192,7 +1186,7 @@ mod tests {
             }
         }
         // A subagent task control compares the revision the model read.
-        let mut cancel = tools()["cancel_subagent_task"].clone();
+        let mut cancel = tools()["subagent_manage_task"].clone();
         crate::ui_model_ids::project_tool(&mut cancel);
         assert!(
             cancel
@@ -1200,7 +1194,7 @@ mod tests {
                 .pointer("/properties/expected_revision")
                 .is_some()
         );
-        let mut task = tools()["update_task_status"].clone();
+        let mut task = tools()["plan_update"].clone();
         crate::ui_model_ids::project_tool(&mut task);
         assert!(
             task.parameters_schema
@@ -1329,34 +1323,34 @@ mod tests {
     fn audited_input_defects_and_parameter_combinations_are_rejected_early() {
         let cases = [
             (
-                "read_current_screen",
+                "desktop_capture_screen",
                 json!({"display":"one","window_id":"window"}),
             ),
             (
-                "inspect_desktop_ui",
+                "desktop_inspect_ui",
                 json!({"element_id":"control","element_only":true,"query":"wrong"}),
             ),
-            ("inspect_files", json!({"cursor":"cursor","paginate":false})),
-            ("read_text_file", json!({"entry_name":"notes.txt"})),
+            ("file_list", json!({"cursor":"cursor","paginate":false})),
+            ("file_read_text", json!({"entry_name":"notes.txt"})),
             (
-                "request_scheduled_task",
+                "schedule_request",
                 json!({"kind":"fresh_task","title":"test","prompt":"test","rule":{"kind":"after_confirmation","delay_seconds":10},"time_input":{"timezone":"UTC","reference_date":"2026-10-07","local_time":"08:00:00","rule":{"kind":"once"}}}),
             ),
-            ("wait_subagent_updates", json!({"task_ids":["same","same"]})),
+            ("subagent_wait", json!({"task_ids":["same","same"]})),
             (
-                "create_word_report",
+                "document_create_report",
                 json!({"preview_id":"p","file_name":"report.docx","title":"Report","web_source_ids":["source_id"]}),
             ),
             (
-                "convert_document",
+                "document_convert",
                 json!({"source":{"kind":"artifact_result","file_result_call_id":"result"},"output_name":"report.pdf","conversion":{"kind":"text_to_pdf","pages":[{"start":1,"end":2}]}}),
             ),
             (
-                "launch_application",
+                "app_launch",
                 json!({"target":{"kind":"macos_bundle","value":"/Applications/Test.app"},"cwd":"/tmp","run_as_admin":true}),
             ),
             (
-                "read_conversation_attachment",
+                "conversation_read_attachment",
                 json!({"attachment_id":"part","query":"test","start_line":1}),
             ),
         ];
@@ -1366,10 +1360,10 @@ mod tests {
                 "{name}: {input}"
             );
         }
-        assert!(check(&model_schema("delete_text_file"), &json!({}), "$", 0).is_err());
+        assert!(check(&model_schema("file_delete_text"), &json!({}), "$", 0).is_err());
         assert!(
             check(
-                &model_schema("read_text_file"),
+                &model_schema("file_read_text"),
                 &json!({"file":"f1"}),
                 "$",
                 0
@@ -1378,21 +1372,21 @@ mod tests {
         );
         assert!(
             check(
-                &model_schema("read_text_file"),
+                &model_schema("file_read_text"),
                 &json!({"directory":"d1","relative_path":"src/lib.rs"}),
                 "$",
                 0
             )
             .is_ok()
         );
-        assert!(check(&model_schema("inspect_live_document"), &json!({}), "$", 0).is_ok());
+        assert!(check(&model_schema("document_inspect_live"), &json!({}), "$", 0).is_ok());
         assert_eq!(
-            model_schema("inspect_live_document")["properties"]["max_bytes"]["default"],
+            model_schema("document_inspect_live")["properties"]["max_bytes"]["default"],
             32768
         );
         assert!(
             check(
-                &model_schema("create_word_report"),
+                &model_schema("document_create_report"),
                 &json!({"preview_id":"p","file_name":"报告.docx","title":"报告"}),
                 "$",
                 0
@@ -1405,7 +1399,7 @@ mod tests {
     fn natural_language_limits_count_unicode_and_native_content_keeps_a_byte_limit() {
         let call = crate::chat::ToolCall {
             id: "goal".into(),
-            name: crate::goal_tools::REQUEST_GOAL_TOOL_NAME.into(),
+            name: crate::tool_names::GOAL_REQUEST.into(),
             arguments_json: json!({"goal_text":"目标😀".repeat(3000)}).to_string(),
         };
         validate_format_with_schema(
@@ -1428,7 +1422,7 @@ mod tests {
 
     #[test]
     fn error_examples_use_current_shell_and_maximum_runtime() {
-        let mut tool = tools()["exec_command"].clone();
+        let mut tool = tools()["command_run"].clone();
         crate::ui_model_ids::project_tool(&mut tool);
         tool.parameters_schema["properties"]["shell"]["enum"] = json!(["zsh"]);
         tool.parameters_schema["properties"]["timeout_ms"]["maximum"] = json!(50);
@@ -1452,7 +1446,7 @@ mod tests {
             )
             .is_ok()
         );
-        let outlook = model_schema("prepare_outlook_draft");
+        let outlook = model_schema("draft_prepare_email");
         assert!(
             outlook
                 .pointer("/properties/draft/properties/attachment_labels")
@@ -1484,13 +1478,13 @@ mod tests {
             check(&schema);
         }
         let mut input = json!({"draft":{"recipients":[],"subject":"test","body_plain_text":"test","attachment_labels":[]}});
-        fill_versions("prepare_outlook_draft", &mut input);
+        fill_versions("draft_prepare_email", &mut input);
         assert_eq!(
             input["draft"]["schema_version"],
             desk_agent_protocol::communication::COMMUNICATION_SCHEMA_VERSION
         );
         let mut command = json!({"shell":"bash","command":"pwd","timeout_ms":10000});
-        fill_versions("exec_command", &mut command);
+        fill_versions("command_run", &mut command);
         assert_eq!(
             command["schema_version"],
             desk_agent_protocol::exec::COMMAND_DRAFT_SCHEMA_VERSION
@@ -1501,29 +1495,29 @@ mod tests {
         let input = json!({"shell":"bash","command":"pwd","timeout_ms":10000});
         let original = input.to_string();
         let canonical =
-            crate::permission_tools::canonical_tool_permission_input_json("exec_command", input)
+            crate::permission_tools::canonical_tool_permission_input_json("command_run", input)
                 .unwrap();
         let policy = crate::command_confirmation::test_policy();
         let confirmation = policy.prepare(&canonical, 1).unwrap();
         policy.revalidate(&confirmation, &canonical, 1).unwrap();
         assert!(crate::ui_model_ids::matches_display(
-            "exec_command",
+            "command_run",
             &original,
             &canonical
         ));
         assert!(!crate::ui_model_ids::matches_display(
-            "exec_command",
+            "command_run",
             &original,
             &canonical.replace("pwd", "date")
         ));
-        let error = validate_format("exec_command", &json!({"schema_version":2,"command":"pwd"}))
+        let error = validate_format("command_run", &json!({"schema_version":2,"command":"pwd"}))
             .unwrap_err();
         assert!(error.contains("$.shell"));
         assert!(error.contains("Structural example"));
     }
     #[test]
     fn input_error_explains_required_fields_and_example_without_versions() {
-        let text = describe_error("exec_command", "missing field `shell`");
+        let text = describe_error("command_run", "missing field `shell`");
         assert!(text.contains("missing field `shell`"));
         // timeout_ms depends on the run mode, so it is not a required field;
         // a foreground draft without it is refused with its own reason.
@@ -1533,7 +1527,7 @@ mod tests {
         );
         let missing = desk_agent_protocol::exec::CommandContractError::MissingTimeout.to_string();
         let text = describe_error(
-            "exec_command",
+            "command_run",
             &format!("Invalid exact command input: {missing}"),
         );
         assert!(text.contains("timeout_ms is required for a foreground command"));
@@ -1543,14 +1537,14 @@ mod tests {
 
     #[test]
     fn one_of_missing_discriminator_deduplicates_lists_consts_and_matches_input_variant() {
-        let schema = model_schema("update_text_file");
+        let schema = model_schema("file_update_text");
         let with_edits = json!({
             "file": "f1",
             "change": {
                 "edits": [{"old_text": "a", "new_text": "b"}]
             }
         });
-        let error = validate_format_reported("update_text_file", &schema, &with_edits).unwrap_err();
+        let error = validate_format_reported("file_update_text", &schema, &with_edits).unwrap_err();
         assert!(
             error.message.contains(
                 r#"$.change.kind: missing required field (expected one of "write", "edit")"#
@@ -1577,7 +1571,7 @@ mod tests {
             "change": {}
         });
         let error =
-            validate_format_reported("update_text_file", &schema, &empty_change).unwrap_err();
+            validate_format_reported("file_update_text", &schema, &empty_change).unwrap_err();
         assert!(
             error.message.contains(
                 r#"$.change.kind: missing required field (expected one of "write", "edit")"#
@@ -1610,24 +1604,17 @@ mod tests {
         let tools = crate::ai_agent::data_tools::memory_registry(&Default::default());
         let schema = &tools
             .iter()
-            .find(|tool| tool.name() == crate::ai_agent::data_tools::MANAGE_MEMORIES)
+            .find(|tool| tool.name() == crate::tool_names::MEMORY_MANAGE)
             .unwrap()
             .spec
             .parameters_schema;
 
-        assert!(is_built_in_tool(
-            crate::ai_agent::data_tools::MANAGE_MEMORIES
-        ));
-        assert!(is_built_in_tool(
-            crate::ai_agent::data_tools::SEARCH_CONVERSATIONS
-        ));
+        assert!(is_built_in_tool(crate::tool_names::MEMORY_MANAGE));
+        assert!(is_built_in_tool(crate::tool_names::CONVERSATION_SEARCH));
 
-        let empty_err = validate_format_reported(
-            crate::ai_agent::data_tools::MANAGE_MEMORIES,
-            schema,
-            &json!({}),
-        )
-        .unwrap_err();
+        let empty_err =
+            validate_format_reported(crate::tool_names::MEMORY_MANAGE, schema, &json!({}))
+                .unwrap_err();
         assert!(
             empty_err.message.contains("$.operation"),
             "{}",
@@ -1645,7 +1632,7 @@ mod tests {
         );
 
         let remember_err = validate_format_reported(
-            crate::ai_agent::data_tools::MANAGE_MEMORIES,
+            crate::tool_names::MEMORY_MANAGE,
             schema,
             &json!({"operation": "remember"}),
         )
@@ -1656,7 +1643,7 @@ mod tests {
             remember_err.message
         );
         let remember_content_err = validate_format_reported(
-            crate::ai_agent::data_tools::MANAGE_MEMORIES,
+            crate::tool_names::MEMORY_MANAGE,
             schema,
             &json!({"operation": "remember", "summary": "User preference"}),
         )
@@ -1668,7 +1655,7 @@ mod tests {
         );
 
         let update_err = validate_format_reported(
-            crate::ai_agent::data_tools::MANAGE_MEMORIES,
+            crate::tool_names::MEMORY_MANAGE,
             schema,
             &json!({"operation": "update"}),
         )
@@ -1680,7 +1667,7 @@ mod tests {
         );
 
         let forget_err = validate_format_reported(
-            crate::ai_agent::data_tools::MANAGE_MEMORIES,
+            crate::tool_names::MEMORY_MANAGE,
             schema,
             &json!({"operation": "forget"}),
         )
@@ -1692,26 +1679,26 @@ mod tests {
         );
 
         validate_format_reported(
-            crate::ai_agent::data_tools::MANAGE_MEMORIES,
+            crate::tool_names::MEMORY_MANAGE,
             schema,
             &json!({"operation": "forget", "memory_id": "mem1", "expected_revision": 1, "content": "extra"}),
         )
         .unwrap_err();
 
         validate_format_reported(
-            crate::ai_agent::data_tools::MANAGE_MEMORIES,
+            crate::tool_names::MEMORY_MANAGE,
             schema,
             &json!({"operation": "remember", "summary": "User prefers Rust", "content": "User prefers Rust"}),
         )
         .unwrap();
         validate_format_reported(
-            crate::ai_agent::data_tools::MANAGE_MEMORIES,
+            crate::tool_names::MEMORY_MANAGE,
             schema,
             &json!({"operation": "update", "memory_id": "mem1", "expected_revision": 2, "summary": "User prefers Rust 2024", "content": "User prefers Rust 2024"}),
         )
         .unwrap();
         validate_format_reported(
-            crate::ai_agent::data_tools::MANAGE_MEMORIES,
+            crate::tool_names::MEMORY_MANAGE,
             schema,
             &json!({"operation": "forget", "memory_id": "mem1", "expected_revision": 2}),
         )

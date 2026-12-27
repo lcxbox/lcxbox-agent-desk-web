@@ -13,7 +13,6 @@ use desk_agent_protocol::ai_agent::{
 use desk_diagnose_core::{
     ai_agent::{
         data_access::agent_scope,
-        data_tools,
         history::serialized_tool_response_bytes,
         retrieval_state::{FrozenRetrievalQuery, RetrievalQueryBinding},
     },
@@ -55,7 +54,7 @@ fn calls(session: &PersistedAgentSession, anchor: &str) -> Vec<ToolCall> {
         authority_expires_at_unix_ms: None,
     };
     let query = FrozenRetrievalQuery::query_id(&binding, &logical(0)).unwrap();
-    (0..8).map(|index| ToolCall { id: format!("window-call-{index}"), name: data_tools::READ_CONVERSATION.into(),
+    (0..8).map(|index| ToolCall { id: format!("window-call-{index}"), name: desk_agent_protocol::tool_names::CONVERSATION_READ.into(),
         arguments_json: serde_json::json!({"source_id":anchor,"view":"latest","limit":20,"max_bytes":8192,
             "cursor":if index == 0 { None } else { Some(desk_agent_data_store::history_window::page_cursor(&query, &logical(index-1), false).unwrap().1) }}).to_string() }).collect()
 }
@@ -393,7 +392,7 @@ async fn guessing_an_existing_source_id_in_an_output_does_not_make_it_an_observe
             .await;
             vec![ToolCall {
                 id: "unobserved-read".into(),
-                name: data_tools::READ_CONVERSATION.into(),
+                name: desk_agent_protocol::tool_names::CONVERSATION_READ.into(),
                 arguments_json:
                     serde_json::json!({"source_id":source,"view":"latest","max_bytes":8192})
                         .to_string(),
@@ -431,7 +430,7 @@ async fn guessing_an_existing_source_id_in_an_output_does_not_make_it_an_observe
     assert!(matches!(error, AgentStoreError::SourceUnavailable));
     let error = error.into_agent_error();
     assert!(error.safe_for_model);
-    assert!(error.message.contains("search_conversations"));
+    assert!(error.message.contains("conversation_search"));
     assert_eq!(
         query_row::Entity::find()
             .count(&frame.store.db)

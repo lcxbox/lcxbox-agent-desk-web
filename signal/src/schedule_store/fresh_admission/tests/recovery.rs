@@ -80,17 +80,17 @@ async fn an_expired_fresh_run_closes_its_refused_service_and_task_tools() {
         let calls = [
             (
                 "service",
-                desk_diagnose_core::command_confirmation::COMMAND_TOOL,
+                desk_agent_protocol::tool_names::COMMAND_RUN,
                 r#"{"shell":"bash","command":"npm run dev","run_in_background":true}"#,
             ),
             (
                 "read",
-                desk_diagnose_core::wait_tools::READ_TASK_OUTPUT_TOOL_NAME,
+                desk_agent_protocol::tool_names::COMMAND_READ_OUTPUT,
                 r#"{"background_task_id":"ex_finished"}"#,
             ),
             (
                 "stop",
-                desk_diagnose_core::wait_tools::STOP_TASK_TOOL_NAME,
+                desk_agent_protocol::tool_names::COMMAND_STOP,
                 r#"{"background_task_id":"ex_finished"}"#,
             ),
         ];

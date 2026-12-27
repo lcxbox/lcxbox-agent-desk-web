@@ -263,9 +263,7 @@ async fn optimized(maximum: usize, overhead: usize, batches: &[(usize, usize)], 
         if ready.view.tools.needs_history() {
             request.tools.push(
                 reg.iter()
-                    .find(|t| {
-                        t.name() == crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME
-                    })
+                    .find(|t| t.name() == crate::tool_names::CONVERSATION_LOAD_HISTORY)
                     .unwrap()
                     .spec
                     .clone(),
@@ -329,7 +327,7 @@ async fn optimized(maximum: usize, overhead: usize, batches: &[(usize, usize)], 
     };
     let mut call = ToolCall {
         id: "recall".into(),
-        name: "load_conversation_history".into(),
+        name: "conversation_load_history".into(),
         arguments_json: json!({"result_message_id":id,"field":"body","max_bytes":128}).to_string(),
     };
     let read = |call: &ToolCall| {
@@ -460,9 +458,7 @@ async fn ui_fifty_observations(maximum: usize, folded: bool) {
         assemble_context_request,
         pressure::{sync_projection, try_fit},
     };
-    use crate::conversation_history::{
-        LOAD_CONVERSATION_HISTORY_TOOL_NAME, conversation_history_tool_registry,
-    };
+    use crate::conversation_history::conversation_history_tool_registry;
     use crate::model_context::{
         tool_history::{Accepted, Replay},
         ui_latest::tests::{batch, folded_batch},
@@ -564,7 +560,7 @@ async fn ui_fifty_observations(maximum: usize, folded: bool) {
         request
             .tools
             .iter()
-            .filter(|s| s.name == LOAD_CONVERSATION_HISTORY_TOOL_NAME)
+            .filter(|s| s.name == crate::tool_names::CONVERSATION_LOAD_HISTORY)
             .count(),
         1
     );

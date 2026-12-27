@@ -175,7 +175,7 @@ fn native_waits_cover_decisions_approvals_releases_and_subagent_waits() {
             "",
             vec![crate::chat::ToolCallRef {
                 id: "released".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: "{}".into(),
             }],
         ));

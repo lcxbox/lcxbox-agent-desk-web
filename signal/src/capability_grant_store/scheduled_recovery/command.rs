@@ -321,7 +321,7 @@ async fn validate_command_origin_on(
     let origin = payload.command_origin.as_ref().ok_or_else(invalid)?;
     origin.validate().map_err(|_| invalid())?;
     if outbox.computer_binding_json.is_some()
-        || payload.tool_name != desk_diagnose_core::command_confirmation::COMMAND_TOOL
+        || payload.tool_name != desk_agent_protocol::tool_names::COMMAND_RUN
         || origin.tool_name != payload.tool_name
         || origin.provider_id != payload.provider_id
         || (history.is_none()

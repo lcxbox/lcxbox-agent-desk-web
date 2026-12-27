@@ -58,7 +58,7 @@ pub fn review_exact_input(
     let canonical = canonical
         .filter(|text| text.len() <= crate::dynamic_run::MAX_PERMISSION_EXACT_INPUT_BYTES)?;
     let (operation, id, expected_sha256, change) = match tool {
-        UPDATE_TEXT_TOOL => {
+        crate::tool_names::FILE_UPDATE_TEXT => {
             let args: UpdateArgs = serde_json::from_str(canonical).ok()?;
             if !valid_change(&args.change) {
                 return None;
@@ -70,7 +70,7 @@ pub fn review_exact_input(
                 Some(args.change),
             )
         }
-        DELETE_TEXT_TOOL => {
+        crate::tool_names::FILE_DELETE_TEXT => {
             let args: DeleteArgs = serde_json::from_str(canonical).ok()?;
             (
                 TextFileMutationOperation::Delete,
@@ -114,13 +114,19 @@ mod tests {
         crate::file_handles::tests::read(&mut session, "read-call", "old", &file);
         let edits = json!([{"old_text":"old","new_text":"new","replace_all":false}]);
         let input=json!({"directory_request_id":"directory","file_result_call_id":"read-call","expected_sha256":format!("{:x}",Sha256::digest(b"old")),"change":{"kind":"edit","edits":edits}}).to_string();
-        let projection = review_exact_input(UPDATE_TEXT_TOOL, Some(&input), &session.conversation)
-            .unwrap()
-            .projection();
+        let projection = review_exact_input(
+            crate::tool_names::FILE_UPDATE_TEXT,
+            Some(&input),
+            &session.conversation,
+        )
+        .unwrap()
+        .projection();
         assert_eq!(
             projection,
             json!({"file_name":"notes.txt","operation":"update","edits":edits})
         );
-        assert!(review_exact_input(UPDATE_TEXT_TOOL, Some(&input), &[]).is_none());
+        assert!(
+            review_exact_input(crate::tool_names::FILE_UPDATE_TEXT, Some(&input), &[]).is_none()
+        );
     }
 }

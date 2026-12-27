@@ -52,7 +52,7 @@ pub(super) fn sync_history_spec(
     registry: &[RegisteredTool],
     expose: bool,
 ) -> bool {
-    let name = crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME;
+    let name = crate::tool_names::CONVERSATION_LOAD_HISTORY;
     let present = request.tools.iter().any(|spec| spec.name == name);
     if !expose {
         request.tools.retain(|spec| spec.name != name);
@@ -75,7 +75,7 @@ pub(super) fn sync_history_tool(
     can_load: bool,
     tool_spec_bytes: usize,
 ) -> Result<usize, AgentError> {
-    let history_tool_name = crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME;
+    let history_tool_name = crate::tool_names::CONVERSATION_LOAD_HISTORY;
     let expose = needs_history && can_load;
     let tools_changed = sync_history_spec(request, registry, expose);
     if !expose {
@@ -378,7 +378,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             && entry.origin == desk_agent_protocol::ai_agent::skill::SkillOrigin::AiAuthored
     });
     if !has_personal_ai_skill {
-        exposed.retain(|tool| tool.name() != crate::skills::authoring::REMOVE_TOOL);
+        exposed.retain(|tool| tool.name() != crate::tool_names::SKILL_PROPOSE_REMOVAL);
     }
     let can_cancel_schedule = session.scheduled_self_management()
         || session.ui_references.has_prefix("sc")
@@ -389,7 +389,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             })
         });
     if !can_cancel_schedule {
-        exposed.retain(|tool| tool.name() != crate::schedule::management_tools::CANCEL);
+        exposed.retain(|tool| tool.name() != crate::tool_names::SCHEDULE_CANCEL);
     }
     let policy_read_names = if planning_goal.is_some() {
         Vec::new()
@@ -561,7 +561,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
     if !allow_device_reads {
         // A goal may consume the owner's material without making any other
         // device tool available to its planning model.
-        selected_reads.retain(|(tool, _)| tool.name() == terminal_input::TOOL);
+        selected_reads.retain(|(tool, _)| tool.name() == crate::tool_names::TERMINAL_READ_OUTPUT);
     }
     if let Some(inventory) = step_inventory.as_mut() {
         for (tool, _) in &selected_reads {
@@ -598,7 +598,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
         .then(|| crate::directory_tools::selected_tool(session, &request_devices))
         .flatten();
     if session.uses_request_device_tools() {
-        exposed.retain(|candidate| candidate.name() != crate::directory_tools::REQUEST_DIRECTORY);
+        exposed.retain(|candidate| candidate.name() != crate::tool_names::DIRECTORY_REQUEST);
     }
     if let Some(tool) = &selected_directory {
         exposed.push(tool);
@@ -690,11 +690,10 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 || (self_managed_schedule
                     && matches!(
                         name,
-                        crate::schedule::management_tools::LIST
-                            | crate::schedule::management_tools::CANCEL
+                        crate::tool_names::SCHEDULE_LIST | crate::tool_names::SCHEDULE_CANCEL
                     ))
                 || (active_delegation && crate::subagent::tools::effect(name).is_some())
-                || (planning_goal_pin && name == crate::goal_tools::REQUEST_GOAL_TOOL_NAME);
+                || (planning_goal_pin && name == crate::tool_names::GOAL_REQUEST);
             let shown = proactively_pinned
                 || session
                     .capability_disclosure
@@ -996,7 +995,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
         entry.policy_key == pinned_context.key()
             && (entry.checkpoint.is_some() || entry.tools.needs_history())
     }) {
-        let history = crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME;
+        let history = crate::tool_names::CONVERSATION_LOAD_HISTORY;
         exposed.retain(|tool| tool.name() != history);
         recoverable.retain(|tool| tool.name() != history);
     }
@@ -1011,12 +1010,11 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
         })
         || session.ui_references.has_attachment_aliases();
     if terminal_input_selected {
-        recoverable.retain(|tool| tool.name() != terminal_input::TOOL);
+        recoverable.retain(|tool| tool.name() != crate::tool_names::TERMINAL_READ_OUTPUT);
     }
     if !has_session_attachments {
-        recoverable
-            .retain(|tool| tool.name() != crate::conversation_attachment::READ_ATTACHMENT_TOOL);
-        exposed.retain(|tool| tool.name() != crate::conversation_attachment::READ_ATTACHMENT_TOOL);
+        recoverable.retain(|tool| tool.name() != crate::tool_names::CONVERSATION_READ_ATTACHMENT);
+        exposed.retain(|tool| tool.name() != crate::tool_names::CONVERSATION_READ_ATTACHMENT);
     }
     let require_tool_choice = goal_control_only;
     exposed.sort_by_key(|tool| tool.name());
@@ -1031,18 +1029,20 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             && terminal_input::owns(deps, &released.tool_call_id)
             && let Some(tool) = selected_reads
                 .iter()
-                .find(|(tool, callable)| tool.name() == terminal_input::TOOL && *callable)
+                .find(|(tool, callable)| {
+                    tool.name() == crate::tool_names::TERMINAL_READ_OUTPUT && *callable
+                })
                 .map(|(tool, _)| tool)
                 .or_else(|| {
                     deps.registry.iter().find(|tool| {
                         !session.uses_request_device_tools()
-                            && tool.name() == terminal_input::TOOL
+                            && tool.name() == crate::tool_names::TERMINAL_READ_OUTPUT
                             && tool.has_device_capability(&session.scope_snapshot.granted)
                     })
                 })
             && !exposed
                 .iter()
-                .any(|tool| tool.name() == terminal_input::TOOL)
+                .any(|tool| tool.name() == crate::tool_names::TERMINAL_READ_OUTPUT)
         {
             exposed.push(tool);
         }
@@ -1101,11 +1101,11 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
         return Ok(PhaseResult::Complete(Some(outcome)));
     }
     if terminal_input_selected {
-        exposed.retain(|tool| tool.name() != terminal_input::TOOL);
-        permission_candidates.retain(|tool| tool.name() != terminal_input::TOOL);
-        raw_provider_exposed.retain(|tool| tool.name() != terminal_input::TOOL);
+        exposed.retain(|tool| tool.name() != crate::tool_names::TERMINAL_READ_OUTPUT);
+        permission_candidates.retain(|tool| tool.name() != crate::tool_names::TERMINAL_READ_OUTPUT);
+        raw_provider_exposed.retain(|tool| tool.name() != crate::tool_names::TERMINAL_READ_OUTPUT);
         if let Some(inventory) = &mut step_inventory {
-            inventory.retain(|item| item.tool_name != terminal_input::TOOL);
+            inventory.retain(|item| item.tool_name != crate::tool_names::TERMINAL_READ_OUTPUT);
         }
     }
     let missing = close_untracked_unanswered_calls(session)?;
@@ -1136,7 +1136,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
     let owned_deferred_builtins = eligible_deferred_builtins;
     let mut owned_exposed = exposed.into_iter().cloned().collect::<Vec<_>>();
     if terminal_input_selected {
-        selected_reads.retain(|(tool, _)| tool.name() != terminal_input::TOOL);
+        selected_reads.retain(|(tool, _)| tool.name() != crate::tool_names::TERMINAL_READ_OUTPUT);
     }
     let prompt: PromptPhase<'a> = crate::future::phase(|| async move {
         let exposed = owned_exposed.iter().collect::<Vec<_>>();
@@ -1147,9 +1147,9 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             && crate::native_tools::enabled(
                 session,
                 &pinned_context,
-                exposed.iter().any(|tool| {
-                    tool.name() == crate::capability_disclosure::LOAD_CAPABILITY_DETAILS_TOOL_NAME
-                }),
+                exposed
+                    .iter()
+                    .any(|tool| tool.name() == crate::tool_names::DESCRIBE_TOOLS),
             );
         let search = native
             && pinned_context.wire_protocol
@@ -1199,7 +1199,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
         }
         if exposed
             .iter()
-            .any(|tool| tool.name() == crate::schedule::proposal::REQUEST_SCHEDULE)
+            .any(|tool| tool.name() == crate::tool_names::SCHEDULE_REQUEST)
         {
             crate::runtime_context::append(
                 &mut system_prompt,
@@ -1379,7 +1379,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
         } else if crate::owner_question::planning_reply(session) {
             messages.push(ChatMessage::public_system(
                 format!("owner-goal-adjustment-{turn_id}"),
-                "The owner has replied to your adjustment question. If their reply changes the goal itself, propose the complete revised goal with request_goal. If it only clarifies how to proceed, acknowledge it briefly in ordinary text and the existing goal will resume.",
+                "The owner has replied to your adjustment question. If their reply changes the goal itself, propose the complete revised goal with goal_request. If it only clarifies how to proceed, acknowledge it briefly in ordinary text and the existing goal will resume.",
             ));
         }
         if session.surface == AgentSessionSurface::AiAgent
@@ -1401,8 +1401,8 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     .any(|tool| tool.name() == name)
             };
             let recommendations = crate::skills::Recommendations {
-                issue_read: available(crate::external_tools::TOOL_NAME),
-                issue_reply: available(crate::issue_reply::PREPARE_TOOL_NAME),
+                issue_read: available(crate::tool_names::ISSUE_READ),
+                issue_reply: available(crate::tool_names::ISSUE_PREPARE_REPLY),
                 web_devices: request_devices
                     .iter()
                     .filter(|device| {
@@ -1469,7 +1469,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             );
             let mut marker_text = if session.agent_role.subagent().is_some() {
                 format!(
-                    "RUNTIME SUBAGENT WATERMARK (server authoritative): latest_input_seq={}. Your input is the main agent's tasks and messages, newest last; a permission bridge does not replace them. Keep working through your unfinished tasks and record their states with update_assigned_task. Request your own permissions when necessary.",
+                    "RUNTIME SUBAGENT WATERMARK (server authoritative): latest_input_seq={}. Your input is the main agent's tasks and messages, newest last; a permission bridge does not replace them. Keep working through your unfinished tasks and record their states with subagent_report. Request your own permissions when necessary.",
                     session.latest_input_seq
                 )
             } else if matches!(
@@ -1484,7 +1484,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 )
             } else {
                 format!(
-                    "RUNTIME INPUT WATERMARK (server authoritative): input_revision={} latest_input_seq={}. The newest user message overrides conflicts. Stop superseded work. Continue the task or answer; repeat update_task_status only for material progress.",
+                    "RUNTIME INPUT WATERMARK (server authoritative): input_revision={} latest_input_seq={}. The newest user message overrides conflicts. Stop superseded work. Continue the task or answer; repeat plan_update only for material progress.",
                     session.input_revision, session.latest_input_seq
                 )
             };
@@ -1952,7 +1952,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 "authority": "server_completed_goal_hint",
                 "goal_id": goal.goal_id,
                 "completion_event_seq": goal.checkpoint.as_ref().map(|checkpoint| checkpoint.event_seq),
-                "instruction": "If the owner's current request says this completed goal is unfinished, use this goal_id as previous_completed_goal_id in request_goal. Propose the full remaining goal text. This hint does not reopen the goal or grant device authority. The prior result body is only available through the separately authorized conversation history."
+                "instruction": "If the owner's current request says this completed goal is unfinished, use this goal_id as previous_completed_goal_id in goal_request. Propose the full remaining goal text. This hint does not reopen the goal or grant device authority. The prior result body is only available through the separately authorized conversation history."
             }).to_string();
                 let parent =
                     crate::permission_resume::latest_user_requirement(&session.conversation)
@@ -1966,7 +1966,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             }
             if state.goal_correction_attempted {
                 let marker_id = format!("goal-control-correction-{turn_id}");
-                let marker_text = "The preceding answer did not end this goal segment. Call control_goal now with a factual continue, wait, complete, or blocked decision using exactly decision and message. Do not call a device tool in this response.";
+                let marker_text = "The preceding answer did not end this goal segment. Call goal_control now with a factual continue, wait, complete, or blocked decision using exactly decision and message. Do not call a device tool in this response.";
                 let parent =
                     crate::permission_resume::latest_user_requirement(&session.conversation)
                         .and_then(|message| message.data_envelope.as_ref());
@@ -2089,7 +2089,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                 Some(0)
                             } else {
                                 Some(state.repeats.remaining(
-                                    crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME,
+                                    crate::tool_names::CONVERSATION_LOAD_HISTORY,
                                     deps.max_same_tool_per_turn,
                                 ))
                             },
@@ -3058,8 +3058,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         let passed = match correction.reason {
                             ProtocolCorrectionReason::GoalControlMissing => {
                                 turn.tool_calls.len() == 1
-                                    && turn.tool_calls[0].name
-                                        == crate::goal_tools::CONTROL_GOAL_TOOL_NAME
+                                    && turn.tool_calls[0].name == crate::tool_names::GOAL_CONTROL
                             }
                             _ => true,
                         };
@@ -3338,11 +3337,11 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
 
                                 if let Some(targets) = forget_targets {
                                     let prior_invocations = state.repeats.add(
-                                        crate::ai_agent::data_tools::MANAGE_MEMORIES,
+                                        crate::tool_names::MEMORY_MANAGE,
                                         turn.tool_calls.len(),
                                     );
                                     let originally_exposed = exposed.iter().any(|tool| {
-                                        tool.name() == crate::ai_agent::data_tools::MANAGE_MEMORIES
+                                        tool.name() == crate::tool_names::MEMORY_MANAGE
                                     });
                                     return crate::future::phase(|| {
                                         agent_data::dispatch_forget(
@@ -3362,11 +3361,9 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
 
                                 if turn.tool_calls.len() != 1
                                     && turn.tool_calls.iter().any(|call| {
-                                        call.name == crate::owner_question::TOOL
-                                            || call.name
-                                                == crate::goal_tools::CONTROL_GOAL_TOOL_NAME
-                                            || call.name
-                                                == crate::goal_tools::REQUEST_GOAL_TOOL_NAME
+                                        call.name == crate::tool_names::ASK_USER
+                                            || call.name == crate::tool_names::GOAL_CONTROL
+                                            || call.name == crate::tool_names::GOAL_REQUEST
                                     })
                                 {
                                     for call in &turn.tool_calls {
@@ -3505,7 +3502,7 @@ pub(super) fn collect_recalled_history_ids(
             Some(env) => {
                 env.provenance.source_provider_id == crate::dynamic_run::RUN_CONTROL_PROVIDER_ID
                     && env.provenance.source_tool_name
-                        == crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME
+                        == crate::tool_names::CONVERSATION_LOAD_HISTORY
             }
             None => message.tool_call_id.as_deref().is_some_and(|call_id| {
                 messages.iter().any(|caller| {
@@ -3513,8 +3510,7 @@ pub(super) fn collect_recalled_history_ids(
                         && caller.role == ChatRole::Assistant
                         && caller.tool_calls.iter().any(|call| {
                             call.id == call_id
-                                && call.name
-                                    == crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME
+                                && call.name == crate::tool_names::CONVERSATION_LOAD_HISTORY
                         })
                 })
             }),

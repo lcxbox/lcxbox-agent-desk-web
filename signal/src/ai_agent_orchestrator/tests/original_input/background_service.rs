@@ -321,7 +321,7 @@ async fn read_task_output_reads_the_running_tail_and_then_the_stored_result() {
         ..Default::default()
     };
     let (read, action) = tokio::join!(
-        tools.read_task_output(&host.session, &task.exec_request_id, 1024),
+        tools.command_read_output(&host.session, &task.exec_request_id, 1024),
         answer_control(&host, &mut device, ExecState::Running, None, Some(tail))
     );
     assert_eq!(action, ExecControlAction::ReadOutput { max_bytes: 1024 });
@@ -331,7 +331,7 @@ async fn read_task_output_reads_the_running_tail_and_then_the_stored_result() {
     assert_eq!(content["stdout"], "VITE ready on :5173\n");
     assert_eq!(content["stdout_total_bytes"], 4096);
     let envelope = read.data_envelope.unwrap();
-    assert_eq!(envelope.provenance.source_tool_name, "exec_command");
+    assert_eq!(envelope.provenance.source_tool_name, "command_run");
     assert_eq!(
         envelope.allowed_destinations,
         vec![host.destination.clone()]
@@ -344,7 +344,7 @@ async fn read_task_output_reads_the_running_tail_and_then_the_stored_result() {
     // A running answer without a tail (the worker did not answer in time)
     // is not an empty output: the model is told to read again.
     let (read, _) = tokio::join!(
-        tools.read_task_output(&host.session, &task.exec_request_id, 1024),
+        tools.command_read_output(&host.session, &task.exec_request_id, 1024),
         answer_control(&host, &mut device, ExecState::Running, None, None)
     );
     let error = read.unwrap_err();
@@ -360,7 +360,7 @@ async fn read_task_output_reads_the_running_tail_and_then_the_stored_result() {
     };
     let error = host
         .tools(other)
-        .read_task_output(&host.session, &task.exec_request_id, 1024)
+        .command_read_output(&host.session, &task.exec_request_id, 1024)
         .await
         .unwrap_err();
     assert!(error.safe_for_model && error.message.contains("not available"));
@@ -368,7 +368,7 @@ async fn read_task_output_reads_the_running_tail_and_then_the_stored_result() {
     // The device reports the command finished without its result; the host
     // asks its state, settles the stored result and answers with its tail.
     let (read, ()) = tokio::join!(
-        tools.read_task_output(&host.session, &task.exec_request_id, 8),
+        tools.command_read_output(&host.session, &task.exec_request_id, 8),
         async {
             answer_control(&host, &mut device, ExecState::Terminal, None, None).await;
             assert_eq!(
@@ -396,7 +396,7 @@ async fn read_task_output_reads_the_running_tail_and_then_the_stored_result() {
     assert_eq!(settled.status, crate::agent_exec_store::STATUS_DONE);
     // Reading the full stored output returns the original receipt and acks delivery cleanly.
     let full = tools
-        .read_task_output(&host.session, &task.exec_request_id, 1024)
+        .command_read_output(&host.session, &task.exec_request_id, 1024)
         .await
         .unwrap();
     let full_json: serde_json::Value = serde_json::from_str(&full.output.content).unwrap();
@@ -439,7 +439,7 @@ async fn read_task_output_reads_the_running_tail_and_then_the_stored_result() {
         .unwrap();
     for id in ["other-task", "missing-task"] {
         let error = tools
-            .read_task_output(&host.session, id, 1024)
+            .command_read_output(&host.session, id, 1024)
             .await
             .unwrap_err();
         assert!(
@@ -447,7 +447,7 @@ async fn read_task_output_reads_the_running_tail_and_then_the_stored_result() {
                 .message
                 .contains("not name a command of this conversation")
         );
-        let error = tools.stop_task(&host.session, id).await.unwrap_err();
+        let error = tools.command_stop(&host.session, id).await.unwrap_err();
         assert!(
             error
                 .message
@@ -475,7 +475,7 @@ async fn stop_task_returns_the_settled_result_under_its_delivery_id() {
         host.connections.clone().into_inner(),
     );
     let (stopped, ()) = tokio::join!(
-        tools.stop_task(&host.session, &task.exec_request_id),
+        tools.command_stop(&host.session, &task.exec_request_id),
         async {
             // The stop is durable before the scan picks it up.
             while task_of(&host).await.cancel_requested_at.is_none() {
@@ -535,7 +535,7 @@ async fn stop_task_returns_the_settled_result_under_its_delivery_id() {
     );
     // An ended task cannot be stopped again.
     let error = tools
-        .stop_task(&host.session, &task.exec_request_id)
+        .command_stop(&host.session, &task.exec_request_id)
         .await
         .unwrap_err();
     assert!(error.message.contains("already ended"), "{}", error.message);
@@ -556,7 +556,9 @@ async fn stop_task_reports_a_requested_stop_when_the_device_is_offline() {
     host.connections.write().await.remove(CONNECTION);
     let task = task_of(&host).await;
     assert!(matches!(
-        tools.stop_task(&host.session, &task.exec_request_id).await,
+        tools
+            .command_stop(&host.session, &task.exec_request_id)
+            .await,
         Ok(StopTaskOutcome::StopRequested)
     ));
     let task = task_of(&host).await;
@@ -846,12 +848,12 @@ async fn task_tools_refuse_a_device_outside_the_current_request() {
         .bind_agent_request_targets(vec!["another-device".into()])
         .unwrap();
     let error = tools
-        .read_task_output(&later, &task.exec_request_id, 1024)
+        .command_read_output(&later, &task.exec_request_id, 1024)
         .await
         .unwrap_err();
     assert!(error.message.contains("outside"), "{}", error.message);
     let error = tools
-        .stop_task(&later, &task.exec_request_id)
+        .command_stop(&later, &task.exec_request_id)
         .await
         .unwrap_err();
     assert!(error.message.contains("outside"), "{}", error.message);
@@ -887,7 +889,7 @@ async fn a_stale_turn_cannot_stop_a_service() {
         .unwrap();
 
     let error = tools
-        .stop_task(&host.session, &task.exec_request_id)
+        .command_stop(&host.session, &task.exec_request_id)
         .await
         .unwrap_err();
     assert!(error.message.contains("not requested"), "{}", error.message);
@@ -920,7 +922,7 @@ async fn a_turn_whose_lease_expired_cannot_stop_a_service() {
         .await
         .unwrap();
     let error = tools
-        .stop_task(&host.session, &task.exec_request_id)
+        .command_stop(&host.session, &task.exec_request_id)
         .await
         .unwrap_err();
     assert!(error.message.contains("not requested"), "{}", error.message);
@@ -941,7 +943,9 @@ async fn a_turn_whose_lease_expired_cannot_stop_a_service() {
         .unwrap();
     host.connections.write().await.remove(CONNECTION);
     assert!(matches!(
-        tools.stop_task(&host.session, &task.exec_request_id).await,
+        tools
+            .command_stop(&host.session, &task.exec_request_id)
+            .await,
         Ok(StopTaskOutcome::StopRequested)
     ));
     assert!(task_of(&host).await.cancel_requested_at.is_some());
@@ -974,13 +978,13 @@ async fn an_active_wait_reports_an_unknown_command_under_its_own_identity() {
         .bind_agent_request_targets(vec!["another-device".into()])
         .unwrap();
     let error = tools
-        .wait_for_task(&later, &task.exec_request_id, &task.execution_generation)
+        .background_wait_task(&later, &task.exec_request_id, &task.execution_generation)
         .await
         .unwrap_err();
     assert!(error.message.contains("outside"), "{}", error.message);
 
     let outcome = tools
-        .wait_for_task(
+        .background_wait_task(
             &host.session,
             &task.exec_request_id,
             &task.execution_generation,
@@ -1039,7 +1043,7 @@ async fn an_active_wait_rechecks_the_device_membership_before_returning_a_result
         }])
         .unwrap();
     let (outcome, ()) = tokio::join!(
-        tools.wait_for_task(&later, &task.exec_request_id, &task.execution_generation),
+        tools.background_wait_task(&later, &task.exec_request_id, &task.execution_generation),
         async {
             // The wait has admitted the device and polls the running command.
             tokio::time::sleep(std::time::Duration::from_millis(600)).await;
@@ -1099,7 +1103,7 @@ async fn a_wait_rechecks_the_device_membership_after_the_device_answers() {
         }])
         .unwrap();
     let (outcome, action) = tokio::join!(
-        tools.wait_for_task(&later, &task.exec_request_id, &task.execution_generation),
+        tools.background_wait_task(&later, &task.exec_request_id, &task.execution_generation),
         async {
             // The wait's deadline query reaches the device.
             let frame = receive_device_frame_from(&mut device).await;

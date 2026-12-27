@@ -859,7 +859,7 @@ mod tests {
                 adapter: None,
             },
             scope: AgentScope {
-                granted: vec![Capability::SystemInfo, Capability::ProcessList],
+                granted: vec![Capability::SystemReadInfo, Capability::SystemListProcesses],
                 expires_at: None,
                 policy_name: None,
             },
@@ -1269,7 +1269,7 @@ mod tests {
         );
         let events = sink.events.lock().unwrap();
         let collected = &events[1];
-        assert_eq!(collected.capability.as_deref(), Some("system.info"));
+        assert_eq!(collected.capability.as_deref(), Some("system.read.info"));
         assert_eq!(collected.result, "ok");
         assert!(collected.duration_ms.is_some());
         assert_eq!(collected.request_id, "req-1");

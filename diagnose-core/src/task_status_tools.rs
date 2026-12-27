@@ -17,8 +17,6 @@ use crate::dynamic_run::{
 };
 use crate::registry::{RegisteredTool, ToolEffect};
 
-pub const UPDATE_TASK_STATUS_TOOL_NAME: &str = "update_task_status";
-
 /// Result of validating and applying an `update_task_status` call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuiltTaskStatusUpdate {
@@ -60,7 +58,7 @@ struct TaskStatusUpdateItem {
 fn invalid(detail: impl std::fmt::Display) -> AgentError {
     AgentError {
         kind: AgentErrorKind::InvalidInput,
-        message: format!("invalid update_task_status arguments: {detail}"),
+        message: format!("invalid plan_update arguments: {detail}"),
         retryable: false,
         safe_for_model: true,
         error_code: None,
@@ -79,7 +77,7 @@ fn validate_item_id_chars(item_id: &str) -> Result<(), AgentError> {
 pub fn task_status_tool_registry() -> Vec<RegisteredTool> {
     vec![RegisteredTool {
         spec: ToolSpec {
-            name: UPDATE_TASK_STATUS_TOOL_NAME.into(),
+            name: crate::tool_names::PLAN_UPDATE.into(),
             description: "Update the user-visible task status assessment for this run. Use stable item_id values across updates. Omit merge (or set merge=false) to replace the whole list with description required on every item. Set merge=true to patch only changed items by item_id while keeping untouched items, omitted descriptions, and omitted notes; pass note=null to clear a note. Set finalize=true only on the single final update together with your final answer text when all items are done, skipped, or blocked (empty items rejected). This is an AI assessment only: it cannot authorize, execute, or prove durable work complete.".into(),
             parameters_schema: json!({
                 "type": "object",
@@ -130,7 +128,7 @@ pub fn build_task_status_projection(
     updated_at: String,
     step_id: String,
 ) -> Result<BuiltTaskStatusUpdate, AgentError> {
-    if call.name != UPDATE_TASK_STATUS_TOOL_NAME {
+    if call.name != crate::tool_names::PLAN_UPDATE {
         return Err(invalid(format!("unexpected tool `{}`", call.name)));
     }
     let params: TaskStatusUpdateParams =
@@ -247,7 +245,7 @@ mod tests {
     fn call(arguments_json: &str) -> ToolCall {
         ToolCall {
             id: "call-1".into(),
-            name: UPDATE_TASK_STATUS_TOOL_NAME.into(),
+            name: crate::tool_names::PLAN_UPDATE.into(),
             arguments_json: arguments_json.into(),
         }
     }

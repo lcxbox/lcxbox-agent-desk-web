@@ -17,7 +17,7 @@ async fn actual_authorizer_snapshot_records_original_export_sources_and_does_not
         .await
         .unwrap();
     crate::db::initialize_schema(&db).await.unwrap();
-    let tool = desk_diagnose_core::web_research::WEB_FETCH_TOOL_NAME;
+    let tool = desk_agent_protocol::tool_names::WEB_FETCH_PAGE;
     let result = ToolRunOutput {
         ui_retirements: vec![],
         directory_registration: false,

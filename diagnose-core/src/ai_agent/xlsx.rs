@@ -1,11 +1,9 @@
 //! File-backed document inspection and create-new copy tools.
 use super::*;
 pub const PROVIDER_ID: &str = "spreadsheet.copy";
-pub const INSPECT_CAPABILITY_ID: &str = "spreadsheet.copy.inspect";
-pub const PATCH_CAPABILITY_ID: &str = "spreadsheet.copy.patch";
+pub const INSPECT_CAPABILITY_ID: &str = "spreadsheet.inspect.cell";
+pub const PATCH_CAPABILITY_ID: &str = "spreadsheet.update.copy";
 pub const ADAPTER_ID: &str = "file.xlsx";
-pub const INSPECT_TOOL: &str = "inspect_spreadsheet_cell";
-pub const PATCH_TOOL: &str = "patch_spreadsheet_copy";
 pub(super) const READINESS_IDENTITIES: [(&str, &str, &str, &str); 1] = [(
     PROVIDER_ID,
     INSPECT_CAPABILITY_ID,
@@ -32,9 +30,9 @@ fn default_inspect_bytes() -> u32 {
 }
 pub(super) fn inspect_tool() -> RegisteredTool {
     let mut tool = batch_inspect_tool(
-        INSPECT_TOOL,
-        "Read one explicitly named worksheet and canonical A1 cell from exactly one XLSX or single-file Numbers document without opening an application. Use inspect_spreadsheets first if the worksheet name is unknown. No native path, source token, active document or Live session is accepted. Value is JSON stored evidence (presence, type, literal text/value); formula caches are omitted and formulas are not calculated. Only XLSX supports copy edits. Numbers requires a single table on that sheet and an existing scalar cell.",
-        Capability::SpreadsheetCopyInspect,
+        crate::tool_names::SPREADSHEET_INSPECT_CELL,
+        "Read one explicitly named worksheet and canonical A1 cell from exactly one XLSX or single-file Numbers document without opening an application. Use spreadsheet_inspect_files first if the worksheet name is unknown. No native path, source token, active document or Live session is accepted. Value is JSON stored evidence (presence, type, literal text/value); formula caches are omitted and formulas are not calculated. Only XLSX supports copy edits. Numbers requires a single table on that sheet and an existing scalar cell.",
+        Capability::SpreadsheetInspectCell,
     );
     tool.spec.parameters_schema = serde_json::json!({
         "type":"object", "additionalProperties":false,
@@ -49,9 +47,9 @@ pub(super) fn inspect_tool() -> RegisteredTool {
 }
 pub(super) fn patch_tool() -> RegisteredTool {
     let mut tool = spreadsheet_live_patch_tool();
-    tool.required_device_capability = Some(Capability::SpreadsheetCopyPatchConfirmed);
-    tool.spec.name = PATCH_TOOL.into();
-    tool.spec.description = "Update exactly one fresh range returned by inspect_spreadsheet_cell and create a new XLSX in the owner-approved output directory. set_cell_value writes literal text without numeric, date or formula coercion; set_cell_formula uses the restricted formula policy. Read first, then supply the entire target/output/action. Never overwrite or operate on the user's active workbook. Formula results require current-run calculation and independent file readback before publication.".into();
+    tool.required_device_capability = Some(Capability::SpreadsheetUpdateCopyConfirmed);
+    tool.spec.name = crate::tool_names::SPREADSHEET_UPDATE_COPY.into();
+    tool.spec.description = "Update exactly one fresh range returned by spreadsheet_inspect_cell and create a new XLSX in the owner-approved output directory. set_cell_value writes literal text without numeric, date or formula coercion; set_cell_formula uses the restricted formula policy. Read first, then supply the entire target/output/action. Never overwrite or operate on the user's active workbook. Formula results require current-run calculation and independent file readback before publication.".into();
     tool.spec.parameters_schema["properties"]["output"] = batch_output_schema("xlsx");
     tool.spec.parameters_schema["required"] = json!(["target", "output", "action"]);
     let actions = tool.spec.parameters_schema["properties"]["action"]["oneOf"]
@@ -80,7 +78,7 @@ pub(super) fn provider() -> ProviderDescriptor {
         crate::tool_exposure::ExposureRequirement::NoAttachment,
         PROVIDER_ID,
         INSPECT_CAPABILITY_ID,
-        "agent.capability.spreadsheetCopyInspect",
+        "agent.capability.spreadsheet_inspect_cell",
         vec![ADAPTER_ID.into()],
         ExecutionLocality::Edge,
         CapabilityEffect::ReadFile,
@@ -95,7 +93,7 @@ pub(super) fn provider() -> ProviderDescriptor {
         crate::tool_exposure::ExposureRequirement::NoAttachment,
         PROVIDER_ID,
         PATCH_CAPABILITY_ID,
-        "agent.capability.spreadsheetCopyPatch",
+        "agent.capability.spreadsheet_update_copy",
         vec![ADAPTER_ID.into()],
         ExecutionLocality::Edge,
         CapabilityEffect::WriteArtifact,

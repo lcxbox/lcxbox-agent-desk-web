@@ -260,7 +260,7 @@ pub fn classify_provider_call(
         && matches!(
             build_read_operation(call)?,
             (
-                Capability::ProcessList,
+                Capability::SystemListProcesses,
                 OperationInput::ReadContext(ReadContextInput {
                     kind: ContextKind::ProcessList(desk_agent_protocol::ProcessListParams {
                         include_command_line: true,

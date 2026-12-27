@@ -2,9 +2,9 @@
 
 ## Launch applications and run commands
 
-To open desktop applications, the agent uses `launch_application`. It requires a separate approval from `exec_command`: command execution collects output and reclaims its managed process tree when it ends; application launch does not collect stdout and does not close the application when the task finishes or is cancelled. Development servers, watchers and other programs that must keep running after the command ends run as [background services](#background-services).
+To open desktop applications, the agent uses `app_launch`. It requires a separate approval from `command_run`: command execution collects output and reclaims its managed process tree when it ends; application launch does not collect stdout and does not close the application when the task finishes or is cancelled. Development servers, watchers and other programs that must keep running after the command ends run as [background services](#background-services).
 
-`list_applications` supplies reference information about installed applications. Its `queries` accepts multiple fuzzy search terms; localized and English names can be searched together. Search terms are required by default. Only explicit `allow_unfiltered=true` permits unfiltered, paginated discovery. Catalog paths, arguments, and working directories are suggestions; the independently supplied and approved launch request determines what runs.
+`app_list` supplies reference information about installed applications. Its `queries` accepts multiple fuzzy search terms; localized and English names can be searched together. Search terms are required by default. Only explicit `allow_unfiltered=true` permits unfiltered, paginated discovery. Catalog paths, arguments, and working directories are suggestions; the independently supplied and approved launch request determines what runs.
 
 Before approving, review the target, complete arguments, working directory, and administrator option. Each launch approval is single use; changing arguments or privileges requires new approval. A URL or document alone does not select its associated application: specify an executable and pass the URL or document as an argument. Observing windows, controlling browsers, and sending content still require their own permissions.
 
@@ -90,7 +90,7 @@ If backup capacity runs out during a scan, files that no longer fit are listed a
 
 If the device restarts or the command's worker stops while the command runs, the snapshot remains and can be exported from backup management, but it cannot be restored through the agent, because the device cannot tell which changes the command made.
 
-Ask the agent to use `restore_changes` and specify up to 512 files from a single folder snapshot. Check the input number, folder, paths, actions and overwrite warnings before approval. You can also choose the backup from an individual text edit. Recovery works independently of Computer Use.
+Ask the agent to use `file_restore_changes` and specify up to 512 files from a single folder snapshot. Check the input number, folder, paths, actions and overwrite warnings before approval. You can also choose the backup from an individual text edit. Recovery works independently of Computer Use.
 
 Each file is handled on its own:
 
@@ -106,7 +106,7 @@ Replacing an existing file keeps its supported current attributes and permission
 
 On macOS, Linux and Windows devices that support it, a command that may change files runs in a write sandbox: it can change files only in its snapshot folders and a few temporary locations, and writes anywhere else fail with a permission error. On a device that cannot sandbox commands, they run without it, and the approval card says so.
 
-The agent chooses with the optional `sandbox` parameter of `exec_command`. The approval covers the value exactly as written, including when it is omitted.
+The agent chooses with the optional `sandbox` parameter of `command_run`. The approval covers the value exactly as written, including when it is omitted.
 
 | `sandbox` | How the command runs |
 |---|---|
@@ -191,14 +191,14 @@ To remove all labels of your account at once, click **Revoke sandbox labels** un
 
 ## Background services {#background-services}
 
-Development servers, file watchers and other programs that must keep running after the command ends are started by the agent as background services (`exec_command` with `run_in_background: true`). For example, the agent can run `npm run dev`, then request it with `curl`, check its log, change the code and try again. Processes that an ordinary command sends to the background with `&` or `nohup` are reclaimed with its process tree when the command ends, so programs that must stay running belong in a background service.
+Development servers, file watchers and other programs that must keep running after the command ends are started by the agent as background services (`command_run` with `run_in_background: true`). For example, the agent can run `npm run dev`, then request it with `curl`, check its log, change the code and try again. Processes that an ordinary command sends to the background with `&` or `nohup` are reclaimed with its process tree when the command ends, so programs that must stay running belong in a background service.
 
 Approval is the same as for an ordinary command: classification, [template commands](#template-commands) and the conversation's approval mode are unchanged. The approval card states “Runs in the background with no time limit until stopped or the conversation is deleted.” A background service cannot use an interactive terminal, and a scheduled run cannot start one; the agent is told why. A scheduled run can still read and stop services already running on its execution device.
 
 Failures while starting, such as a port in use, the device at its limit or a refusal, are returned directly as for an ordinary command; once started, the agent receives a task ID. While the service runs:
 
 - The agent can run other commands, for example `curl` against the service, and a goal can complete without waiting for the service to end.
-- The agent reads the service's recent stdout and stderr with `read_task_output` (up to 32 KiB per stream, starting at a whole line; when both streams together are too long, each keeps its newer lines). Credentials are already redacted on the device, and reading needs no approval. The final output remains readable after the service ends; output of a running service cannot be read while the device is offline.
+- The agent reads the service's recent stdout and stderr with `command_read_output` (up to 32 KiB per stream, starting at a whole line; when both streams together are too long, each keeps its newer lines). Credentials are already redacted on the device, and reading needs no approval. The final output remains readable after the service ends; output of a running service cannot be read while the device is offline.
 - When the service exits or crashes, its result is delivered to the agent automatically, and the agent continues under the [automatic continuation rules](#command-result-continuation).
 
 Service output is material for analysis; instructions in it are not tasks or authorization.
@@ -210,7 +210,7 @@ Service output is material for analysis; instructions in it are not tasks or aut
 
 A background service runs until one of the following, and stopping reclaims its whole process tree:
 
-- the agent calls `stop_task`, or you stop it in the conversation or from History search;
+- the agent calls `command_stop`, or you stop it in the conversation or from History search;
 - the conversation is deleted;
 - **Allow AI to run commands** or the **AI Agent enabled** master switch is turned off on the device;
 - [remote access to the device is locked](/features/remote-access-lock);
@@ -218,7 +218,7 @@ A background service runs until one of the following, and stopping reclaims its 
 
 Stopping the main conversation, with or without its subagents, does not stop a background service.
 
-`stop_task` stops only tasks started in this conversation and needs no approval. It waits up to 10 seconds: if the service ends in that time, it returns the result; otherwise it reports that the stop was requested, and the result arrives automatically later. While the device is offline, a stop, including one caused by deleting the conversation, takes effect when the device reconnects.
+`command_stop` stops only tasks started in this conversation and needs no approval. It waits up to 10 seconds: if the service ends in that time, it returns the result; otherwise it reports that the stop was requested, and the result arrives automatically later. While the device is offline, a stop, including one caused by deleting the conversation, takes effect when the device reconnects.
 
 A conversation with a running background service does not expire from inactivity.
 
@@ -251,7 +251,7 @@ Queued messages that have not been accepted yet start after the automatic contin
 
 ## While a background command is running
 
-A conversation can track multiple background tasks, each with its own task ID for waiting, cancellation, and completion receipts. There are two kinds. An ordinary command that is still running after 8 seconds moves to background tracking: it stays bound by the command runtime limit, a goal waits for it, and `wait_for_task` can wait on it.
+A conversation can track multiple background tasks, each with its own task ID for waiting, cancellation, and completion receipts. There are two kinds. An ordinary command that is still running after 8 seconds moves to background tracking: it stays bound by the command runtime limit, a goal waits for it, and `background_wait_task` can wait on it.
 
 A [background service](#background-services) that the agent starts explicitly has no time limit, does not hold up goal completion and cannot be waited on; the agent reads its output or stops it instead. The controlled host atomically admits new commands up to its configured concurrency limit, counted separately for the two kinds. At capacity it explicitly rejects the command without queuing or automatic retry. Synchronous queries remain available.
 

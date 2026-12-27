@@ -142,7 +142,7 @@ fn build_with(
 }
 
 fn selection() -> ContextSelectionClaim {
-    build(&["desktop.ui.inspect".into()], Some(&readiness()), true).unwrap()
+    build(&["desktop.inspect.ui".into()], Some(&readiness()), true).unwrap()
 }
 
 fn session() -> PersistedAgentSession {
@@ -166,14 +166,14 @@ fn session() -> PersistedAgentSession {
 fn desktop_selection_has_no_reference_deadline_and_grants_no_authority() {
     let mut readiness = readiness();
     readiness.context_references = vec![ComputerUseContextReference {
-        capability: Capability::DesktopUiInspect,
+        capability: Capability::DesktopInspectUi,
         object_ref: ObjectRef {
             token: "session".into(),
             snapshot_id: "worker".into(),
             object_kind: ObjectKind::DesktopSession,
         },
     }];
-    let selection = build(&["desktop.ui.inspect".into()], Some(&readiness), true).unwrap();
+    let selection = build(&["desktop.inspect.ui".into()], Some(&readiness), true).unwrap();
     assert_eq!(selection.candidates[0].expires_at_unix_ms, u64::MAX);
     let mut session = session();
     reconcile_live_context(&mut session, "device-1", &selection).unwrap();
@@ -212,7 +212,7 @@ fn live_metadata_preserves_the_selection_beyond_the_front_document_deadline() {
     let mut readiness = readiness();
     let reference_expiry = "2026-08-31T00:05:00Z";
     readiness.context_references = vec![ComputerUseContextReference {
-        capability: Capability::PresentationLiveInspect,
+        capability: Capability::PresentationInspectLive,
         object_ref: ObjectRef {
             token: "keynote-token".into(),
             snapshot_id: "keynote-snapshot".into(),
@@ -288,7 +288,7 @@ fn worker_change_replaces_live_metadata_without_rebinding_the_old_reference() {
     let original = session.context_attachments[0].clone();
     let mut current = readiness();
     current.interactive_session_incarnation = "worker-2".into();
-    let mut next = build(&["desktop.ui.inspect".into()], Some(&current), true).unwrap();
+    let mut next = build(&["desktop.inspect.ui".into()], Some(&current), true).unwrap();
     next.candidates[0].attachment_id = "replacement".into();
     next.candidates[0].client_request_id = "replacement-request".into();
     reconcile_live_context(&mut session, "device-1", &next).unwrap();
@@ -317,7 +317,7 @@ fn screen_is_ephemeral_and_invalid_or_unready_context_is_rejected() {
     )
     .unwrap();
     assert!(screen.candidates.is_empty());
-    let ids = ["desktop.ui.inspect".into()];
+    let ids = ["desktop.inspect.ui".into()];
     assert!(build(&ids, None, true).is_err());
     assert!(build(&ids, Some(&readiness()), false).is_err());
     let mut expired = readiness();
@@ -334,10 +334,10 @@ fn screen_is_ephemeral_and_invalid_or_unready_context_is_rejected() {
 #[test]
 fn a_resume_skips_unready_reads_but_keeps_them_selected() {
     let ids = vec![
-        "desktop.ui.inspect".to_string(),
-        "desktop.session.inspect".to_string(),
+        "desktop.inspect.ui".to_string(),
+        "desktop.inspect.session".to_string(),
     ];
-    let session_unready = |id: &str| id != "desktop.session.inspect";
+    let session_unready = |id: &str| id != "desktop.inspect.session";
     assert!(build_with(&ids, Some(&readiness()), session_unready, false).is_err());
 
     let claim = build_with(&ids, Some(&readiness()), session_unready, true).unwrap();
@@ -345,13 +345,13 @@ fn a_resume_skips_unready_reads_but_keeps_them_selected() {
     assert_eq!(claim.candidates.len(), 1);
     assert_eq!(
         claim.candidates[0].object_ref.source_capability_id,
-        "desktop.ui.inspect"
+        "desktop.inspect.ui"
     );
     assert_eq!(
         unready_selected_capabilities(
             &[CapabilityAvailability {
                 provider_id: "p".into(),
-                capability_id: "desktop.ui.inspect".into(),
+                capability_id: "desktop.inspect.ui".into(),
                 tool_name: "inspect".into(),
                 compiled: true,
                 enabled: true,
@@ -361,7 +361,7 @@ fn a_resume_skips_unready_reads_but_keeps_them_selected() {
             }],
             &ids
         ),
-        vec!["desktop.session.inspect".to_string()]
+        vec!["desktop.inspect.session".to_string()]
     );
 
     // Nothing ready and no readiness at all: the resume still proceeds.
@@ -376,7 +376,7 @@ fn a_resume_skips_unready_reads_but_keeps_them_selected() {
 fn an_unready_read_in_a_resume_is_marked_unavailable_not_detached() {
     let mut session = session();
     reconcile_live_context(&mut session, "device-1", &selection()).unwrap();
-    let ids = vec!["desktop.ui.inspect".to_string()];
+    let ids = vec!["desktop.inspect.ui".to_string()];
     let during_uac = build_with(&ids, Some(&readiness()), |_| false, true).unwrap();
     assert!(reconcile_live_context(&mut session, "device-1", &during_uac).unwrap());
     assert_eq!(session.context_attachments.len(), 1);
@@ -401,7 +401,7 @@ fn durable_selection_validation_rejects_screen_unknown_and_duplicate_ids() {
     for ids in [
         vec![crate::ai_agent::CURRENT_SCREEN_CAPABILITY_ID.into()],
         vec!["unknown".into()],
-        vec!["desktop.ui.inspect".into(), "desktop.ui.inspect".into()],
+        vec!["desktop.inspect.ui".into(), "desktop.inspect.ui".into()],
     ] {
         update.selected_capability_ids = ids;
         assert!(validate_durable_update(&update).is_err());
@@ -445,8 +445,8 @@ fn explicit_selection_for_a_changed_model_keeps_old_metadata_immutable() {
 fn desktop_selection_without_context_references_survives_readiness_deadline() {
     let selection = build(
         &[
-            "desktop.ui.inspect".into(),
-            "desktop.session.inspect".into(),
+            "desktop.inspect.ui".into(),
+            "desktop.inspect.session".into(),
         ],
         Some(&readiness()),
         true,

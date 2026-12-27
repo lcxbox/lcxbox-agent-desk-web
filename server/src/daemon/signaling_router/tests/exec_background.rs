@@ -28,7 +28,7 @@ async fn background_ctx() -> (
         settings.ai_policy.max_background_executions = 1;
     }
     ctx.inbound_authz = Some(authz_block(
-        vec![Capability::ShellExecConfirmed],
+        vec![Capability::CommandRunConfirmed],
         vec![],
         desk_agent_protocol::RiskLevel::High,
     ));

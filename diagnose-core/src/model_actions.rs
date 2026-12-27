@@ -7,10 +7,13 @@ fn invalid() -> AgentError {
 }
 
 pub(crate) fn resolve(tool: &str, value: &mut Value) -> Result<(), AgentError> {
-    if !matches!(tool, "execute_ui_actions" | "send_background_input") {
+    if !matches!(
+        tool,
+        "desktop_run_ui_actions" | "desktop_send_background_input"
+    ) {
         return Ok(());
     }
-    visit(value, tool == "send_background_input", true)
+    visit(value, tool == "desktop_send_background_input", true)
 }
 
 fn visit(value: &mut Value, background: bool, restore: bool) -> Result<(), AgentError> {
@@ -93,15 +96,18 @@ fn visit(value: &mut Value, background: bool, restore: bool) -> Result<(), Agent
 }
 
 pub(crate) fn project_arguments(tool: &str, value: &mut Value) {
-    if matches!(tool, "execute_ui_actions" | "send_background_input") {
-        let _ = visit(value, tool == "send_background_input", false);
+    if matches!(
+        tool,
+        "desktop_run_ui_actions" | "desktop_send_background_input"
+    ) {
+        let _ = visit(value, tool == "desktop_send_background_input", false);
     }
 }
 
 pub(crate) fn project_tool(tool: &mut crate::chat::ToolSpec) {
     if !matches!(
         tool.name.as_str(),
-        "execute_ui_actions" | "send_background_input"
+        "desktop_run_ui_actions" | "desktop_send_background_input"
     ) {
         return;
     }
@@ -147,7 +153,7 @@ pub(crate) fn project_tool(tool: &mut crate::chat::ToolSpec) {
     }
     project(
         &mut tool.parameters_schema,
-        tool.name == "send_background_input",
+        tool.name == "desktop_send_background_input",
     );
     tool.description.push_str(" Prefer semantic scroll direction=up/down/left/right or background direction=up/down with positive amount. Semantic amount is 1 (small) or 2 (large) increments; background amount is window pixels and still requires position. Numeric axes remain available for diagonal movement; never combine them with direction/amount.");
 }
@@ -157,9 +163,9 @@ mod tests {
     use super::*;
     #[test]
     fn directions_roundtrip_without_changing_native_units() {
-        for tool in ["execute_ui_actions", "send_background_input"] {
+        for tool in ["desktop_run_ui_actions", "desktop_send_background_input"] {
             for direction in ["up", "down", "left", "right"] {
-                let background = tool == "send_background_input";
+                let background = tool == "desktop_send_background_input";
                 if background && matches!(direction, "left" | "right") {
                     continue;
                 }
@@ -188,6 +194,6 @@ mod tests {
         }
         let mut mixed =
             json!({"kind":"scroll","direction":"down","amount":300,"vertical_pixels":-300});
-        assert!(resolve("send_background_input", &mut mixed).is_err());
+        assert!(resolve("desktop_send_background_input", &mut mixed).is_err());
     }
 }

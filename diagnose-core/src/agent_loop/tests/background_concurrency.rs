@@ -3,10 +3,10 @@ use super::*;
 #[tokio::test]
 async fn multiple_dispatches_in_one_turn_preserve_ids_and_allow_sync_queries() {
     let sess = MemSession::default();
-    let mut first = tool_use("c1", "exec_command");
+    let mut first = tool_use("c1", "command_run");
     first.tool_calls.push(ToolCall {
         id: "c2".into(),
-        name: "exec_command".into(),
+        name: "command_run".into(),
         arguments_json: r#"{"shell":"bash","command":"pwd","timeout_ms":10000}"#.into(),
     });
     let model = ScriptModel {
@@ -20,8 +20,8 @@ async fn multiple_dispatches_in_one_turn_preserve_ids_and_allow_sync_queries() {
         ExecOutcome::Dispatched(b.clone()),
     ]);
     let reg = vec![
-        mutating_tool("exec_command", Capability::ShellExecConfirmed),
-        read_tool("read_sys", Capability::SystemInfo),
+        mutating_tool("command_run", Capability::CommandRunConfirmed),
+        read_tool("read_sys", Capability::SystemReadInfo),
     ];
     let clock = || "t".to_string();
     let mut sink = Collector(Rc::new(RefCell::new(String::new())));
@@ -64,7 +64,7 @@ async fn wait_selects_second_task_and_keeps_first_running() {
             [
                 tool_use_args(
                     "wait-b",
-                    "wait_for_task",
+                    "background_wait_task",
                     r#"{"background_task_id":"task-b"}"#,
                 ),
                 answer("done"),

@@ -10,11 +10,11 @@ use desk_agent_protocol::{
         history::AgentHistoryCoverage, memory::MemorySearchResult, source::SourceReadPurpose,
     },
     data_lineage::{DataEnvelope, DestinationIdentity},
+    tool_names::MEMORY_SEARCH,
 };
 use desk_diagnose_core::{
     ai_agent::{
         data_access::AgentDataToolAccess,
-        data_tools::SEARCH_MEMORIES,
         history::RetrievalCallKind,
         read_projection::request_sha256,
         seam::{AgentDataCall, AgentDataReadUse},
@@ -59,7 +59,7 @@ impl Frame {
         let destination = super::model_sources::destination("model");
         let call = ToolCall {
             id: "lookup".into(),
-            name: SEARCH_MEMORIES.into(),
+            name: MEMORY_SEARCH.into(),
             arguments_json: "{\"queries\":[\"preference\"]}".into(),
         };
         let model = ModelEgressPolicy {

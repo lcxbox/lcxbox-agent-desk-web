@@ -1,8 +1,8 @@
 use super::*;
 use crate::{
     ai_agent::{
-        data_tools, history::RetrievalCallKind, retrieval_response::ToolReplyBudget,
-        seam::AgentReadRoot, test_support::personal_session,
+        history::RetrievalCallKind, retrieval_response::ToolReplyBudget, seam::AgentReadRoot,
+        test_support::personal_session,
     },
     chat::{ChatMessage, ModelTurn, StopReason, ToolCall},
     model_egress::ModelEgressPolicy,
@@ -268,7 +268,7 @@ fn search(sources: &[AgentDataReadUse]) -> String {
 #[test]
 fn prepared_reads_bind_exact_returned_roots_complete_shared_dependencies_and_the_actual_model() {
     let fixture = Fixture::new(
-        data_tools::SEARCH_CONVERSATIONS,
+        crate::tool_names::CONVERSATION_SEARCH,
         "{\"queries\":[\"report\"]}",
         RetrievalCallKind::Relevance,
     );
@@ -319,7 +319,7 @@ fn prepared_reads_bind_exact_returned_roots_complete_shared_dependencies_and_the
 #[test]
 fn source_purpose_and_preparation_deadlines_are_never_renewed_from_a_retry_clock() {
     let mut fixture = Fixture::new(
-        data_tools::SEARCH_CONVERSATIONS,
+        crate::tool_names::CONVERSATION_SEARCH,
         "{\"queries\":[\"report\"]}",
         RetrievalCallKind::Relevance,
     );
@@ -391,7 +391,7 @@ fn source_purpose_and_preparation_deadlines_are_never_renewed_from_a_retry_clock
 #[test]
 fn mismatched_arguments_accounting_classes_producers_and_destinations_cannot_prepare_a_read() {
     let mut fixture = Fixture::new(
-        data_tools::SEARCH_CONVERSATIONS,
+        crate::tool_names::CONVERSATION_SEARCH,
         "{\"queries\":[\"report\"]}",
         RetrievalCallKind::Read,
     );
@@ -409,7 +409,7 @@ fn mismatched_arguments_accounting_classes_producers_and_destinations_cannot_pre
         .is_err()
     );
     fixture = Fixture::new(
-        data_tools::SEARCH_CONVERSATIONS,
+        crate::tool_names::CONVERSATION_SEARCH,
         "{\"queries\":[\"report\"]}",
         RetrievalCallKind::Relevance,
     );
@@ -453,7 +453,7 @@ fn mismatched_arguments_accounting_classes_producers_and_destinations_cannot_pre
 #[test]
 fn result_ids_hashes_and_actual_output_roots_cannot_be_fabricated_or_padded_with_omitted_sources() {
     let fixture = Fixture::new(
-        data_tools::SEARCH_CONVERSATIONS,
+        crate::tool_names::CONVERSATION_SEARCH,
         "{\"queries\":[\"report\"]}",
         RetrievalCallKind::Relevance,
     );
@@ -487,7 +487,7 @@ fn result_ids_hashes_and_actual_output_roots_cannot_be_fabricated_or_padded_with
 #[test]
 fn dependency_conflicts_and_current_control_or_feature_changes_fail_closed() {
     let mut fixture = Fixture::new(
-        data_tools::SEARCH_CONVERSATIONS,
+        crate::tool_names::CONVERSATION_SEARCH,
         "{\"queries\":[\"report\"]}",
         RetrievalCallKind::Relevance,
     );
@@ -542,7 +542,7 @@ fn original_window_content_and_self_reported_bytes_must_match_the_retained_full_
     let source = native_ids::fixture_source_id(&"A");
     let arguments = serde_json::json!({"source_id":source,"max_bytes":32768}).to_string();
     let fixture = Fixture::new(
-        data_tools::READ_CONVERSATION,
+        crate::tool_names::CONVERSATION_READ,
         &arguments,
         RetrievalCallKind::Read,
     );
@@ -601,7 +601,7 @@ fn a_window_keeps_its_original_anchor_as_a_constraint_without_claiming_its_body_
     let arguments =
         serde_json::json!({"source_id":source,"view":"latest","max_bytes":32768}).to_string();
     let fixture = Fixture::new(
-        data_tools::READ_CONVERSATION,
+        crate::tool_names::CONVERSATION_READ,
         &arguments,
         RetrievalCallKind::Read,
     );
@@ -724,14 +724,14 @@ fn a_window_keeps_its_original_anchor_as_a_constraint_without_claiming_its_body_
         .is_err()
     );
     let mut relabeled = proof;
-    relabeled.tool_name = data_tools::SEARCH_CONVERSATIONS.into();
+    relabeled.tool_name = crate::tool_names::CONVERSATION_SEARCH.into();
     assert!(relabeled.validate().is_err());
 }
 
 #[test]
 fn search_results_cannot_add_a_hidden_window_decision_anchor() {
     let fixture = Fixture::new(
-        data_tools::SEARCH_CONVERSATIONS,
+        crate::tool_names::CONVERSATION_SEARCH,
         "{\"queries\":[\"report\"]}",
         RetrievalCallKind::Relevance,
     );
@@ -755,7 +755,7 @@ fn search_results_cannot_add_a_hidden_window_decision_anchor() {
 fn an_empty_native_inventory_names_its_exact_source_and_cannot_hide_extra_read_roots() {
     use crate::ai_agent::native_history::NativeHistorySnapshot;
     let fixture = Fixture::new(
-        data_tools::SEARCH_CONVERSATIONS,
+        crate::tool_names::CONVERSATION_SEARCH,
         "{\"queries\":[\"report\"]}",
         RetrievalCallKind::Relevance,
     );
@@ -830,7 +830,7 @@ fn retained_native_state_families_bind_each_original_observation_and_reject_unli
     };
     use desk_agent_protocol::ai_agent::source::{AgentSourceRef, SourceRefRole};
     let fixture = Fixture::new(
-        data_tools::SEARCH_CONVERSATIONS,
+        crate::tool_names::CONVERSATION_SEARCH,
         "{\"queries\":[\"report\"]}",
         RetrievalCallKind::Relevance,
     );
@@ -908,7 +908,7 @@ fn retained_native_state_families_bind_each_original_observation_and_reject_unli
 fn configured_unused_lifetime_is_frozen_and_consumption_retains_original_source_lifetime() {
     for ttl in [60_000, 3_600_000] {
         let mut fixture = Fixture::new(
-            data_tools::SEARCH_CONVERSATIONS,
+            crate::tool_names::CONVERSATION_SEARCH,
             "{\"queries\":[\"report\"]}",
             RetrievalCallKind::Relevance,
         );
@@ -951,8 +951,8 @@ fn read_memories_claims_enforce_disjoint_union_and_body_read_purpose() {
     let m2 = native_ids::stable(Kind::Memory, &"rm-2");
     let m3 = native_ids::stable(Kind::Memory, &"rm-3");
     let fixture = Fixture::new(
-        data_tools::READ_MEMORIES,
-        &serde_json::json!({ "memory_ids": [m1, m2, m3] }).to_string(),
+        crate::tool_names::MEMORY_READ,
+        &serde_json::json!({ "target": "current", "memory_ids": [m1, m2, m3] }).to_string(),
         RetrievalCallKind::Read,
     );
     let src_id = native_ids::fixture_source_id(&"rm-src-1");

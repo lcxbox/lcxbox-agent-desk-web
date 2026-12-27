@@ -2,7 +2,7 @@ use super::*;
 use crate::session::{ActionIdentity, WorkKind};
 use serde_json::json;
 
-const UI: &str = "execute_ui_actions";
+const UI: &str = "desktop_run_ui_actions";
 const NOW: &str = "2026-06-20T00:00:09Z";
 
 fn observed_session() -> PersistedAgentSession {
@@ -17,7 +17,7 @@ fn observed_session() -> PersistedAgentSession {
         "",
         vec![ToolCallRef {
             id: "observe".into(),
-            name: "inspect_desktop_ui".into(),
+            name: "desktop_inspect_ui".into(),
             arguments_json: r#"{"query":"Name"}"#.into(),
         }],
     ));
@@ -71,7 +71,7 @@ fn completed(id: &str, body: serde_json::Value, failed: bool) -> ExecOutcome {
             lease_token: 1,
         },
         tool_call_id: id.into(),
-        provider_id: "desktop.ui.action".into(),
+        provider_id: "desktop.ui_action".into(),
         tool_name: UI.into(),
         source_object_id: format!("device:{id}"),
         source_envelope_ids: vec!["original-input".into()],
@@ -164,8 +164,8 @@ async fn accepted_checks_gate_only_the_issuing_groups_writes_and_reach_the_next_
         };
         let scripted = tools(results);
         let registry = vec![
-            mutating_tool(UI, Capability::ShellExecConfirmed),
-            read_tool("read_sys", Capability::SystemInfo),
+            mutating_tool(UI, Capability::CommandRunConfirmed),
+            read_tool("read_sys", Capability::SystemReadInfo),
         ];
         let result = run_agent_turn(
             &exec_deps(&session, &model, &scripted, &registry, &|| NOW.into()),
@@ -286,7 +286,7 @@ fn late_checks_do_not_restore_redacted_or_unrelated_results() {
                     .as_mut()
                     .unwrap()
                     .provenance
-                    .source_tool_name = "send_background_input".into()
+                    .source_tool_name = "desktop_send_background_input".into()
             }
             "different-call" => copy.tool_call_id = Some("wait".into()),
             "placeholder" => copy.text = "[historical reference]".into(),
@@ -383,8 +383,8 @@ async fn resuming_a_read_after_an_unconfirmed_write_never_runs_a_preapproved_sav
     };
     let scripted = tools(vec![]);
     let registry = vec![
-        mutating_tool(UI, Capability::ShellExecConfirmed),
-        read_tool("read_sys", Capability::SystemInfo),
+        mutating_tool(UI, Capability::CommandRunConfirmed),
+        read_tool("read_sys", Capability::SystemReadInfo),
     ];
     let result = resume_agent_turn(
         &exec_deps(&store, &model, &scripted, &registry, &|| NOW.into()),
@@ -448,7 +448,7 @@ async fn a_three_field_batch_needs_no_separate_read_or_extra_model_round() {
     ]));
     receipt["completed_steps"] = json!(3);
     let scripted = tools(vec![completed("fields", receipt.clone(), false)]);
-    let registry = vec![mutating_tool(UI, Capability::ShellExecConfirmed)];
+    let registry = vec![mutating_tool(UI, Capability::CommandRunConfirmed)];
     run_agent_turn(
         &exec_deps(&session, &model, &scripted, &registry, &|| NOW.into()),
         exec_claim(),
@@ -481,7 +481,7 @@ async fn unsupported_second_step_runs_nothing_and_only_repeats_visible_actions()
         let mut initial = observed_session();
         let history = &mut initial.conversation;
         let mut source = crate::result_model_ids::test_fixtures::evidence(
-            "inspect_desktop_ui",
+            "desktop_inspect_ui",
             "observe",
             json!({"query":"Name"}),
             serde_json::from_str(&history[1].text).unwrap(),
@@ -531,7 +531,7 @@ async fn unsupported_second_step_runs_nothing_and_only_repeats_visible_actions()
             requests: Rc::default(),
         };
         let scripted = tools(vec![]);
-        let registry = vec![mutating_tool(UI, Capability::ShellExecConfirmed)];
+        let registry = vec![mutating_tool(UI, Capability::CommandRunConfirmed)];
         let result = run_agent_turn(
             &exec_deps(&session, &model, &scripted, &registry, &|| NOW.into()),
             exec_claim(),

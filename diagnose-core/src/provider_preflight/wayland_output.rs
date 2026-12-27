@@ -23,7 +23,9 @@ pub fn wayland_output_input_from_call(
         target: ObjectRef,
         action: WaylandOutputInputAction,
     }
-    if call.name != crate::ai_agent::linux::OUTPUT_TOOL || call.arguments_json.len() > 64 * 1024 {
+    if call.name != crate::tool_names::DESKTOP_SEND_OUTPUT_INPUT
+        || call.arguments_json.len() > 64 * 1024
+    {
         return Err(unavailable());
     }
     let input: Input = serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
@@ -88,7 +90,7 @@ impl WaylandOutputInputPreflight {
             surface,
             ProductSurface::OssPersonalOwner | ProductSurface::ManagerPersonalOwner
         ) || !capability.wire.surfaces.contains(&surface)
-            || capability.required_capability != Capability::DesktopOutputInputConfirmed
+            || capability.required_capability != Capability::DesktopSendOutputInputConfirmed
             || capability.wire.authorization_hint.resources
                 != [AuthorizationResourceKind::FreshObjectReference]
             || call.arguments_json.len() > capability.wire.limits.max_input_bytes as usize

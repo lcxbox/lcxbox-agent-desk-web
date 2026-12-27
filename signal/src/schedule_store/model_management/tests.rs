@@ -231,7 +231,7 @@ async fn tool_turn_commits_cancellation_and_receipt_together_and_rejects_stale_s
             .unwrap();
         let call = ToolCall {
             id: "cancel-call".into(),
-            name: desk_diagnose_core::schedule::management_tools::CANCEL.into(),
+            name: desk_agent_protocol::tool_names::SCHEDULE_CANCEL.into(),
             arguments_json: json!({"schedule_id": if aliased { "sc1".to_owned() } else { task.schedule_id.clone() }}).to_string(),
         };
         let mut parent = desk_diagnose_core::model_message_labels::model_bound_user_message(

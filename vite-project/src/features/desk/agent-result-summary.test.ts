@@ -66,8 +66,8 @@ const SERVER_RESULTS = [
     'not executed: the target does not currently report interactive elevation readiness',
     'not executed: interactive elevation is unavailable until the Linux ServiceDaemon containment supervisor is ready',
     'not executed: this AI Agent mutation is not enabled',
-    'not executed: tool `exec_command` failed earlier in this group; this tool was not dispatched',
-    'not executed: independent AI review already refused exec_command 3 times for this request. Do not call it again.',
+    'not executed: tool `command_run` failed earlier in this group; this tool was not dispatched',
+    'not executed: independent AI review already refused command_run 3 times for this request. Do not call it again.',
 ];
 
 describe('tool result summaries', () => {
@@ -83,8 +83,8 @@ describe('tool result summaries', () => {
     it('names the owner, the reviewer and the tool in a reason', async () => {
         const zhT = await translator('zh-CN');
         expect(resultSummaryMessage(zhT, 'not executed: the owner refused this call')).toBe('未执行：你拒绝了这次调用');
-        expect(resultSummaryMessage(zhT, 'not executed: tool `exec_command` failed earlier in this group; this tool was not dispatched',
-            name => name === 'exec_command' ? '执行命令' : name)).toBe('未执行：同组中的 执行命令 先失败，此工具未派发');
+        expect(resultSummaryMessage(zhT, 'not executed: tool `command_run` failed earlier in this group; this tool was not dispatched',
+            name => name === 'command_run' ? '执行命令' : name)).toBe('未执行：同组中的 执行命令 先失败，此工具未派发');
         const enT = await translator('en-US');
         expect(resultSummaryMessage(enT, 'not executed: the owner refused this call')).toBe('Not executed: you refused this call');
     });

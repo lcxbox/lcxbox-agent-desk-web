@@ -194,7 +194,7 @@ describe('scheduled task management page', () => {
             return { requestId: request.requestId!, disposition: 'sent' };
         });
         const pending = { schemaVersion: 1, requestId: 'permission', inputRevision: 1, state: 'pending', createdAt: '2026-09-06T00:00:00Z', items: [{
-            itemId: 'read', providerId: 'desktop.session', toolName: 'inspect_desktop_session', expectedEffect: 'read_device', reason: 'Review bookmarked run',
+            itemId: 'read', providerId: 'desktop.session', toolName: 'desktop_inspect_session', expectedEffect: 'read_device', reason: 'Review bookmarked run',
             resourceScope: ['target:device-1'], operationScope: ['observe'], exportDestinations: [], suggestedTtlSeconds: 60, suggestedMaxUses: 1,
         }] };
         const saved = (state: string) => ({ ok: true, json: async () => ({ code: deskErrorCodeEnum.SUCCESS, data: {

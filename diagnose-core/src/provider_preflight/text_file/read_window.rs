@@ -37,7 +37,7 @@ pub(crate) enum ReadMode {
 
 impl ReadMode {
     pub(crate) fn from_call(call: &crate::chat::ToolCallRef) -> Option<Self> {
-        if call.name != crate::tool_names::READ_TEXT_FILE {
+        if call.name != crate::tool_names::FILE_READ_TEXT {
             return None;
         }
         let input: serde_json::Value = serde_json::from_str(&call.arguments_json).ok()?;
@@ -243,7 +243,7 @@ pub fn selection(call: &ToolCall) -> Result<TextReadSelection, AgentError> {
 
 /// Drop the window from a read's binding input: grants bind the source only.
 pub(crate) fn strip_selection(tool: &str, value: &mut serde_json::Value) {
-    if tool == crate::tool_names::READ_TEXT_FILE
+    if tool == crate::tool_names::FILE_READ_TEXT
         && let Some(object) = value.as_object_mut()
     {
         for field in SELECTION_FIELDS {
@@ -454,10 +454,10 @@ mod tests {
 
     fn call(args: serde_json::Value) -> ToolCall {
         let mut args = args;
-        crate::model_input::fill_versions(crate::tool_names::READ_TEXT_FILE, &mut args);
+        crate::model_input::fill_versions(crate::tool_names::FILE_READ_TEXT, &mut args);
         ToolCall {
             id: "read".into(),
-            name: crate::tool_names::READ_TEXT_FILE.into(),
+            name: crate::tool_names::FILE_READ_TEXT.into(),
             arguments_json: args.to_string(),
         }
     }
@@ -556,7 +556,7 @@ mod tests {
     fn window_is_not_part_of_read_binding() {
         let digest = |args: serde_json::Value| {
             crate::permission_tools::canonical_tool_permission_input_json(
-                crate::tool_names::READ_TEXT_FILE,
+                crate::tool_names::FILE_READ_TEXT,
                 args,
             )
             .unwrap()

@@ -112,7 +112,7 @@ pub(crate) fn project_message(
         return;
     };
     match tool.as_str() {
-        "search_conversations" => {
+        crate::tool_names::CONVERSATION_SEARCH => {
             remove(&mut value, &["retrieval_mode"]);
             if let Some(hits) = value.get_mut("hits").and_then(Value::as_array_mut) {
                 for hit in hits {
@@ -137,7 +137,7 @@ pub(crate) fn project_message(
                 }
             }
         }
-        "read_conversation" => {
+        crate::tool_names::CONVERSATION_READ => {
             remove(&mut value, &["actual_bytes"]);
             if let Some(messages) = value.get_mut("messages").and_then(Value::as_array_mut) {
                 for message in messages {
@@ -153,8 +153,25 @@ pub(crate) fn project_message(
                 }
             }
         }
-        "read_memory_source" => source(&mut value, references),
-        "read_memories" | "search_memories" => {
+        crate::tool_names::MEMORY_READ => {
+            if value.get("memories").is_some() {
+                remove(&mut value, &["memory_state_generation"]);
+                if let Some(memories) = value.get_mut("memories").and_then(Value::as_array_mut) {
+                    for item in memories {
+                        memory(item, references);
+                    }
+                }
+            } else if value.get("versions").is_some() {
+                if let Some(versions) = value.get_mut("versions").and_then(Value::as_array_mut) {
+                    for version in versions {
+                        omit_nulls(version);
+                    }
+                }
+            } else {
+                source(&mut value, references);
+            }
+        }
+        crate::tool_names::MEMORY_SEARCH => {
             remove(&mut value, &["memory_state_generation"]);
             if let Some(memories) = value.get_mut("memories").and_then(Value::as_array_mut) {
                 for item in memories {
@@ -162,14 +179,7 @@ pub(crate) fn project_message(
                 }
             }
         }
-        "read_memory_history" => {
-            if let Some(versions) = value.get_mut("versions").and_then(Value::as_array_mut) {
-                for version in versions {
-                    omit_nulls(version);
-                }
-            }
-        }
-        "manage_memories" => {
+        crate::tool_names::MEMORY_MANAGE => {
             if let Some(item) = value.get_mut("memory") {
                 memory(item, references);
             }

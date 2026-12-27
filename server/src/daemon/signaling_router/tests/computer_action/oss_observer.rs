@@ -40,11 +40,11 @@ async fn foreground_db(
         "source": {"Grant":"grant"}, "window_digest":null, "reservation_id": "reservation", "generation":1,
         "call_id":p.action_request_id,"input_revision":1,"input_watermark":1,
         "canonical_input_json":"{}","canonical_input_digest_sha256":p.draft_hash,
-        "provider_id":"browser","capability_id":"browser.page.open","tool_name":"browser_open_page",
+        "provider_id":"browser","capability_id":"browser.navigate","tool_name":"browser_navigate",
         "work_id":work_id,"dispatch_id":p.execution_generation,
         "observed_authority": {
-            "target_session_id":null,"envelope_ids":[],"provider_id":"browser","capability_id":"browser.page.open",
-            "tool_name":"browser_open_page","tool_schema_version":1,"effect":"read_external","risk_tier":"r1",
+            "target_session_id":null,"envelope_ids":[],"provider_id":"browser","capability_id":"browser.navigate",
+            "tool_name":"browser_navigate","tool_schema_version":1,"effect":"read_external","risk_tier":"r1",
             "canonical_input_sha256":p.draft_hash,"resources":[],"operations":[],"export_destinations":[]
         }
     });

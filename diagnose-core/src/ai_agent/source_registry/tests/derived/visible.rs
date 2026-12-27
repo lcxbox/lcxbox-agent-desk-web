@@ -100,7 +100,7 @@ fn visible_tool_call_text_binds_the_entire_original_call_payload_but_retains_onl
         stop_reason: StopReason::ToolUse,
         tool_calls: vec![ToolCall {
             id: "read-original".into(),
-            name: "read_conversation".into(),
+            name: "conversation_read".into(),
             arguments_json: "{\"source_id\":\"original\"}".into(),
         }],
         ..Default::default()

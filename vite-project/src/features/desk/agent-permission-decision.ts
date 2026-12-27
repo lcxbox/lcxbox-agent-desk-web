@@ -14,7 +14,7 @@ export type PermissionItemEdit = {
 };
 
 export function needsApplicationScope(tool: string) {
-    return ['execute_ui_actions', 'send_background_input'].includes(tool);
+    return ['desktop_run_ui_actions', 'desktop_send_background_input'].includes(tool);
 }
 
 export function hasNativeUiAuthority(item: GrantRequestItemDto) {
@@ -23,14 +23,14 @@ export function hasNativeUiAuthority(item: GrantRequestItemDto) {
 }
 
 export function skillMaterializeApprovalBlocked(item: GrantRequestItemDto) {
-    return item.toolName === 'materialize_skill_bundle'
+    return item.toolName === 'skill_materialize_bundle'
         && (!validSkillMaterializeReview(item.skillMaterializeConfirmation) || item.suggestedMaxUses !== 1);
 }
 
 /** True when the card cannot approve this item, so a submission denies it. */
 export function permissionItemApprovalBlocked(item: GrantRequestItemDto) {
-    return (item.toolName === 'exec_command' && !validCommandReview(item.commandConfirmation))
-        || (item.toolName === 'launch_application' && !validLaunchReview(item.launchConfirmation))
+    return (item.toolName === 'command_run' && !validCommandReview(item.commandConfirmation))
+        || (item.toolName === 'launch_app' && !validLaunchReview(item.launchConfirmation))
         || skillMaterializeApprovalBlocked(item)
         || !hasNativeUiAuthority(item)
         || fileApprovalBlocked(item)

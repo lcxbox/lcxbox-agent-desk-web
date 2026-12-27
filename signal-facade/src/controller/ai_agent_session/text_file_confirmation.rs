@@ -82,7 +82,7 @@ mod tests {
                 .build(),
             owner.data_envelope.as_ref(),
             "read-call",
-            "read_text_file",
+            "file_read_text",
             false,
         )
         .unwrap();
@@ -97,7 +97,7 @@ mod tests {
             "",
             vec![desk_diagnose_core::chat::ToolCallRef {
                 id: "read-call".into(),
-                name: "read_text_file".into(),
+                name: "file_read_text".into(),
                 arguments_json: "{}".into(),
             }],
         );
@@ -111,7 +111,7 @@ mod tests {
     #[test]
     fn exact_file_review_carries_edits_or_write_and_uses_verified_source_name() {
         let (messages, mut input) = fixture();
-        let review = project("update_text_file", Some(&input.to_string()), &messages).unwrap();
+        let review = project("file_update_text", Some(&input.to_string()), &messages).unwrap();
         assert_eq!(review.file_name, "notes.txt");
         assert!(review.one_shot && review.recoverable);
         assert_eq!(
@@ -127,11 +127,11 @@ mod tests {
         assert_eq!(json["edits"][0]["old_text"], "原文");
         assert_eq!(json["sourceResultCallId"], "read-call");
         input["change"] = serde_json::json!({"kind":"write","content_utf8":""});
-        let write = project("update_text_file", Some(&input.to_string()), &messages).unwrap();
+        let write = project("file_update_text", Some(&input.to_string()), &messages).unwrap();
         assert_eq!(write.write.as_deref(), Some(""));
         assert!(write.edits.is_none());
         input.as_object_mut().unwrap().remove("change");
-        let deleted = project("delete_text_file", Some(&input.to_string()), &messages).unwrap();
+        let deleted = project("file_delete_text", Some(&input.to_string()), &messages).unwrap();
         assert_eq!(deleted.operation, TextFileMutationOperation::Delete);
         assert!(deleted.edits.is_none() && deleted.write.is_none());
     }
@@ -139,16 +139,16 @@ mod tests {
     #[test]
     fn missing_or_forged_file_review_is_not_approvable() {
         let (mut messages, input) = fixture();
-        assert!(project("update_text_file", None, &messages).is_none());
-        assert!(project("delete_text_file", Some(&input.to_string()), &messages).is_none());
-        assert!(project("update_text_file", Some(&input.to_string()), &[]).is_none());
+        assert!(project("file_update_text", None, &messages).is_none());
+        assert!(project("file_delete_text", Some(&input.to_string()), &messages).is_none());
+        assert!(project("file_update_text", Some(&input.to_string()), &[]).is_none());
         let mut empty_edit = input.clone();
         empty_edit["change"]["edits"][0]["old_text"] = "".into();
-        assert!(project("update_text_file", Some(&empty_edit.to_string()), &messages).is_none());
+        assert!(project("file_update_text", Some(&empty_edit.to_string()), &messages).is_none());
         messages[1].role = ChatRole::User;
-        assert!(project("update_text_file", Some(&input.to_string()), &messages).is_none());
+        assert!(project("file_update_text", Some(&input.to_string()), &messages).is_none());
         messages[1].role = ChatRole::Tool;
         messages[1].text.push(' ');
-        assert!(project("update_text_file", Some(&input.to_string()), &messages).is_none());
+        assert!(project("file_update_text", Some(&input.to_string()), &messages).is_none());
     }
 }

@@ -86,7 +86,7 @@ async fn native_issue_transport(platform: desk_agent_protocol::external_tools::I
             .unwrap();
         let call = ToolCall {
             id: "read-1".into(),
-            name: external_tools::TOOL_NAME.into(),
+            name: desk_agent_protocol::tool_names::ISSUE_READ.into(),
             arguments_json:
                 serde_json::json!({"tool_ref":access[0].tool_ref(),"args":{"method":"get"}})
                     .to_string(),
@@ -326,7 +326,7 @@ async fn external_read_input_is_native_device_independent_and_rejects_a_stale_le
         "",
         vec![ToolCallRef {
             id: "read-1".into(),
-            name: desk_diagnose_core::external_tools::TOOL_NAME.into(),
+            name: desk_agent_protocol::tool_names::ISSUE_READ.into(),
             arguments_json: "{}".into(),
         }],
     ));
@@ -363,7 +363,8 @@ async fn freeze_publication(
     destination: desk_agent_protocol::data_lineage::DestinationIdentity,
 ) {
     use desk_agent_data_store::issue_reply::{self, ReplyPreparation};
-    use desk_diagnose_core::issue_reply::{FrozenIssueReply, PREPARE_TOOL_NAME, ReplyOrigin};
+    use desk_agent_protocol::tool_names::ISSUE_PREPARE_REPLY as PREPARE_TOOL_NAME;
+    use desk_diagnose_core::issue_reply::{FrozenIssueReply, ReplyOrigin};
     held.conversation.push(ChatMessage::agent_tool_calls(
         "publication-model",
         "",
@@ -384,7 +385,7 @@ async fn freeze_publication(
         vec![access.clone()]
     );
     let desk_diagnose_core::issue_reply::ReplyGeneration::Generate(generation) =
-        tools.prepare_issue_reply(held, &publish).await.unwrap()
+        tools.issue_prepare_reply(held, &publish).await.unwrap()
     else {
         panic!("Expected original workset generation");
     };
@@ -494,7 +495,7 @@ async fn freeze_publication(
         .await
         .unwrap()
         .unwrap();
-    let replay = tools.prepare_issue_reply(held, &publish).await.unwrap();
+    let replay = tools.issue_prepare_reply(held, &publish).await.unwrap();
     assert!(
         matches!(replay, desk_diagnose_core::issue_reply::ReplyGeneration::Existing(saved) if saved == receipt)
     );

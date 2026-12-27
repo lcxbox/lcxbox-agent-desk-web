@@ -77,12 +77,12 @@ impl SkillMaterializeArgs {
     /// Parse and validate model-facing `materialize_skill_bundle` arguments after stripping
     /// `directory_request_id` (if present).
     pub fn parse_from_call(call: &ToolCall) -> Result<Self, AgentError> {
-        if call.name != crate::tool_names::MATERIALIZE_SKILL_BUNDLE {
-            return Err(invalid_input("expected materialize_skill_bundle call"));
+        if call.name != crate::tool_names::SKILL_MATERIALIZE_BUNDLE {
+            return Err(invalid_input("expected skill_materialize_bundle call"));
         }
         let stripped = crate::provider_preflight::without_directory_selector(call)?;
         let mut parsed: Self = serde_json::from_str(&stripped.arguments_json)
-            .map_err(|_| invalid_input("invalid materialize_skill_bundle arguments"))?;
+            .map_err(|_| invalid_input("invalid skill_materialize_bundle arguments"))?;
         parsed.skill_ref = parsed.skill_ref.trim().to_owned();
         if parsed.skill_ref.is_empty()
             || parsed.skill_ref.len() > 200
@@ -167,19 +167,19 @@ pub async fn bind_permission_request(
     if !request
         .items
         .iter()
-        .any(|item| item.tool_name == crate::tool_names::MATERIALIZE_SKILL_BUNDLE)
+        .any(|item| item.tool_name == crate::tool_names::SKILL_MATERIALIZE_BUNDLE)
     {
         return Ok(());
     }
     let include_personal = crate::skills::personal_visible(session);
     for item in &mut request.items {
-        if item.tool_name != crate::tool_names::MATERIALIZE_SKILL_BUNDLE {
+        if item.tool_name != crate::tool_names::SKILL_MATERIALIZE_BUNDLE {
             continue;
         }
         let canonical = item
             .canonical_input_json
             .as_deref()
-            .ok_or_else(|| invalid_input("materialize_skill_bundle requires exact input"))?;
+            .ok_or_else(|| invalid_input("skill_materialize_bundle requires exact input"))?;
         let call = ToolCall {
             id: item.item_id.clone(),
             name: item.tool_name.clone(),
@@ -195,7 +195,7 @@ pub async fn bind_permission_request(
         let dir_ref =
             crate::file_scope::select_device_directory(session, device_id, &call, now_unix_ms)
                 .map_err(|_| {
-                    denied("materialize_skill_bundle requires an approved destination directory")
+                    denied("skill_materialize_bundle requires an approved destination directory")
                 })?;
         let directory_display = directory_display_for_ref(session, device_id, &dir_ref)
             .ok_or_else(|| denied("approved directory metadata is unavailable"))?;
@@ -231,15 +231,15 @@ pub fn approved_confirmation_on_device(
     call: &ToolCall,
     expected_resource_scope: &[String],
 ) -> Result<SkillMaterializeConfirmationBinding, AgentError> {
-    if call.name != crate::tool_names::MATERIALIZE_SKILL_BUNDLE {
-        return Err(denied("expected materialize_skill_bundle call"));
+    if call.name != crate::tool_names::SKILL_MATERIALIZE_BUNDLE {
+        return Err(denied("expected skill_materialize_bundle call"));
     }
     let canonical = crate::permission_tools::canonical_tool_permission_input_json(
         &call.name,
         serde_json::from_str(&call.arguments_json)
-            .map_err(|_| invalid_input("invalid materialize_skill_bundle arguments"))?,
+            .map_err(|_| invalid_input("invalid skill_materialize_bundle arguments"))?,
     )
-    .map_err(|_| invalid_input("invalid materialize_skill_bundle arguments"))?;
+    .map_err(|_| invalid_input("invalid skill_materialize_bundle arguments"))?;
     let digest = format!("{:x}", Sha256::digest(canonical.as_bytes()));
     for request in session.permission_requests.iter().rev() {
         if request.input_revision != session.input_revision
@@ -254,7 +254,7 @@ pub fn approved_confirmation_on_device(
             let Some(conf) = &item.skill_materialize_confirmation else {
                 continue;
             };
-            if item.tool_name != crate::tool_names::MATERIALIZE_SKILL_BUNDLE
+            if item.tool_name != crate::tool_names::SKILL_MATERIALIZE_BUNDLE
                 || item.validate().is_err()
                 || item.canonical_input_digest_sha256.as_deref() != Some(digest.as_str())
                 || item.resource_scope != expected_resource_scope
@@ -270,7 +270,7 @@ pub fn approved_confirmation_on_device(
         }
     }
     Err(denied(
-        "materialize_skill_bundle requires a current approved confirmation",
+        "skill_materialize_bundle requires a current approved confirmation",
     ))
 }
 
@@ -305,7 +305,7 @@ impl SkillMaterializePreflight {
         let provider = registry
             .provider_for_capability(&capability.wire.capability_id)
             .ok_or_else(|| denied("skill materialization provider is unavailable"))?;
-        if call.name != crate::tool_names::MATERIALIZE_SKILL_BUNDLE
+        if call.name != crate::tool_names::SKILL_MATERIALIZE_BUNDLE
             || !matches!(
                 surface,
                 ProductSurface::OssPersonalOwner | ProductSurface::ManagerPersonalOwner
@@ -353,9 +353,9 @@ impl SkillMaterializePreflight {
         let canonical_input_json = crate::permission_tools::canonical_tool_permission_input_json(
             &call.name,
             serde_json::from_str(&call.arguments_json)
-                .map_err(|_| invalid_input("invalid materialize_skill_bundle arguments"))?,
+                .map_err(|_| invalid_input("invalid skill_materialize_bundle arguments"))?,
         )
-        .map_err(|_| invalid_input("invalid materialize_skill_bundle arguments"))?;
+        .map_err(|_| invalid_input("invalid skill_materialize_bundle arguments"))?;
         let canonical_input_digest_sha256 =
             format!("{:x}", Sha256::digest(canonical_input_json.as_bytes()));
         let operation_scope = crate::capability_grant::canonical_compiled_scope(
@@ -523,7 +523,7 @@ mod tests {
             "dev1",
             1,
             AgentScope {
-                granted: vec![Capability::SkillBundleMaterializeConfirmed],
+                granted: vec![Capability::SkillMaterializeBundleConfirmed],
                 expires_at: None,
                 policy_name: None,
             },
@@ -553,7 +553,7 @@ mod tests {
             arguments_json: json!({
                 "items": [{
                     "item_id": "mat-1",
-                    "tool_name": crate::tool_names::MATERIALIZE_SKILL_BUNDLE,
+                    "tool_name": crate::tool_names::SKILL_MATERIALIZE_BUNDLE,
                     "exact_input": {
                         "skill_ref": "platform/canvas-design",
                         "directory_request_id": "dir1"
@@ -610,9 +610,9 @@ mod tests {
         session.permission_requests.push(approved);
 
         let availability = CapabilityAvailability {
-            provider_id: crate::ai_agent::FILE_ARTIFACT_PROVIDER_ID.into(),
+            provider_id: crate::ai_agent::SKILL_BUNDLE_PROVIDER_ID.into(),
             capability_id: crate::ai_agent::SKILL_BUNDLE_MATERIALIZE_CAPABILITY_ID.into(),
-            tool_name: crate::tool_names::MATERIALIZE_SKILL_BUNDLE.into(),
+            tool_name: crate::tool_names::SKILL_MATERIALIZE_BUNDLE.into(),
             compiled: true,
             enabled: true,
             connected: true,
@@ -639,7 +639,7 @@ mod tests {
 
         let dispatch_call = ToolCall {
             id: "mat-call-1".into(),
-            name: crate::tool_names::MATERIALIZE_SKILL_BUNDLE.into(),
+            name: crate::tool_names::SKILL_MATERIALIZE_BUNDLE.into(),
             arguments_json: json!({
                 "skill_ref": "platform/canvas-design",
                 "directory_request_id": "dir1"
@@ -657,7 +657,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             preflight.required_capability(),
-            Capability::SkillBundleMaterializeConfirmed
+            Capability::SkillMaterializeBundleConfirmed
         );
         let FilePatchAction::MaterializeSkillBundle {
             skill_id,

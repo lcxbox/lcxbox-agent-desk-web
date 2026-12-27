@@ -26,12 +26,12 @@ fn invalid_forget_arguments_reach_the_model_without_dispatch_on_small_stacks() {
                             session.scope_snapshot=params.current_pdp_scope.clone();
                             *store.inner.borrow_mut()=Some(session);
                             let model=ScriptModel{
-                                turns:RefCell::new([tool_use_args("invalid-forget",crate::ai_agent::data_tools::MANAGE_MEMORIES,arguments),answer("correct the memory request")].into()),
+                                turns:RefCell::new([tool_use_args("invalid-forget",crate::tool_names::MEMORY_MANAGE,arguments),answer("correct the memory request")].into()),
                                 requests:Rc::new(RefCell::new(Vec::new())),
                             };
                             let calls=Rc::new(RefCell::new(Vec::new()));
                             let tools=RecordingTools{calls:calls.clone(),reply:"unused".into()};
-                            let registry=vec![read_tool("sysinfo",Capability::SystemInfo)];
+                            let registry=vec![read_tool("sysinfo",Capability::SystemReadInfo)];
                             let clock=||"2026-10-31T00:00:01Z".into();
                             let outcome=run_agent_turn(&deps(&store,&model,&tools,&registry,&clock),params,ChatMessage::text("owner-input",ChatRole::User,"forget the saved preference"),&mut NullTurnSink).await.unwrap();
                             assert_eq!(outcome,LoopOutcome::Answered("correct the memory request".into()));

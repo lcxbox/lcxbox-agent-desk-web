@@ -6,7 +6,7 @@ import { fullSnapshotSections } from '@/test-utils/agent-snapshot';
 vi.mock('react-i18next', () => import('@/test-utils/i18n-mock').then(m => m.reactI18nextMock()));
 const request = { schemaVersion: 1, requestId: 'permission', inputRevision: 3, state: 'pending' as const,
     createdAt: '2026-09-15T00:00:00Z', items: [{ itemId: 'read', providerId: 'desktop.session',
-        toolName: 'inspect_desktop_session', expectedEffect: 'read_device' as const, reason: 'Read selected device',
+        toolName: 'desktop_inspect_session', expectedEffect: 'read_device' as const, reason: 'Read selected device',
         resourceScope: ['target:device'], operationScope: ['observe'], exportDestinations: [],
         suggestedMaxUses: 1 }] };
 const subscribe = () => () => undefined;

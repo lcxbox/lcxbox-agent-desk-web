@@ -70,7 +70,7 @@ pub struct ApprovalId(pub String);
 // ============================ Classification ============================
 
 /// What a server-classified command does to the device. Drives the
-/// `shell.exec.readonly` vs `shell.exec.confirmed` capability split (see
+/// `command.run.readonly` vs `command.run.confirmed` capability split (see
 /// [`crate::OperationInput::required_capability`]). Only meaningful for a
 /// template-matched (executable) classification.
 #[derive(
@@ -1397,11 +1397,11 @@ mod tests {
     fn required_capability_maps_template_effect() {
         assert_eq!(
             OperationInput::required_capability(&readonly_classification()),
-            Some(crate::Capability::ShellExecReadonly)
+            Some(crate::Capability::CommandRunReadonly)
         );
         assert_eq!(
             OperationInput::required_capability(&mutating_classification()),
-            Some(crate::Capability::ShellExecConfirmed)
+            Some(crate::Capability::CommandRunConfirmed)
         );
     }
 

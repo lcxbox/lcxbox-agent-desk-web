@@ -485,7 +485,7 @@ mod tests {
             "",
             vec![crate::chat::ToolCallRef {
                 id: "screen-call".into(),
-                name: "read_current_screen".into(),
+                name: "desktop_capture_screen".into(),
                 arguments_json: "{}".into(),
             }],
         );
@@ -495,7 +495,7 @@ mod tests {
         let mut screen = ChatMessage::tool_result("screen", "screen-call", "screen");
         let mut screen_label = crate::proposal_review::provenance::tests::label("screen", "m");
         screen_label.allowed_destinations.clear();
-        screen_label.provenance.source_tool_name = "read_current_screen".into();
+        screen_label.provenance.source_tool_name = "desktop_capture_screen".into();
         screen.data_envelope = Some(screen_label);
         session.conversation.extend([reader, screen]);
         let mut messages = decided_in(session, true, &["owner", "screen"]);

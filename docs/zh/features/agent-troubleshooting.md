@@ -16,7 +16,7 @@ Windows 单次屏幕截图遇到 DXGI 的 GPU 设备已移除错误时，会在�
 
 命令执行失败仍返回已捕获且经过脱敏的输出，stdout/stderr 分别保留，PTY 保留合并输出。结果包含是否已启动、可空退出码、信号和分阶段诊断。未启动或未观察到退出状态时不伪造退出码；非零退出、超时、取消、输出读取失败与进程树回收失败分别报告。大型输出仍使用会话附件，附件保存失败不会重新执行命令。
 
-`read_service_status` 支持名称关键词与平台原生启动配置筛选：Windows 使用 `start_types`（例如 `auto`、`manual`、`disabled`）；Linux 使用 `unit_file_states`（例如 `enabled`、`static`、`masked`）及 `scope=system/user/all`；macOS 使用 `launch_policies`（例如 `run_at_load`、`keep_alive`、`scheduled`）。
+`system_list_services` 支持名称关键词与平台原生启动配置筛选：Windows 使用 `start_types`（例如 `auto`、`manual`、`disabled`）；Linux 使用 `unit_file_states`（例如 `enabled`、`static`、`masked`）及 `scope=system/user/all`；macOS 使用 `launch_policies`（例如 `run_at_load`、`keep_alive`、`scheduled`）。
 
 同一数组内为“或”，名称与类型之间为“且”。不填类型表示全部类型；无任何搜索条件时需显式传 `allow_unfiltered=true`。Linux 的 disabled 不等于禁止启动，macOS 标为 disk 的策略仅代表磁盘配置。
 

@@ -40,7 +40,7 @@ pub(super) fn ready(connection: &str) {
                 local_ceiling_revision: 1,
                 unattended_command_execution: false,
                 capabilities: vec![ComputerUseCapabilityReadiness {
-                    capability: desk_agent_protocol::Capability::SystemInfo,
+                    capability: desk_agent_protocol::Capability::SystemReadInfo,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::SystemDiagnostics,
                         version: "1".into(),
@@ -162,13 +162,13 @@ async fn periodic_run_offers_its_task_tools(fixed: bool, max_runs: u32) {
         let propose = memory_sse(
             json!({"tool_calls":[{
                 "index":0,"id":"periodic-propose","type":"function",
-                "function":{"name":"request_scheduled_task","arguments":arguments}
+                "function":{"name":"schedule_request","arguments":arguments}
             }]}),
             "tool_calls",
         );
         let first = super::super::original_input::capture_request_with_tool_or_describe(
             captured.as_ref(),
-            "request_scheduled_task",
+            "schedule_request",
             |_| propose.clone(),
         )
         .await;
@@ -209,8 +209,8 @@ async fn periodic_run_offers_its_task_tools(fixed: bool, max_runs: u32) {
     let owner_request: serde_json::Value = serde_json::from_slice(&owner_request).unwrap();
     let owner_tools = tool_names(&owner_request);
     for tool in [
-        "request_scheduled_task",
-        desk_diagnose_core::owner_question::TOOL,
+        "schedule_request",
+        desk_agent_protocol::tool_names::ASK_USER,
     ] {
         assert!(
             owner_tools.iter().any(|name| name == tool),
@@ -323,16 +323,16 @@ async fn periodic_run_offers_its_task_tools(fixed: bool, max_runs: u32) {
     .unwrap();
     let tools = tool_names(&request);
     for tool in [
-        "read_task_output",
-        "stop_task",
-        "list_scheduled_tasks",
-        "cancel_scheduled_task",
+        "command_read_output",
+        "command_stop",
+        "schedule_list",
+        "schedule_cancel",
     ] {
         assert!(tools.iter().any(|name| name == tool), "{tool}: {tools:?}");
     }
     for tool in [
-        "request_scheduled_task",
-        desk_diagnose_core::owner_question::TOOL,
+        "schedule_request",
+        desk_agent_protocol::tool_names::ASK_USER,
     ] {
         assert!(!tools.iter().any(|name| name == tool), "{tool}: {tools:?}");
     }

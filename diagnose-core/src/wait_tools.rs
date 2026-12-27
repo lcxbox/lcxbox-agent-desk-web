@@ -25,17 +25,14 @@ use crate::chat::{ToolCall, ToolSpec};
 use crate::registry::{RegisteredTool, ToolEffect};
 
 /// The tool the agent loop exposes to wait on a running background task.
-pub const WAIT_TOOL_NAME: &str = "wait_for_task";
 /// Reads the status and recent output of a command task.
-pub const READ_TASK_OUTPUT_TOOL_NAME: &str = "read_task_output";
 /// Stops a command task.
-pub const STOP_TASK_TOOL_NAME: &str = "stop_task";
 /// Tail bytes per stream `read_task_output` returns when `max_bytes` is omitted.
 pub const DEFAULT_TASK_OUTPUT_BYTES: u32 = 8 * 1024;
 
 /// Shared model guidance for interactive conversations; task execution authority
 /// and scheduled-run completion rules remain owned by their respective runtimes.
-pub const BACKGROUND_TASK_GUIDANCE: &str = "\n\nBackground results arrive automatically; polling is unnecessary. In interactive conversations, first continue any independent work so tasks run concurrently. Only when no independent work remains and the next step depends on the result, or the user explicitly asks to wait or for status, call wait_for_task once (it waits up to 30 seconds); if the task is still running, end this turn with a brief pending status instead of polling again or using sleep commands. Ending the turn neither cancels the task nor completes the user's request. Do not ask the user to return just to retrieve the result, or promise new actions without authorization.";
+pub const BACKGROUND_TASK_GUIDANCE: &str = "\n\nBackground results arrive automatically; polling is unnecessary. In interactive conversations, first continue any independent work so tasks run concurrently. Only when no independent work remains and the next step depends on the result, or the user explicitly asks to wait or for status, call background_wait_task once (it waits up to 30 seconds); if the task is still running, end this turn with a brief pending status instead of polling again or using sleep commands. Ending the turn neither cancels the task nor completes the user's request. Do not ask the user to return just to retrieve the result, or promise new actions without authorization.";
 
 /// The wait tool's model-facing arguments.
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -103,7 +100,7 @@ pub fn wait_tool_registry() -> Vec<RegisteredTool> {
 fn read_task_output_tool() -> RegisteredTool {
     RegisteredTool {
         spec: ToolSpec {
-            name: READ_TASK_OUTPUT_TOOL_NAME.to_string(),
+            name: crate::tool_names::COMMAND_READ_OUTPUT.to_string(),
             description: "Read the recent output of a command started in this \
                 conversation, typically one started with run_in_background, while it runs or \
                 after it has exited. Returns its status, the end of its stdout and stderr \
@@ -135,7 +132,7 @@ fn read_task_output_tool() -> RegisteredTool {
 fn stop_task_tool() -> RegisteredTool {
     RegisteredTool {
         spec: ToolSpec {
-            name: STOP_TASK_TOOL_NAME.to_string(),
+            name: crate::tool_names::COMMAND_STOP.to_string(),
             description: "Stop a command started in this conversation, typically one \
                 started with run_in_background, and reclaim its process tree. Stopping takes \
                 back an action that was already approved, so it needs no approval. Waits \
@@ -158,7 +155,7 @@ fn stop_task_tool() -> RegisteredTool {
 fn wait_tool() -> RegisteredTool {
     RegisteredTool {
         spec: ToolSpec {
-            name: WAIT_TOOL_NAME.to_string(),
+            name: crate::tool_names::BACKGROUND_WAIT_TASK.to_string(),
             description: "Wait up to 30 seconds for a previously dispatched background \
                 command to finish and return its result. Use {\"background_task_id\":\"<background_task_id from the dispatch result>\"}. \
                 Completion results are delivered automatically; polling is not required. \
@@ -185,7 +182,7 @@ fn wait_tool() -> RegisteredTool {
 /// Parse the requested task id from a wait tool call. Rejects a wrong tool name or a
 /// missing / blank `background_task_id` as a model-safe error.
 pub fn parse_wait_task_id(call: &ToolCall) -> Result<String, AgentError> {
-    if call.name != WAIT_TOOL_NAME {
+    if call.name != crate::tool_names::BACKGROUND_WAIT_TASK {
         return Err(AgentError {
             kind: AgentErrorKind::UnsupportedCapability,
             message: format!("unknown wait tool `{}`", call.name),
@@ -198,10 +195,11 @@ pub fn parse_wait_task_id(call: &ToolCall) -> Result<String, AgentError> {
     let params: WaitTaskParams = if trimmed.is_empty() {
         WaitTaskParams::default()
     } else {
-        serde_json::from_str(trimmed).map_err(|e| bad_arguments(WAIT_TOOL_NAME, e))?
+        serde_json::from_str(trimmed)
+            .map_err(|e| bad_arguments(crate::tool_names::BACKGROUND_WAIT_TASK, e))?
     };
     valid_task_id(
-        WAIT_TOOL_NAME,
+        crate::tool_names::BACKGROUND_WAIT_TASK,
         "background_task_id",
         &params.background_task_id,
     )
@@ -236,19 +234,20 @@ fn task_arguments<T: serde::de::DeserializeOwned>(
         .map_err(|e| bad_arguments(tool, e))
 }
 
-/// Parse a `read_task_output` call. An omitted `max_bytes` reads
+/// Parse a `command_read_output` call. An omitted `max_bytes` reads
 /// [`DEFAULT_TASK_OUTPUT_BYTES`] per stream.
 pub fn parse_read_task_output(call: &ToolCall) -> Result<TaskOutputRequest, AgentError> {
-    let params: ReadTaskOutputParams = task_arguments(call, READ_TASK_OUTPUT_TOOL_NAME)?;
+    let params: ReadTaskOutputParams =
+        task_arguments(call, crate::tool_names::COMMAND_READ_OUTPUT)?;
     if !(1..=MAX_READ_OUTPUT_BYTES).contains(&params.max_bytes) {
         return Err(bad_arguments(
-            READ_TASK_OUTPUT_TOOL_NAME,
+            crate::tool_names::COMMAND_READ_OUTPUT,
             format!("`max_bytes` must be within 1..={MAX_READ_OUTPUT_BYTES}"),
         ));
     }
     Ok(TaskOutputRequest {
         task_id: valid_task_id(
-            READ_TASK_OUTPUT_TOOL_NAME,
+            crate::tool_names::COMMAND_READ_OUTPUT,
             "background_task_id",
             &params.background_task_id,
         )?,
@@ -256,17 +255,17 @@ pub fn parse_read_task_output(call: &ToolCall) -> Result<TaskOutputRequest, Agen
     })
 }
 
-/// Parse a `stop_task` call into the task id it names.
+/// Parse a `command_stop` call into the task id it names.
 pub fn parse_stop_task(call: &ToolCall) -> Result<String, AgentError> {
-    let params: StopTaskParams = task_arguments(call, STOP_TASK_TOOL_NAME)?;
+    let params: StopTaskParams = task_arguments(call, crate::tool_names::COMMAND_STOP)?;
     valid_task_id(
-        STOP_TASK_TOOL_NAME,
+        crate::tool_names::COMMAND_STOP,
         "background_task_id",
         &params.background_task_id,
     )
 }
 
-/// `read_task_output` stays offered after the conversation's last command
+/// `command_read_output` stays offered after the conversation's last command
 /// task has finished, while the conversation still names a command task by
 /// the start receipt or result of its command call: the runtime answers from
 /// its durable record of that task. A Provider read that ran as a task does
@@ -276,14 +275,14 @@ pub(crate) fn reads_finished_task(
     tool: &RegisteredTool,
     session: &crate::session::PersistedAgentSession,
 ) -> bool {
-    if tool.name() != READ_TASK_OUTPUT_TOOL_NAME {
+    if tool.name() != crate::tool_names::COMMAND_READ_OUTPUT {
         return false;
     }
     let command_calls: std::collections::HashSet<&str> = session
         .conversation
         .iter()
         .flat_map(|message| &message.tool_calls)
-        .filter(|call| call.name == crate::exec_tools::EXEC_TOOL_NAME)
+        .filter(|call| call.name == crate::tool_names::COMMAND_RUN)
         .map(|call| call.id.as_str())
         .collect();
     session.conversation.iter().any(|message| {
@@ -317,7 +316,7 @@ pub struct StoredTaskOutput {
     pub complete_streams: bool,
 }
 
-/// The model-facing `read_task_output` result both runtimes return, so the
+/// The model-facing `command_read_output` result both runtimes return, so the
 /// two hosts answer in one shape.
 ///
 /// The answer is one JSON result, which may not exceed
@@ -415,7 +414,7 @@ pub fn answered_tail(
     })
 }
 
-/// The `stop_task` result when the task has not settled within the stop wait.
+/// The `command_stop` result when the task has not settled within the stop wait.
 pub fn stop_requested_content(background_task_id: &str) -> String {
     json!({
         "background_task_id": background_task_id,
@@ -427,7 +426,7 @@ pub fn stop_requested_content(background_task_id: &str) -> String {
 }
 
 /// The end of each stream of a settled command's stored result, at most
-/// `max_bytes` per stream, so a finished task answers `read_task_output` from
+/// `max_bytes` per stream, so a finished task answers `command_read_output` from
 /// the host's own record. A result without split output (an error, or a PTY
 /// transcript) is returned as stderr or stdout text.
 pub fn stored_output_tail(
@@ -561,7 +560,7 @@ pub fn authorize_task_output_read(
             .is_some_and(|expiry| expiry > now_unix_ms),
     };
     if origin.validate().is_err()
-        || origin.tool_name != crate::exec_tools::EXEC_TOOL_NAME
+        || origin.tool_name != crate::tool_names::COMMAND_RUN
         || !crate::model_egress::same_recipient(&completion.destination, destination)
         || !scope_valid
     {
@@ -570,7 +569,7 @@ pub fn authorize_task_output_read(
     Ok(())
 }
 
-/// Label one `read_task_output` answer of a command task for the model of
+/// Label one `command_read_output` answer of a command task for the model of
 /// the current turn, both hosts alike, after
 /// [`authorize_task_output_read`]. The output is the command's device data,
 /// so it carries the command result's label frozen at dispatch, exported to
@@ -702,9 +701,15 @@ mod tests {
         assert_eq!(
             tools,
             vec![
-                (WAIT_TOOL_NAME, ToolEffect::WaitTask),
-                (READ_TASK_OUTPUT_TOOL_NAME, ToolEffect::TaskControl),
-                (STOP_TASK_TOOL_NAME, ToolEffect::TaskControl),
+                (
+                    crate::tool_names::BACKGROUND_WAIT_TASK,
+                    ToolEffect::WaitTask
+                ),
+                (
+                    crate::tool_names::COMMAND_READ_OUTPUT,
+                    ToolEffect::TaskControl
+                ),
+                (crate::tool_names::COMMAND_STOP, ToolEffect::TaskControl),
             ]
         );
         assert!(
@@ -719,7 +724,7 @@ mod tests {
         assert!(reg[2].spec.description.contains("needs no approval"));
         // Independent work comes before an explicit wait, which is bounded.
         let wait = &reg[0].spec.description;
-        assert_eq!(reg[0].spec.name, WAIT_TOOL_NAME);
+        assert_eq!(reg[0].spec.name, crate::tool_names::BACKGROUND_WAIT_TASK);
         assert!(wait.contains("up to 30 seconds"), "{wait}");
         let first = wait.find("Continue independent work first").unwrap();
         assert!(
@@ -731,7 +736,7 @@ mod tests {
             guidance
                 .find("first continue any independent work")
                 .unwrap()
-                < guidance.find("call wait_for_task once").unwrap(),
+                < guidance.find("call background_wait_task once").unwrap(),
             "{guidance}"
         );
     }
@@ -740,7 +745,7 @@ mod tests {
     fn parses_task_control_calls() {
         assert_eq!(
             parse_read_task_output(&call(
-                READ_TASK_OUTPUT_TOOL_NAME,
+                crate::tool_names::COMMAND_READ_OUTPUT,
                 r#"{"background_task_id":" exec_1 "}"#
             ))
             .unwrap(),
@@ -751,7 +756,7 @@ mod tests {
         );
         assert_eq!(
             parse_read_task_output(&call(
-                READ_TASK_OUTPUT_TOOL_NAME,
+                crate::tool_names::COMMAND_READ_OUTPUT,
                 r#"{"background_task_id":"exec_1","max_bytes":32768}"#
             ))
             .unwrap()
@@ -766,22 +771,22 @@ mod tests {
             "{not json",
         ] {
             assert!(
-                parse_read_task_output(&call(READ_TASK_OUTPUT_TOOL_NAME, bad)).is_err(),
+                parse_read_task_output(&call(crate::tool_names::COMMAND_READ_OUTPUT, bad)).is_err(),
                 "{bad}"
             );
         }
         assert_eq!(
             parse_stop_task(&call(
-                STOP_TASK_TOOL_NAME,
+                crate::tool_names::COMMAND_STOP,
                 r#"{"background_task_id":"exec_2"}"#
             ))
             .unwrap(),
             "exec_2"
         );
-        assert!(parse_stop_task(&call(STOP_TASK_TOOL_NAME, "{}")).is_err());
+        assert!(parse_stop_task(&call(crate::tool_names::COMMAND_STOP, "{}")).is_err());
         assert!(
             parse_stop_task(&call(
-                READ_TASK_OUTPUT_TOOL_NAME,
+                crate::tool_names::COMMAND_READ_OUTPUT,
                 r#"{"background_task_id":"exec_2"}"#
             ))
             .is_err()
@@ -863,9 +868,15 @@ mod tests {
     /// A populated call yields the requested task id.
     #[test]
     fn parses_the_task_id() {
-        assert!(parse_wait_task_id(&call(WAIT_TOOL_NAME, r#"{"task_id":"exec_ab12"}"#)).is_err());
+        assert!(
+            parse_wait_task_id(&call(
+                crate::tool_names::BACKGROUND_WAIT_TASK,
+                r#"{"task_id":"exec_ab12"}"#
+            ))
+            .is_err()
+        );
         let id = parse_wait_task_id(&call(
-            WAIT_TOOL_NAME,
+            crate::tool_names::BACKGROUND_WAIT_TASK,
             r#"{"background_task_id":"exec_ab12"}"#,
         ))
         .unwrap();
@@ -876,22 +887,29 @@ mod tests {
     /// model-safe error rather than a silent default.
     #[test]
     fn rejects_bad_input() {
-        assert!(parse_wait_task_id(&call(WAIT_TOOL_NAME, "{}")).is_err());
-        assert!(
-            parse_wait_task_id(&call(WAIT_TOOL_NAME, r#"{"background_task_id":"  "}"#)).is_err()
-        );
-        assert!(parse_wait_task_id(&call(WAIT_TOOL_NAME, "{not json")).is_err());
-        assert!(parse_wait_task_id(&call("read_system_info", r#"{"task_id":"x"}"#)).is_err());
+        assert!(parse_wait_task_id(&call(crate::tool_names::BACKGROUND_WAIT_TASK, "{}")).is_err());
         assert!(
             parse_wait_task_id(&call(
-                WAIT_TOOL_NAME,
+                crate::tool_names::BACKGROUND_WAIT_TASK,
+                r#"{"background_task_id":"  "}"#
+            ))
+            .is_err()
+        );
+        assert!(
+            parse_wait_task_id(&call(crate::tool_names::BACKGROUND_WAIT_TASK, "{not json"))
+                .is_err()
+        );
+        assert!(parse_wait_task_id(&call("system_read_info", r#"{"task_id":"x"}"#)).is_err());
+        assert!(
+            parse_wait_task_id(&call(
+                crate::tool_names::BACKGROUND_WAIT_TASK,
                 r#"{"task_id":"x","background_task_id":"x"}"#
             ))
             .is_err()
         );
         assert!(
             parse_wait_task_id(&call(
-                WAIT_TOOL_NAME,
+                crate::tool_names::BACKGROUND_WAIT_TASK,
                 &json!({"background_task_id":"x".repeat(257)}).to_string()
             ))
             .is_err()

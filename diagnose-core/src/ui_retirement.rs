@@ -5,7 +5,6 @@ use crate::{
     model_context::tool_history::{self, Replay},
     seam::ToolRunOutput,
     session::PersistedAgentSession,
-    tool_names::INSPECT_DESKTOP_UI,
     ui_references::UiReferenceState,
 };
 use desk_agent_protocol::{
@@ -22,8 +21,8 @@ use std::collections::{HashMap, HashSet};
 
 /// Only a general device observation may cover more than the requested root.
 pub fn allowed(call: &ToolCall, grant: &CapabilityGrant) -> bool {
-    call.name == INSPECT_DESKTOP_UI
-        && grant.tool_name == INSPECT_DESKTOP_UI
+    call.name == crate::tool_names::DESKTOP_INSPECT_UI
+        && grant.tool_name == crate::tool_names::DESKTOP_INSPECT_UI
         && grant.canonical_input_digest_sha256.is_none()
         && grant.resource_scope == ["target:current_device"]
         && grant.operation_scope == ["observe"]
@@ -43,7 +42,7 @@ pub(crate) fn device(message: &ChatMessage) -> Option<&str> {
 
 /// Recover the executed selector, including defaults, from the recorded model call.
 pub(crate) fn params(call: &ToolCallRef, refs: &UiReferenceState) -> Option<UiInspectParams> {
-    if call.name != INSPECT_DESKTOP_UI {
+    if call.name != crate::tool_names::DESKTOP_INSPECT_UI {
         return None;
     }
     let mut args: Value = serde_json::from_str(&call.arguments_json).ok()?;
@@ -162,7 +161,7 @@ pub fn candidates(
         return vec![];
     };
     if entry.tools.active.is_empty()
-        || call.name != INSPECT_DESKTOP_UI
+        || call.name != crate::tool_names::DESKTOP_INSPECT_UI
         || session.model_context_state.entries.iter().any(|e| {
             e.policy_key != entry.policy_key
                 && e.last_used_session_version == entry.last_used_session_version
@@ -184,11 +183,13 @@ pub fn candidates(
     });
     for m in &history[start..] {
         for c in &m.tool_calls {
-            if c.name == INSPECT_DESKTOP_UI {
+            if c.name == crate::tool_names::DESKTOP_INSPECT_UI {
                 calls.insert(&c.id, c);
             }
         }
-        if tool_history::name(m) != Some(INSPECT_DESKTOP_UI) || device(m) != Some(device_id) {
+        if tool_history::name(m) != Some(crate::tool_names::DESKTOP_INSPECT_UI)
+            || device(m) != Some(device_id)
+        {
             continue;
         }
         step += 1;

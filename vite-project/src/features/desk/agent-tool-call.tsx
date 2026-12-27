@@ -10,7 +10,7 @@ import { ToolUiPreview } from './agent-ui-tree-view';
 import { toolLimitReason } from './agent-result-summary';
 // The server supplies the outcome. Read step counts only for the matching batch detail.
 function batchResult(tool: AiAgentToolActivity) {
-    if (!['execute_ui_actions', 'send_background_input'].includes(tool.name) || !tool.output) return null;
+    if (!['desktop_run_ui_actions', 'desktop_send_background_input'].includes(tool.name) || !tool.output) return null;
     const status = tool.toolStatus;
     if (status === 'not_executed') return { key: 'batchNotStarted', count: 0 };
     if (status === 'unknown') return { key: 'batchOutcomeUnknown', count: 0 };
@@ -124,7 +124,7 @@ export function AgentToolCall({ tool, running, displayName, initialOpen = false 
                 {tool.authorization.concrete_call_reviewed && <> · {t('pages.aiAgent.authority.reviewed')}</>}
             </p>}
             {tool.permissionReview?.source && <p className="text-muted-foreground">{t(`pages.aiAgent.permissionDecisionSource.${tool.permissionReview.source}`)}</p>}
-            {tool.name === 'inspect_desktop_ui' && tool.status === 'ok' && tool.output &&
+            {tool.name === 'desktop_inspect_ui' && tool.status === 'ok' && tool.output &&
                 <ToolUiPreview key={tool.callId} output={tool.output} />}
             {tool.output === null
                 ? <p className="text-muted-foreground">{statusLabel}</p>

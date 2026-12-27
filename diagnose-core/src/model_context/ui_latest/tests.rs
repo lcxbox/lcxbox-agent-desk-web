@@ -39,7 +39,7 @@ pub(crate) fn batch(
             "enabled":if i!=3 {"enabled"} else {"disabled"},"is_protected":true,"value":"protected-field","supported_actions":[]})
     }).collect::<Vec<_>>();
     let mut messages = crate::result_model_ids::test_fixtures::evidence(
-        "inspect_desktop_ui",
+        "desktop_inspect_ui",
         id,
         args,
         json!({"ReadContext":{"DesktopUiInspect":{
@@ -203,7 +203,7 @@ fn interleaved_scopes_leave_one_tree_and_precise_history() {
     };
     let call = ToolCall {
         id: "recall".into(),
-        name: "load_conversation_history".into(),
+        name: "conversation_load_history".into(),
         arguments_json:
             json!({"result_message_id":"first","field":"nodes","query":"Button first 2"})
                 .to_string(),
@@ -472,7 +472,7 @@ fn recalled_nodes_filter_the_original_observation_before_paging_the_tree() {
     loop {
         let call = ToolCall {
             id: "recall".into(),
-            name: "load_conversation_history".into(),
+            name: "conversation_load_history".into(),
             arguments_json: args.to_string(),
         };
         let page = exact::load(&call, &h.messages, None, None, &ctx, history, "session").unwrap();
@@ -626,7 +626,7 @@ fn mixed_history(args: Value) -> History {
     let mut h = History::default();
     h.add("old", "win", args, false);
     let mut capture = crate::result_model_ids::test_fixtures::evidence(
-        "read_current_screen",
+        "desktop_capture_screen",
         "capture",
         json!({}),
         json!({"ReadContext":{"ScreenCaptureCurrent":{"width":24}}}),
@@ -810,12 +810,12 @@ pub(crate) fn folded_batch(
 fn add_companion(messages: &mut Vec<ChatMessage>, id: &str, first: bool, capture: bool) {
     let (name, body) = if capture {
         (
-            "read_current_screen",
+            "desktop_capture_screen",
             json!({"ReadContext":{"ScreenCaptureCurrent":{"width":24}}}),
         )
     } else {
         (
-            "inspect_desktop_session",
+            "desktop_inspect_session",
             json!({"ReadContext":{"DesktopSessionInspect":{
                 "session":{"object_kind":"desktop_session","token":"session","snapshot_id":"generation"},
                 "os":"macos","displays":[]
@@ -902,7 +902,7 @@ fn nine_complete_overviews_keep_latest_and_every_companion() {
     };
     let call = ToolCall {
         id: "recall".into(),
-        name: "load_conversation_history".into(),
+        name: "conversation_load_history".into(),
         arguments_json: json!({"result_message_id":"m17","field":"nodes","query":"Button m17 1$"})
             .to_string(),
     };

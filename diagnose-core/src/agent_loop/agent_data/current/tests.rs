@@ -177,21 +177,21 @@ impl MemorySeam for Port {
             .push((preparation.into(), maximum, block.summaries.len()));
         Ok(block)
     }
-    async fn read_memories(
+    async fn memory_read(
         &self,
         _: AgentDataCall<'_>,
         _: &MemoryReadRequest,
     ) -> Result<AgentDataRead<MemoryReadResult>, AgentError> {
         unreachable!()
     }
-    async fn search_memories(
+    async fn memory_search(
         &self,
         _: AgentDataCall<'_>,
         _: &MemorySearchRequest,
     ) -> Result<AgentDataRead<MemorySearchResult>, AgentError> {
         unreachable!()
     }
-    async fn read_memory_history(
+    async fn memory_read_history(
         &self,
         _: AgentDataCall<'_>,
         _: &desk_agent_protocol::ai_agent::memory::MemoryHistoryRequest,
@@ -199,7 +199,7 @@ impl MemorySeam for Port {
     {
         unreachable!()
     }
-    async fn read_memory_source(
+    async fn memory_read_source(
         &self,
         _: AgentDataCall<'_>,
         _: &str,

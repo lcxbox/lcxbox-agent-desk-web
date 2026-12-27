@@ -31,12 +31,12 @@ export function validOutputReview(value: WaylandOutputConfirmationDto | null | u
 }
 
 export function isOutputInput(item: GrantRequestItemDto): boolean {
-    return item.toolName === 'execute_wayland_output_input' || item.providerId === 'desktop.output.input';
+    return item.toolName === 'desktop_send_output_input' || item.providerId === 'desktop.output_input';
 }
 
 export function outputApprovalBlocked(item: GrantRequestItemDto): boolean {
-    return isOutputInput(item) && (item.toolName !== 'execute_wayland_output_input'
-        || item.providerId !== 'desktop.output.input' || item.expectedEffect !== 'input_fallback'
+    return isOutputInput(item) && (item.toolName !== 'desktop_send_output_input'
+        || item.providerId !== 'desktop.output_input' || item.expectedEffect !== 'input_fallback'
         || item.suggestedMaxUses !== 1 || !validOutputReview(item.waylandOutputConfirmation)
         || item.operationScope.length !== 1 || item.operationScope[0] !== 'wayland_output_input:exact_step'
         || item.resourceScope.length !== 1 || !/^wayland_output:[0-9a-f]{64}$/.test(item.resourceScope[0]));

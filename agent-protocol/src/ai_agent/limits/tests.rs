@@ -37,7 +37,7 @@ fn defaults_preserve_content_and_work_counts_and_use_three_second_searches() {
             search.relevance_hits,
             search.time_hits,
             search.search_window_days,
-            search.search_conversations
+            search.max_search_conversations
         ),
         (4, 256, 10, 50, 90, 8)
     );
@@ -78,7 +78,7 @@ fn query_limits_count_unicode_scalars_and_custom_counts_and_windows_apply() {
     validate_queries_with_limits(&["e\u{301}".into()], false, &limits).unwrap();
     assert!(validate_queries_with_limits(&["e\u{301}x".into()], false, &limits).is_err());
     limits.search_window_days = 120;
-    limits.search_conversations = 12;
+    limits.max_search_conversations = 12;
     limits.relevance_hits = 13;
     limits.time_hits = 60;
     let mut request: ConversationSearchRequest = serde_json::from_value(serde_json::json!({

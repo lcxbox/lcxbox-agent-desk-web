@@ -18,7 +18,7 @@ async fn fixture_for(
 ) -> (ScheduleStore, Option<String>, String) {
     let mut call = ToolCall {
         id: "original-command".into(),
-        name: desk_diagnose_core::command_confirmation::COMMAND_TOOL.into(),
+        name: desk_agent_protocol::tool_names::COMMAND_RUN.into(),
         arguments_json: r#"{"schema_version":2,"shell":"bash","command":"pwd","timeout_ms":60000}"#
             .into(),
     };
@@ -113,7 +113,7 @@ async fn fixture_for(
     permission.provider_id = origin.provider_id.clone();
     permission.capability_id = capability.wire.capability_id.clone();
     permission.tool_name = call.name.clone();
-    permission.effect = CapabilityEffect::ExecuteCommand;
+    permission.effect = CapabilityEffect::RunCommand;
     permission.risk_tier = CapabilityRiskTier::R3;
     permission.use_policy = CapabilityGrantUsePolicy::OneShotExact;
     let digest = format!("{:x}", Sha256::digest(call.arguments_json.as_bytes()));
@@ -694,7 +694,7 @@ async fn scheduled_task_tool_recovery_keeps_results_and_follows_the_task_row() {
             .iter_mut()
             .find(|message| !message.tool_calls.is_empty())
             .unwrap();
-        for (id, name) in [("read", "read_task_output"), ("stop", "stop_task")] {
+        for (id, name) in [("read", "command_read_output"), ("stop", "command_stop")] {
             proposal.tool_calls.push(ToolCallRef {
                 id: id.into(),
                 name: name.into(),
@@ -829,7 +829,7 @@ async fn scheduled_refused_service_recovers_before_and_after_its_refusal_was_sav
         let db = file_db(&dir.path().join("refused.db")).await;
         let call = ToolCallRef {
             id: "service".into(),
-            name: desk_diagnose_core::command_confirmation::COMMAND_TOOL.into(),
+            name: desk_agent_protocol::tool_names::COMMAND_RUN.into(),
             arguments_json: if case == "foreground" {
                 r#"{"shell":"bash","command":"npm test","timeout_ms":1000}"#.into()
             } else {
@@ -891,7 +891,7 @@ async fn scheduled_recovery_keeps_the_skip_note_of_a_second_refused_service() {
     let db = file_db(&dir.path().join("refused-pair.db")).await;
     let service = |id: &str| ToolCallRef {
         id: id.into(),
-        name: desk_diagnose_core::command_confirmation::COMMAND_TOOL.into(),
+        name: desk_agent_protocol::tool_names::COMMAND_RUN.into(),
         arguments_json: r#"{"shell":"bash","command":"npm run dev","run_in_background":true}"#
             .into(),
     };
@@ -1176,7 +1176,7 @@ async fn a_failed_turn_closes_dangling_calls_from_durable_records() {
     for id in ["never-ran", "waiting"] {
         proposal.tool_calls.push(ToolCallRef {
             id: id.into(),
-            name: desk_diagnose_core::command_confirmation::COMMAND_TOOL.into(),
+            name: desk_agent_protocol::tool_names::COMMAND_RUN.into(),
             arguments_json: "{}".into(),
         });
     }

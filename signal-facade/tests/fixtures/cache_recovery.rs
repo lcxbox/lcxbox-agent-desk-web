@@ -5,12 +5,10 @@ async fn save_search(
     session: &mut desk_diagnose_core::session::PersistedAgentSession,
     committed: bool,
 ) {
-    use desk_agent_protocol::agent_event::ToolStatus;
+    use desk_agent_protocol::{agent_event::ToolStatus, tool_names::DESCRIBE_TOOLS};
     use desk_diagnose_core::{
         ai_agent::ai_agent_provider_registry_ref,
-        capability_disclosure::{
-            CapabilityLoadContext, LOAD_CAPABILITY_DETAILS_TOOL_NAME, apply_load_call,
-        },
+        capability_disclosure::{CapabilityLoadContext, apply_load_call},
         chat::{ChatMessage, ToolCall},
         model_profile::WireProtocol,
         replay::{ProviderReplayEnvelope, ReplayCodec, ReplayDisposition, SourceContextKey},
@@ -20,8 +18,8 @@ async fn save_search(
 
     let call = ToolCall {
         id: "search-1".into(),
-        name: LOAD_CAPABILITY_DETAILS_TOOL_NAME.into(),
-        arguments_json: json!({"tool_names":[proposal::REQUEST_SCHEDULE]}).to_string(),
+        name: DESCRIBE_TOOLS.into(),
+        arguments_json: json!({"tool_names":[desk_agent_protocol::tool_names::SCHEDULE_REQUEST]}).to_string(),
     };
     let envelope = ProviderReplayEnvelope::new(
         ReplayCodec::OpenAiResponsesItems,
@@ -98,7 +96,7 @@ fn recovered_search<'a>(
     committed: bool,
 ) -> &'a desk_diagnose_core::chat::ChatMessage {
     use desk_agent_protocol::agent_event::ToolStatus;
-    use desk_diagnose_core::schedule::proposal::REQUEST_SCHEDULE;
+    use desk_agent_protocol::tool_names::SCHEDULE_REQUEST;
 
     let search = staged
         .conversation
@@ -122,7 +120,7 @@ fn recovered_search<'a>(
         assert_eq!(Some(only), staged.conversation.last());
         assert_eq!(
             recovered.capability_disclosure.loaded_tool_names,
-            [REQUEST_SCHEDULE]
+            [SCHEDULE_REQUEST]
         );
     } else {
         assert_ne!(only.tool_status, Some(ToolStatus::Completed));

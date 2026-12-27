@@ -27,7 +27,6 @@ use crate::{
     ui_references::UiReferenceState,
 };
 
-pub const LOAD_CONVERSATION_HISTORY_TOOL_NAME: &str = "load_conversation_history";
 pub const MAX_HISTORY_MESSAGES_PER_CALL: usize = 20;
 pub const MAX_HISTORY_RESULT_BYTES: usize = 32 * 1024;
 pub const MAX_HISTORY_TOOL_RESULT_BYTES: usize = 4 * 1024;
@@ -118,7 +117,7 @@ pub struct HistoryLoadContext<'a> {
 pub fn conversation_history_tool_registry() -> Vec<RegisteredTool> {
     vec![RegisteredTool {
         spec: ToolSpec {
-            name: crate::conversation_attachment::READ_ATTACHMENT_TOOL.into(),
+            name: crate::tool_names::CONVERSATION_READ_ATTACHMENT.into(),
             description: "Read an immutable attachment from this conversation by attachment_id. When a tool result is externalized, read it before interpreting its content or taking dependent actions. Owner-uploaded files and images listed in the work_state owner-uploaded files section can be read with this tool (current-turn images are also attached directly to the user message; omit query/paging for images). JSON supports original ordered pages, never search; narrow the source tool's parameters for filtered JSON. Without query, a page returns content: one contiguous text that starts at content.start_line (a non-zero content.byte_offset_in_line continues a line split by the previous page) and fills up to max_bytes; pass the returned cursor to continue. Text supports a single-line regex query and symmetric context_lines, returned as numbered lines; each page reports total_lines stored. A source_truncated part holds only the beginning of the source output, so its end is not stored. Images return historical pixels, never fresh desktop observations. Deleted or automatically evicted contents cannot be recovered; never repeat a side effect to recreate them. After you use a page, its body may become a short receipt when you answer, settle a goal segment, submit a yielding child report, or need room before summarization. Reopen the attachment if you need the body again. Rereading requires an available attachment and remaining read budget.".into(),
             parameters_schema: json!({"type":"object", "required":["attachment_id"], "properties":{
                 "attachment_id":{"description":"Copy the attachment_id shown in the result, such as att3.","type":"string","minLength":1,"maxLength":256},
@@ -136,7 +135,7 @@ pub fn conversation_history_tool_registry() -> Vec<RegisteredTool> {
         effect: ToolEffect::ConversationHistory,
     }, RegisteredTool {
         spec: ToolSpec {
-            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
             description: "Use result_message_id=msgN to retrieve a saved result without repeating work, or file_index=true for compacted file sources. Repeat the selection with cursor. Field queries use regex by default, regex=false is literal. Otherwise load one bounded page of older compacted turns (and optionally tool calls, bounded results, and standalone events with include_tool_results=true) from this conversation. Pass around_message_id (e.g. msg4 from the summary or work_state) or before_message_id (mutually exclusive). When verifying historical tool arguments or outputs, set include_tool_results=true with a sufficient limit (up to 20).".into(),
             parameters_schema: json!({
                 "type": "object",
@@ -208,7 +207,7 @@ pub fn load_history_page_bounded(
     ctx: &HistoryLoadContext<'_>,
     _now_unix_ms: u64,
 ) -> Result<HistoryLoadResult, AgentError> {
-    if call.name != LOAD_CONVERSATION_HISTORY_TOOL_NAME {
+    if call.name != crate::tool_names::CONVERSATION_LOAD_HISTORY {
         return Err(invalid("invalid history tool"));
     }
     let input: HistoryInput =
@@ -302,7 +301,7 @@ fn select_history_window<'a>(
                 .ok_or_else(|| invalid("unknown history cursor"))?;
             if covered_through.is_some() && before >= covered_end {
                 return Err(invalid(
-                    "This message is already in your context; load_conversation_history only loads older messages covered by the checkpoint.",
+                    "This message is already in your context; conversation_load_history only loads older messages covered by the checkpoint.",
                 ));
             }
             let eligible = conversation[..before]
@@ -321,7 +320,7 @@ fn select_history_window<'a>(
                 .ok_or_else(|| invalid("unknown history cursor"))?;
             if covered_through.is_some() && anchor >= covered_end {
                 return Err(invalid(
-                    "This message is already in your context; load_conversation_history only loads older messages covered by the checkpoint.",
+                    "This message is already in your context; conversation_load_history only loads older messages covered by the checkpoint.",
                 ));
             }
             let eligible = conversation[..covered_end]
@@ -468,8 +467,8 @@ fn is_protected_data_read(message: &ChatMessage, tool_name: &str, provider_id: &
         return false;
     }
     (crate::ai_agent::data_tools::is_data_tool(tool_name)
-        && tool_name != crate::ai_agent::data_tools::MANAGE_MEMORIES)
-        || tool_name == crate::conversation_attachment::READ_ATTACHMENT_TOOL
+        && tool_name != crate::tool_names::MEMORY_MANAGE)
+        || tool_name == crate::tool_names::CONVERSATION_READ_ATTACHMENT
         || tool_name == ServerResultSource::AttachmentReadReceipt.as_str()
         || matches!(
             provider_id,
@@ -526,7 +525,7 @@ fn apply_projection_and_redaction(
     }
     if data_read {
         message.replace_identifiers(DATA_READ_PLACEHOLDER.into());
-    } else if was_image || source_tool_name == crate::tool_names::READ_CURRENT_SCREEN {
+    } else if was_image || source_tool_name == crate::tool_names::DESKTOP_CAPTURE_SCREEN {
         message.set_image(None);
     }
     // Redact every role (including Assistant text and tool call arguments) BEFORE
@@ -550,7 +549,7 @@ fn apply_projection_and_redaction(
                 .and_then(|r| r.message_alias(&message.message_id))
             {
                 format!(
-                    "\n[History preview shortened. Use load_conversation_history result_message_id={alias} field=nodes.]"
+                    "\n[History preview shortened. Use conversation_load_history result_message_id={alias} field=nodes.]"
                 )
             } else {
                 "\n[History preview shortened.]".into()
@@ -883,8 +882,10 @@ pub(crate) fn min_settleable_history_bytes(
     let empty_bytes =
         crate::ai_agent::history::serialized_tool_response_bytes(call_id, &empty_json, None)
             .map_err(|_| invalid("history projection failed"))?;
-    let err_json =
-        crate::model_input::describe_error(LOAD_CONVERSATION_HISTORY_TOOL_NAME, "budget exhausted");
+    let err_json = crate::model_input::describe_error(
+        crate::tool_names::CONVERSATION_LOAD_HISTORY,
+        "budget exhausted",
+    );
     let err_bytes =
         crate::ai_agent::history::serialized_tool_response_bytes(call_id, &err_json, None)
             .map_err(|_| invalid("history projection failed"))?;
@@ -958,7 +959,7 @@ mod tests {
             &mut message,
             false,
             false,
-            "inspect_desktop_ui",
+            "desktop_inspect_ui",
             true,
             &ctx,
             &CustomRules::none(),
@@ -1014,7 +1015,7 @@ mod tests {
         assert!(is_visible_user_message(&original));
         let call = ToolCall {
             id: "history".into(),
-            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
             arguments_json: r#"{"limit":5}"#.into(),
         };
         let result = load_history_page(&call, &[original, bridge], Some(&policy), 1_000).unwrap();
@@ -1077,7 +1078,7 @@ mod tests {
         let original = serde_json::to_string(&conversation).unwrap();
         let mut call = ToolCall {
             id: "history".into(),
-            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
             arguments_json: r#"{"limit":5}"#.into(),
         };
         let result = load_history_page(&call, &conversation, Some(&policy), 100_000).unwrap();
@@ -1142,7 +1143,7 @@ mod tests {
         let result = load_history_page(
             &ToolCall {
                 id: "history".into(),
-                name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+                name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
                 arguments_json: r#"{"limit":2}"#.into(),
             },
             &conversation,
@@ -1172,7 +1173,7 @@ mod tests {
         let conversation = vec![labeled("u1", ChatRole::User, &"x".repeat(40_000))];
         let unknown = ToolCall {
             id: "history".into(),
-            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
             arguments_json: r#"{"before_message_id":"missing"}"#.into(),
         };
         assert!(load_history_page(&unknown, &conversation, None, 0).is_err());
@@ -1180,7 +1181,7 @@ mod tests {
         let oversized = [conversation[0].clone(), current];
         let first = ToolCall {
             id: "history".into(),
-            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
             arguments_json: r#"{"limit":1}"#.into(),
         };
         assert!(load_history_page(&first, &oversized, None, 0).is_err());
@@ -1194,7 +1195,7 @@ mod tests {
         let load = |args: serde_json::Value, budget: Option<usize>| {
             let call = ToolCall {
                 id: "recall".into(),
-                name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+                name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
                 arguments_json: args.to_string(),
             };
             let ctx = HistoryLoadContext {
@@ -1262,7 +1263,7 @@ mod tests {
         // Default limit = 12 when omitted, bounded by covered_through = m14.
         let default_call = ToolCall {
             id: "h-default".into(),
-            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
             arguments_json: "{}".into(),
         };
         let default_ctx = HistoryLoadContext {
@@ -1287,7 +1288,7 @@ mod tests {
         // around_message_id centers a 4-message window around m4 within covered m1..=m8.
         let around_call = ToolCall {
             id: "h-around".into(),
-            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
             arguments_json: r#"{"around_message_id":"m4","limit":4}"#.into(),
         };
         let around_ctx = HistoryLoadContext {
@@ -1315,7 +1316,7 @@ mod tests {
         // Mutual exclusion between before_message_id and around_message_id.
         let mutex_call = ToolCall {
             id: "h-mutex".into(),
-            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
             arguments_json: r#"{"before_message_id":"m4","around_message_id":"m4"}"#.into(),
         };
         let mutex_ctx = HistoryLoadContext {
@@ -1334,7 +1335,7 @@ mod tests {
         ] {
             let check_call = ToolCall {
                 id: "h-new".into(),
-                name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+                name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
                 arguments_json: args.into(),
             };
             let check_ctx = HistoryLoadContext {
@@ -1383,7 +1384,7 @@ mod tests {
             "checking now",
             vec![crate::chat::ToolCallRef {
                 id: "c1".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: r#"{"command":"uptime"}"#.into(),
             }],
         );
@@ -1420,7 +1421,7 @@ mod tests {
                 &registry,
                 &ToolCall {
                     id: "c1".into(),
-                    name: "exec_command".into(),
+                    name: "command_run".into(),
                     arguments_json: r#"{"command":"uptime"}"#.into(),
                 },
                 &crate::seam::ToolRunOutput {
@@ -1454,7 +1455,7 @@ mod tests {
             "other",
             vec![crate::chat::ToolCallRef {
                 id: "c2".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: r#"{"command":"whoami"}"#.into(),
             }],
         );
@@ -1472,7 +1473,7 @@ mod tests {
                 &registry,
                 &ToolCall {
                     id: "c2".into(),
-                    name: "exec_command".into(),
+                    name: "command_run".into(),
                     arguments_json: r#"{"command":"whoami"}"#.into(),
                 },
                 &crate::seam::ToolRunOutput {
@@ -1513,7 +1514,7 @@ mod tests {
         // include_tool_results=false omits Tool messages & tool_calls, while preserving standalone SystemEvent.
         let call_plain = ToolCall {
             id: "h-plain".into(),
-            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
             arguments_json: r#"{"limit":10}"#.into(),
         };
         let res_plain = load_history_page(&call_plain, &conv, Some(&policy), 10_000).unwrap();
@@ -1531,7 +1532,7 @@ mod tests {
         // include_tool_results=true includes authorized tool_calls & t1 with non-empty exported envelope, omits t2.
         let call_full = ToolCall {
             id: "h-full".into(),
-            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
             arguments_json: r#"{"limit":10,"include_tool_results":true}"#.into(),
         };
         let res_full = load_history_page(&call_full, &conv, Some(&policy), 10_000).unwrap();
@@ -1550,7 +1551,7 @@ mod tests {
             .iter()
             .find(|m| m.message_id == "t1")
             .unwrap();
-        assert_eq!(t1_proj.tool_name.as_deref(), Some("exec_command"));
+        assert_eq!(t1_proj.tool_name.as_deref(), Some("command_run"));
         assert_eq!(t1_proj.tool_ok, Some(true));
         let wrapped =
             crate::model_message_labels::conversation_history_result_envelope_from_envelopes(
@@ -1582,12 +1583,12 @@ mod tests {
             vec![
                 crate::chat::ToolCallRef {
                     id: "c-screen".into(),
-                    name: crate::tool_names::READ_CURRENT_SCREEN.into(),
+                    name: crate::tool_names::DESKTOP_CAPTURE_SCREEN.into(),
                     arguments_json: "{}".into(),
                 },
                 crate::chat::ToolCallRef {
                     id: "c-data".into(),
-                    name: crate::ai_agent::data_tools::READ_CONVERSATION.into(),
+                    name: crate::tool_names::CONVERSATION_READ.into(),
                     arguments_json: r#"{"conversation_id":"conv-1"}"#.into(),
                 },
             ],
@@ -1628,7 +1629,7 @@ mod tests {
                 &registry,
                 &ToolCall {
                     id: "c-screen".into(),
-                    name: crate::tool_names::READ_CURRENT_SCREEN.into(),
+                    name: crate::tool_names::DESKTOP_CAPTURE_SCREEN.into(),
                     arguments_json: "{}".into(),
                 },
                 &crate::seam::ToolRunOutput {
@@ -1658,8 +1659,7 @@ mod tests {
             .data_envelope
             .unwrap();
         data_env.provenance.source_provider_id = "agent-data-source".into();
-        data_env.provenance.source_tool_name =
-            crate::ai_agent::data_tools::READ_CONVERSATION.into();
+        data_env.provenance.source_tool_name = crate::tool_names::CONVERSATION_READ.into();
         data_res.data_envelope = Some(data_env);
 
         let conv = vec![
@@ -1671,7 +1671,7 @@ mod tests {
         ];
         let call = ToolCall {
             id: "h-media".into(),
-            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
             arguments_json: r#"{"limit":10,"include_tool_results":true}"#.into(),
         };
         let res = load_history_page(&call, &conv, Some(&policy), 10_000).unwrap();
@@ -1692,9 +1692,11 @@ mod tests {
         assert_eq!(data_proj.text, DATA_READ_PLACEHOLDER);
         assert!(!res.content.contains("secret memory body 999"));
         // Stale data-read envelope must not leak into exported source_envelopes.
-        assert!(!res.source_envelopes.iter().any(|e| {
-            e.provenance.source_tool_name == crate::ai_agent::data_tools::READ_CONVERSATION
-        }));
+        assert!(
+            !res.source_envelopes
+                .iter()
+                .any(|e| { e.provenance.source_tool_name == crate::tool_names::CONVERSATION_READ })
+        );
     }
 
     #[test]
@@ -1708,7 +1710,7 @@ mod tests {
         );
         assistant.tool_calls = vec![crate::chat::ToolCallRef {
             id: "c1".into(),
-            name: "exec_command".into(),
+            name: "command_run".into(),
             arguments_json: format!("{{\"cmd\":\"echo {prefix}{split_secret}\"}}"),
         }];
         let mut t1 = labeled("t1", ChatRole::Tool, &format!("{prefix}{split_secret}"));
@@ -1742,7 +1744,7 @@ mod tests {
         };
         let call = ToolCall {
             id: "h-redact".into(),
-            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
             arguments_json: r#"{"limit":10,"include_tool_results":true}"#.into(),
         };
         let res = load_history_page_bounded(&call, &conv, None, None, &ctx, 0).unwrap();
@@ -1782,7 +1784,7 @@ mod tests {
         // A page without the owner message still carries the closed reason code.
         let call_tight = ToolCall {
             id: "h-tight".into(),
-            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
             arguments_json: r#"{"limit":10,"include_tool_results":true}"#.into(),
         };
         let ctx_tight = HistoryLoadContext {
@@ -1807,7 +1809,7 @@ mod tests {
         // 2) around_message_id="m2" with tight budget prioritizes keeping the anchor m2 first.
         let call_around = ToolCall {
             id: "h-around-anchor".into(),
-            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
             arguments_json: r#"{"around_message_id":"m2","limit":10,"include_tool_results":true}"#
                 .into(),
         };
@@ -1833,7 +1835,7 @@ mod tests {
         let conv = vec![evt, labeled("u1", ChatRole::User, "later")];
         let call = ToolCall {
             id: "h-evt".into(),
-            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
             arguments_json: r#"{"limit":5}"#.into(),
         };
         let res = load_history_page(&call, &conv, None, 0).unwrap();
@@ -1864,7 +1866,7 @@ mod tests {
 
         let next_call = ToolCall {
             id: "h-around-evt".into(),
-            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
             arguments_json: serde_json::json!({ "around_message_id": alias }).to_string(),
         };
         let (expanded, _) = refs.expand_call(&next_call).unwrap();
@@ -1882,7 +1884,7 @@ mod tests {
             "   ",
             vec![crate::chat::ToolCallRef {
                 id: "tc-shell".into(),
-                name: "exec_command".into(),
+                name: "command_run".into(),
                 arguments_json: "{}".into(),
             }],
         );
@@ -1918,7 +1920,7 @@ mod tests {
         // 1) include_tool_results=false skips empty imageless assistant shell while keeping imaged one.
         let call_no_tools = ToolCall {
             id: "h-no-tools".into(),
-            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
             arguments_json: "{}".into(),
         };
         let ctx_no_tools = HistoryLoadContext {
@@ -1940,7 +1942,7 @@ mod tests {
         // 2) include_tool_results=true retains both the assistant tool call shell and tool result.
         let call_with_tools = ToolCall {
             id: "h-with-tools".into(),
-            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            name: crate::tool_names::CONVERSATION_LOAD_HISTORY.into(),
             arguments_json: r#"{"include_tool_results":true}"#.into(),
         };
         let ctx_with_tools = HistoryLoadContext {

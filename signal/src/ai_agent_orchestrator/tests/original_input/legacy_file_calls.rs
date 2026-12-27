@@ -44,14 +44,14 @@ async fn legacy_file_calls_are_refused_before_approval_or_dispatch_on_signal() {
         "server_api_version":1,"os":"macos","interactive_session_incarnation":"worker",
         "local_ceiling_revision":1,"exec_sandbox":{"state":"supported"},
         "exec_identity":{"elevated":false,"system":false,"root":false},
-        "capabilities":[{"capability":Capability::FileContentRead,"adapter":{"kind":"file_system",
+        "capabilities":[{"capability":Capability::FileReadText,"adapter":{"kind":"file_system",
             "version":desk_diagnose_core::ai_agent::FILE_WORKSPACE_ADAPTER_VERSION},"supported":true,"ready":true,"reason":null}]
     })).unwrap();
     let readiness = crate::computer_use_readiness::global_computer_use_readiness_cache();
     readiness.update(&connection, report, now).unwrap();
     let owner = crate::control_authorizer::SINGLE_ACCOUNT_USER_ID;
     let registry = desk_diagnose_core::ai_agent::ai_agent_provider_registry();
-    let read = registry.capability_for_tool("read_text_file").unwrap();
+    let read = registry.capability_for_tool("file_read_text").unwrap();
     let provider = registry
         .provider_for_capability(&read.wire.capability_id)
         .unwrap();
@@ -67,10 +67,10 @@ async fn legacy_file_calls_are_refused_before_approval_or_dispatch_on_signal() {
         let tool = if nested {
             "request_permissions"
         } else {
-            "read_text_file"
+            "file_read_text"
         };
         let args = if nested {
-            json!({"items":[{"item_id":"read","provider_id":provider.wire.provider_id,"tool_name":"read_text_file",
+            json!({"items":[{"item_id":"read","provider_id":provider.wire.provider_id,"tool_name":"file_read_text",
                 "expected_effect":read.wire.effect,"exact_input":exact,"suggested_max_uses":1,"reason":"Read the requested file"}]})
         } else {
             exact
@@ -114,7 +114,7 @@ async fn legacy_file_calls_are_refused_before_approval_or_dispatch_on_signal() {
             let discover = super::super::permission_object::tool_reply_with_id(
                 "load-read",
                 "describe_tools",
-                json!({"tool_names":["read_text_file"]}),
+                json!({"tool_names":["file_read_text"]}),
             );
             capture_one_openai_request_with_sse(&listener, &discover).await;
             let reply =

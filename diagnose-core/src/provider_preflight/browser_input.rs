@@ -71,22 +71,28 @@ pub fn browser_action_from_call(
         )
     };
     let action = match call.name.as_str() {
-        "browser_open_page" => {
-            let args: OpenArgs = serde_json::from_str(&call.arguments_json)
+        crate::tool_names::BROWSER_NAVIGATE => {
+            let raw: serde_json::Value = serde_json::from_str(&call.arguments_json)
                 .map_err(|error| decode(&error.to_string()))?;
-            BrowserAction::OpenPage {
-                target: args.target,
+            let has_page = raw
+                .as_object()
+                .is_some_and(|object| object.contains_key("page"));
+            if has_page {
+                let args: NavigateArgs =
+                    serde_json::from_value(raw).map_err(|error| decode(&error.to_string()))?;
+                BrowserAction::NavigatePage {
+                    page: args.page,
+                    target: args.target,
+                }
+            } else {
+                let args: OpenArgs =
+                    serde_json::from_value(raw).map_err(|error| decode(&error.to_string()))?;
+                BrowserAction::OpenPage {
+                    target: args.target,
+                }
             }
         }
-        "browser_navigate_page" => {
-            let args: NavigateArgs = serde_json::from_str(&call.arguments_json)
-                .map_err(|error| decode(&error.to_string()))?;
-            BrowserAction::NavigatePage {
-                page: args.page,
-                target: args.target,
-            }
-        }
-        "browser_take_snapshot" => {
+        crate::tool_names::BROWSER_SNAPSHOT_PAGE => {
             let args: SnapshotArgs = serde_json::from_str(&call.arguments_json)
                 .map_err(|error| decode(&error.to_string()))?;
             BrowserAction::TakeSnapshot {
@@ -94,7 +100,7 @@ pub fn browser_action_from_call(
                 max_elements: args.max_elements,
             }
         }
-        "browser_wait_for" => {
+        crate::tool_names::BROWSER_WAIT => {
             let args: WaitArgs = serde_json::from_str(&call.arguments_json)
                 .map_err(|error| decode(&error.to_string()))?;
             BrowserAction::WaitFor {
@@ -104,7 +110,7 @@ pub fn browser_action_from_call(
                 timeout_ms: args.timeout_ms,
             }
         }
-        "browser_fill_form" => {
+        crate::tool_names::BROWSER_FILL_FORM => {
             let args: FillArgs = serde_json::from_str(&call.arguments_json)
                 .map_err(|error| decode(&error.to_string()))?;
             BrowserAction::FillForm {
@@ -112,7 +118,7 @@ pub fn browser_action_from_call(
                 fields: args.fields,
             }
         }
-        "browser_upload_file" => {
+        crate::tool_names::BROWSER_UPLOAD_FILE => {
             let args: UploadArgs = serde_json::from_str(&call.arguments_json)
                 .map_err(|error| decode(&error.to_string()))?;
             if args.source_message_id.trim().is_empty() {

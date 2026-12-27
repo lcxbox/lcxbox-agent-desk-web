@@ -43,7 +43,7 @@ impl SignalAiAgentTools {
             .get_fresh(&connection, jiff::Timestamp::now())
             .is_some_and(|current| {
                 current.readiness.capabilities.iter().any(|item| {
-                    item.capability == desk_agent_protocol::Capability::FileMetadataRead
+                    item.capability == desk_agent_protocol::Capability::FileList
                         && item.supported
                         && item.ready
                 })
@@ -136,7 +136,7 @@ impl SignalAiAgentTools {
             .get_fresh(&connection_id, jiff::Timestamp::now())
             .ok_or_else(unavailable)?;
         if !readiness.readiness.capabilities.iter().any(|item| {
-            item.capability == desk_agent_protocol::Capability::ShellExecConfirmed
+            item.capability == desk_agent_protocol::Capability::CommandRunConfirmed
                 && item.supported
                 && item.ready
         }) {

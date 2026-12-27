@@ -53,7 +53,7 @@ fn decision_fixture() -> (
             skill_materialize_confirmation: None,
             item_id: "inspect".into(),
             provider_id: "desktop.session".into(),
-            tool_name: "inspect_desktop_session".into(),
+            tool_name: "desktop_inspect_session".into(),
             expected_effect: CapabilityEffect::ReadDevice,
             resource_scope: vec!["target:current_device".into()],
             operation_scope: vec!["observe".into()],
@@ -131,7 +131,7 @@ fn web_host_grants_reuse_urls_until_expiry_on_both_surfaces() {
     let request = fixture_request(
         &crate::chat::ToolCall {
             id: "permission".into(), name: crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),
-            arguments_json: serde_json::json!({"items":[{"item_id":"web", "tool_name":"fetch_public_web_page", "exact_input":{"url":"https://EXAMPLE.com./docs"}, "reason":"Read official documentation"}]}).to_string(),
+            arguments_json: serde_json::json!({"items":[{"item_id":"web", "tool_name":"web_fetch_page", "exact_input":{"url":"https://EXAMPLE.com./docs"}, "reason":"Read official documentation"}]}).to_string(),
         }, &registry, "permission-web".into(), 1, "2026-10-11T00:00:00Z".into(),
     ).unwrap();
     let item = &request.items[0];
@@ -275,7 +275,7 @@ fn web_host_grants_reuse_urls_until_expiry_on_both_surfaces() {
         bound_to_device_session.target_session_id = Some("device-session".into());
         assert!(bound_to_device_session.validate().is_err());
         let mut other_selection = original.clone();
-        other_selection.tool_names = vec![crate::web_research::WEB_SEARCH_TOOL_NAME.into()];
+        other_selection.tool_names = vec![crate::tool_names::WEB_SEARCH.into()];
         for selection in [None, Some(&other_selection)] {
             assert!(
                 build_permission_grants(&targetless, &request, &decisions, &context, selection)
@@ -302,7 +302,7 @@ fn web_host_grants_reuse_urls_until_expiry_on_both_surfaces() {
             let mut invalid = grant.clone();
             match change {
                 0 => invalid.canonical_input_digest_sha256 = Some("a".repeat(64)),
-                1 => invalid.tool_name = "search_public_web".into(),
+                1 => invalid.tool_name = "web_search".into(),
                 2 => invalid.resource_scope = vec!["external_url_input:digest".into()],
                 _ => invalid.remaining_uses = 0,
             }
@@ -501,7 +501,7 @@ fn desktop_action_bundle_issues_only_owner_selected_bounded_reads_on_both_surfac
     let call = crate::chat::ToolCall { id: "click-request".into(),
         name: crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),
         arguments_json: serde_json::json!({"items":[{
-            "item_id":"click", "provider_id":"desktop.ui.action", "tool_name":"execute_ui_actions",
+            "item_id":"click", "provider_id":"desktop.ui_action", "tool_name":"desktop_run_ui_actions",
             "expected_effect":"mutate_application", "suggested_max_uses":1,
             "reason":"Click in the selected application", "application_scope":{
                 "application":{"token":"app-token","snapshot_id":"snapshot","object_kind":"application"},
@@ -596,7 +596,7 @@ fn desktop_action_bundle_issues_only_owner_selected_bounded_reads_on_both_surfac
         assert!(
             !narrowed
                 .iter()
-                .any(|grant| grant.tool_name == "inspect_desktop_ui")
+                .any(|grant| grant.tool_name == "desktop_inspect_ui")
         );
         decisions[2] = saved;
         let mut unavailable = inventory.clone();
@@ -786,8 +786,8 @@ fn compile(
     let registry = crate::ai_agent::ai_agent_provider_registry();
     let inventory = vec![CapabilityAvailability {
         provider_id: "desktop.session".into(),
-        capability_id: "desktop.session.inspect".into(),
-        tool_name: "inspect_desktop_session".into(),
+        capability_id: "desktop.inspect.session".into(),
+        tool_name: "desktop_inspect_session".into(),
         compiled: true,
         enabled: true,
         connected: true,
@@ -829,7 +829,7 @@ fn assert_ui_read_binding(input: serde_json::Value) {
     let registry = crate::ai_agent::ai_agent_provider_registry();
     let waiting = input.get("wait").is_some();
     let request = fixture_request(
-        &ToolCall { id: "request".into(), name: "request_permissions".into(), arguments_json: serde_json::json!({"items":[{"item_id":"inspect","tool_name":"inspect_desktop_ui","exact_input":input,"reason":"Find Calculator"}]}).to_string() },
+        &ToolCall { id: "request".into(), name: "request_permissions".into(), arguments_json: serde_json::json!({"items":[{"item_id":"inspect","tool_name":"desktop_inspect_ui","exact_input":input,"reason":"Find Calculator"}]}).to_string() },
         &registry, "permission-1".into(), 1, "2026-08-30T00:00:00Z".into(),
     ).unwrap();
     let item = &request.items[0];
@@ -844,7 +844,7 @@ fn assert_ui_read_binding(input: serde_json::Value) {
     }];
     let inventory = vec![CapabilityAvailability {
         provider_id: item.provider_id.clone(),
-        capability_id: "desktop.ui.inspect".into(),
+        capability_id: "desktop.inspect.ui".into(),
         tool_name: item.tool_name.clone(),
         compiled: true,
         enabled: true,
@@ -853,7 +853,7 @@ fn assert_ui_read_binding(input: serde_json::Value) {
         reason: None,
     }];
     let history = vec![
-        ChatMessage::agent_tool_calls("observation-call", "", vec![ToolCallRef { id: "observe".into(), name: "inspect_desktop_session".into(), arguments_json: "{}".into() }]),
+        ChatMessage::agent_tool_calls("observation-call", "", vec![ToolCallRef { id: "observe".into(), name: "desktop_inspect_session".into(), arguments_json: "{}".into() }]),
         ChatMessage::tool_result("observation", "observe", serde_json::json!({"ReadContext":{"DesktopSessionInspect":{"session":{"token":"session-id","snapshot_id":"identity-1","object_kind":"desktop_session"}}}}).to_string()),
     ];
     let original = ReadContextSelection {
@@ -930,7 +930,7 @@ fn assert_ui_read_binding(input: serde_json::Value) {
             let call = crate::ui_model_ids::resolve_call(
                 &ToolCall {
                     id: "inspect".into(),
-                    name: "inspect_desktop_ui".into(),
+                    name: "desktop_inspect_ui".into(),
                     arguments_json: arguments.to_string(),
                 },
                 &history,
@@ -1103,10 +1103,10 @@ fn exact_external_grant_never_restores_removed_scopes_or_destinations() {
     let item = &mut request.items[0];
     item.selected_device_target = None;
     item.provider_id = "web.search".into();
-    item.tool_name = "search_public_web".into();
+    item.tool_name = "web_search".into();
     item.expected_effect = CapabilityEffect::ExportData;
     item.resource_scope = crate::capability_grant::exact_external_query_resource_scope(&digest);
-    item.operation_scope = vec!["search_public_web".into()];
+    item.operation_scope = vec!["web_search".into()];
     item.export_destinations = vec![DestinationIdentity::WebResearch {
         connector_id: crate::ai_agent::BRAVE_WEB_SEARCH_CONNECTOR_ID.into(),
     }];
@@ -1124,7 +1124,7 @@ fn exact_external_grant_never_restores_removed_scopes_or_destinations() {
         .unwrap()
         .capabilities
         .iter()
-        .find(|capability| capability.tool_spec.name == "search_public_web")
+        .find(|capability| capability.tool_spec.name == "web_search")
         .unwrap();
     let inventory = vec![CapabilityAvailability {
         provider_id: item.provider_id.clone(),
@@ -1166,15 +1166,15 @@ fn readiness_browser_surface_can_back_only_browser_grants() {
     };
 
     assert!(object_ref_matches_fresh_object_capability(
-        desk_agent_protocol::Capability::BrowserPageNavigateConfirmed,
+        desk_agent_protocol::Capability::BrowserNavigateConfirmed,
         &surface,
     ));
     assert!(object_ref_matches_fresh_object_capability(
-        desk_agent_protocol::Capability::BrowserInputFallbackConfirmed,
+        desk_agent_protocol::Capability::BrowserInputConfirmed,
         &surface,
     ));
     assert!(!object_ref_matches_fresh_object_capability(
-        desk_agent_protocol::Capability::FileMetadataRead,
+        desk_agent_protocol::Capability::FileList,
         &surface,
     ));
 }
@@ -1256,7 +1256,7 @@ fn application_scope_is_reusable_but_cannot_cross_actions_apps_or_expiry() {
     let registry = crate::ai_agent::ai_agent_provider_registry();
     let app =
         serde_json::json!({"token":"calendar","snapshot_id":"apps","object_kind":"application"});
-    let planning = crate::chat::ToolCall { id:"request".into(), name:crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(), arguments_json:serde_json::json!({"items":[{"item_id":"calendar", "tool_name":"execute_ui_actions", "application_scope":{"application":app,"actions":["invoke","set_value"]}, "suggested_max_uses":12,"reason":"Create the meeting"}]}).to_string() };
+    let planning = crate::chat::ToolCall { id:"request".into(), name:crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(), arguments_json:serde_json::json!({"items":[{"item_id":"calendar", "tool_name":"desktop_run_ui_actions", "application_scope":{"application":app,"actions":["invoke","set_value"]}, "suggested_max_uses":12,"reason":"Create the meeting"}]}).to_string() };
     let request = fixture_request(
         &planning,
         &registry,
@@ -1393,7 +1393,7 @@ fn scroll_approval_keeps_semantic_and_background_authority_separate() {
         ProductSurface::OssPersonalOwner,
         ProductSurface::ManagerPersonalOwner,
     ] {
-        for tool in ["execute_ui_actions", "send_background_input"] {
+        for tool in ["desktop_run_ui_actions", "desktop_send_background_input"] {
             let planning = crate::chat::ToolCall {id:"request".into(),name:crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),arguments_json:serde_json::json!({"items":[{"item_id":"scroll","tool_name":tool,"application_scope":{"application":app,"actions":["scroll"]},"suggested_max_uses":2,"reason":"Scroll requested content"}]}).to_string()};
             let request = fixture_request(
                 &planning,
@@ -1404,7 +1404,7 @@ fn scroll_approval_keeps_semantic_and_background_authority_separate() {
             )
             .unwrap();
             let item = &request.items[0];
-            let expected = if tool == "execute_ui_actions" {
+            let expected = if tool == "desktop_run_ui_actions" {
                 "ui:scroll"
             } else {
                 "background_input:scroll"
@@ -1445,7 +1445,7 @@ fn scroll_approval_keeps_semantic_and_background_authority_separate() {
             let grant = build_permission_grants(&session, &request, &decisions, &context, None)
                 .unwrap()
                 .remove(0);
-            let call = crate::chat::ToolCall {id:"call".into(),name:"execute_ui_actions".into(),arguments_json:serde_json::json!({"application":app,"target":{"token":"list","snapshot_id":"ui","object_kind":"ui_element"},"action":{"kind":"scroll","params":{"horizontal":0,"vertical":2}}}).to_string()};
+            let call = crate::chat::ToolCall {id:"call".into(),name:"desktop_run_ui_actions".into(),arguments_json:serde_json::json!({"application":app,"target":{"token":"list","snapshot_id":"ui","object_kind":"ui_element"},"action":{"kind":"scroll","params":{"horizontal":0,"vertical":2}}}).to_string()};
             let preflight = UiCallPreflight::build(&registry, surface, &call, now).unwrap();
             let subject = ProviderCallSubject {
                 actor_id: &session.actor_id,
@@ -1458,13 +1458,13 @@ fn scroll_approval_keeps_semantic_and_background_authority_separate() {
             };
             assert_eq!(
                 match_capability_grant(&grant, &preflight.grant_call(&subject).unwrap()).is_ok(),
-                tool == "execute_ui_actions"
+                tool == "desktop_run_ui_actions"
             );
             if let PermissionItemDecision::Approve {
                 operation_scope, ..
             } = &mut decisions[0].decision
             {
-                *operation_scope = vec![if tool == "execute_ui_actions" {
+                *operation_scope = vec![if tool == "desktop_run_ui_actions" {
                     "background_input:scroll".into()
                 } else {
                     "ui:scroll".into()
@@ -1485,7 +1485,7 @@ fn background_scope_is_reusable_but_cannot_cross_actions_apps_or_expiry() {
     let registry = crate::ai_agent::ai_agent_provider_registry();
     let app =
         serde_json::json!({"token":"calendar","snapshot_id":"apps","object_kind":"application"});
-    let planning = crate::chat::ToolCall { id:"request".into(), name:crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(), arguments_json:serde_json::json!({"items":[{"item_id":"calendar", "tool_name":"send_background_input", "application_scope":{"application":app,"actions":["key_press","type_text"]}, "suggested_max_uses":12,"reason":"Create the meeting"}]}).to_string() };
+    let planning = crate::chat::ToolCall { id:"request".into(), name:crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(), arguments_json:serde_json::json!({"items":[{"item_id":"calendar", "tool_name":"desktop_send_background_input", "application_scope":{"application":app,"actions":["key_press","type_text"]}, "suggested_max_uses":12,"reason":"Create the meeting"}]}).to_string() };
     let request = fixture_request(
         &planning,
         &registry,
@@ -1718,7 +1718,7 @@ fn conversion_permission_freezes_source_and_directory_for_manual_and_ai_on_both_
         ));
         let text = serde_json::to_string(&output).unwrap();
         let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
-        let source_descriptor = registry.capability_for_tool("inspect_files").unwrap();
+        let source_descriptor = registry.capability_for_tool("file_list").unwrap();
         let source_provider = registry
             .provider_for_capability(&source_descriptor.wire.capability_id)
             .unwrap();
@@ -1734,7 +1734,7 @@ fn conversion_permission_freezes_source_and_directory_for_manual_and_ai_on_both_
             },
             provenance: DataProvenance {
                 source_provider_id: source_provider.wire.provider_id.clone(),
-                source_tool_name: "inspect_files".into(),
+                source_tool_name: "file_list".into(),
                 source_object_id: Some("source-read".into()),
                 source_envelope_ids: vec![],
             },
@@ -1750,7 +1750,7 @@ fn conversion_permission_freezes_source_and_directory_for_manual_and_ai_on_both_
             "",
             vec![ToolCallRef {
                 id: "source-read".into(),
-                name: "inspect_files".into(),
+                name: "file_list".into(),
                 arguments_json: r#"{"directory_request_id":"directory"}"#.into(),
             }],
         ));
@@ -1758,11 +1758,11 @@ fn conversion_permission_freezes_source_and_directory_for_manual_and_ai_on_both_
         let arguments = serde_json::json!({"directory_request_id":"directory", "source":{"kind":"directory_entry","file_result_call_id":"source-read","entry_name":"notes.md"}, "output_name":"converted.pdf", "conversion":{"kind":"markdown_to_pdf"}});
         let operation = ToolCall {
             id: "convert".into(),
-            name: "convert_document".into(),
+            name: "document_convert".into(),
             arguments_json: arguments.to_string(),
         };
         let planning = ToolCall { id: "permission-call".into(), name: crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),
-            arguments_json: serde_json::json!({"items":[{"item_id":"convert", "tool_name":"convert_document", "exact_input":arguments, "reason":"Convert the requested file", "suggested_max_uses":1}]}).to_string() };
+            arguments_json: serde_json::json!({"items":[{"item_id":"convert", "tool_name":"document_convert", "exact_input":arguments, "reason":"Convert the requested file", "suggested_max_uses":1}]}).to_string() };
         let mut request = fixture_request(
             &planning,
             &registry,
@@ -1791,11 +1791,11 @@ fn conversion_permission_freezes_source_and_directory_for_manual_and_ai_on_both_
                 max_uses: 1,
             },
         }];
-        let descriptor = registry.capability_for_tool("convert_document").unwrap();
+        let descriptor = registry.capability_for_tool("document_convert").unwrap();
         let inventory = vec![CapabilityAvailability {
             provider_id: item.provider_id.clone(),
             capability_id: descriptor.wire.capability_id.clone(),
-            tool_name: "convert_document".into(),
+            tool_name: "document_convert".into(),
             compiled: true,
             enabled: true,
             connected: true,
