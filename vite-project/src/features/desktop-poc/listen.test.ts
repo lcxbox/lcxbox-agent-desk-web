@@ -41,6 +41,28 @@ it('does not request a microphone if model initialization fails', async () => {
     expect(lab.close).toHaveBeenCalledOnce()
 })
 
+it('waits for confirmed speech before interrupting and ignores a cancelled detector', async () => {
+    const lab = fixture()
+    create.mockImplementationOnce(options => ({
+        start: options.getStream, destroy: lab.destroy,
+    }))
+    await lab.run()
+    const vad = create.mock.calls[0][0]
+    vad.onSpeechStart()
+    vad.onVADMisfire()
+    expect(lab.state).not.toHaveBeenCalledWith('speaking')
+    expect(lab.submit).not.toHaveBeenCalled()
+    vad.onSpeechStart()
+    vad.onSpeechRealStart()
+    expect(lab.state).toHaveBeenLastCalledWith('speaking')
+    lab.controller.abort()
+    lab.state.mockClear()
+    vad.onSpeechRealStart()
+    vad.onSpeechEnd(new Float32Array(16000))
+    expect(lab.state).not.toHaveBeenCalled()
+    expect(lab.submit).not.toHaveBeenCalled()
+})
+
 it('closes the microphone when worklet setup fails after permission', async () => {
     const lab = fixture()
     await expect(lab.run()).rejects.toThrow('worklet')

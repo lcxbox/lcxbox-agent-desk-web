@@ -1,6 +1,6 @@
 import { Speaker, capture, changed, checkSurface, stopTracks } from './media'
 
-type Listening = 'off' | 'loading' | 'listening' | 'speaking' | 'transcribing' | 'review' | 'paused'
+type Listening = 'off' | 'loading' | 'listening' | 'speaking' | 'transcribing' | 'queued' | 'review' | 'paused'
 type Problem = 'microphone' | 'tooLong' | 'shareError' | 'surface' | 'visionError' | 'audioError' | 'asrError' | 'frameError'
 type Entry = { question: string, text: string, time: number, index: number }
 
@@ -8,7 +8,13 @@ const initial = {
     status: 'connecting' as 'connecting' | 'denied' | 'connected' | 'offline',
     live: false, sharing: false, pending: false, watching: false, left: 0, seconds: 0,
     mic: 'off' as Listening, tts: false, playing: false, busy: false, count: 0,
-    draft: '', question: '', error: '' as '' | Problem, history: [] as Entry[],
+    draft: '', question: '', queued: '', error: '' as '' | Problem, history: [] as Entry[],
+}
+
+function isEcho(text: string, playback: string) {
+    const normalize = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+    const words = normalize(text)
+    return words.length >= 4 && normalize(playback).includes(words)
 }
 
 export class DesktopSession {
@@ -23,6 +29,8 @@ export class DesktopSession {
     private turn = 0
     private speech = 0
     private recording = 0
+    private echo = ''
+    private expires = 0
     private selection = 0
     private timer?: number
     private video?: HTMLVideoElement
@@ -67,12 +75,18 @@ export class DesktopSession {
             const { type, id, text, live, left } = JSON.parse(event.data)
             if (type === 'denied') this.update({ status: 'denied' })
             if (type === 'ready') this.update({ status: 'connected', live })
-            if (type === 'draft' && id === this.recording) {
+            if (type === 'draft' && this.recording && id === this.recording) {
                 this.recording = 0
-                if (!text) return this.micFailed('asrError')
-                this.update({ draft: text, mic: 'review' })
+                if (!text?.trim()) return this.micFailed('asrError')
+                if (this.echo && isEcho(text, this.echo)) {
+                    this.update({ mic: 'paused' })
+                    return this.resumeMic()
+                }
+                if (!this.state.watching || !this.state.left) return this.update({ draft: text, mic: 'review' })
+                this.update({ queued: text.trim(), mic: 'queued' })
+                return this.watchStep()
             }
-            if (type === 'audioEnd' && id === this.speech) {
+            if (type === 'audioEnd' && this.speech && id === this.speech) {
                 if (text === null) return this.audioFailed()
                 this.player.drain(() => this.audioDone(id))
             }
@@ -88,8 +102,8 @@ export class DesktopSession {
                 const entry = { question: this.state.question, text, time: Date.now(), index: this.state.count }
                 this.update({ busy: false, history: [entry, ...this.state.history].slice(0, 10) })
                 if (!this.state.left) this.stopTimer()
+                if (this.state.queued) return this.watchStep()
                 if (this.state.tts && !['speaking', 'transcribing', 'review'].includes(this.state.mic)) {
-                    this.pauseMic()
                     this.speech = id
                     this.update({ playing: true })
                     if (this.state.live) this.send({ type: 'speak', id })
@@ -141,17 +155,27 @@ export class DesktopSession {
         this.update({ watching: watch, playing: false, question: question.trim(), seconds: watch ? 120 : 0,
             draft: '', error: '', left: watch ? 10 : 0 })
         this.frame(watch ? 'watch' : 'ask')
+        this.resumeMic()
         if (!watch || !this.state.watching) return
-        const expires = performance.now() + 120000
-        this.timer = window.setInterval(() => {
-            const now = performance.now()
-            if (now >= expires) return this.stopTask()
-            this.update({ seconds: Math.ceil((expires - now) / 1000) })
-            if (this.state.busy || this.state.playing || !this.last || !this.state.left
-                || now - this.lastTime < 5500 || !this.video) return
-            const sample = capture(this.video, true).getImageData(0, 0, 160, 90).data
-            if (changed(this.last, sample)) this.frame('change')
-        }, 500)
+        this.expires = performance.now() + 120000
+        this.timer = window.setInterval(() => this.watchStep(), 500)
+    }
+
+    private watchStep() {
+        const now = performance.now()
+        if (now >= this.expires) return this.stopTask()
+        this.update({ seconds: Math.ceil((this.expires - now) / 1000) })
+        if (this.state.busy || this.state.playing || !this.last || !this.state.left
+            || now - this.lastTime < 5500 || !this.video) return
+        if (this.state.queued) {
+            this.update({ question: this.state.queued, queued: '', mic: 'paused' })
+            this.frame('change')
+            this.resumeMic()
+            return
+        }
+        if (this.state.mic === 'speaking' || this.state.mic === 'transcribing' || this.state.draft) return
+        const sample = capture(this.video, true).getImageData(0, 0, 160, 90).data
+        if (changed(this.last, sample)) this.frame('change')
     }
 
     private frame(type: 'watch' | 'ask' | 'change') {
@@ -179,6 +203,7 @@ export class DesktopSession {
 
     stopTask() {
         this.turn = 0
+        if (this.state.watching && this.state.mic !== 'off') this.toggleMic()
         this.stopTimer()
         this.send({ type: 'stop' })
         this.update({ busy: false })
@@ -207,17 +232,27 @@ export class DesktopSession {
         this.mic = undefined
         if (this.recording) this.send({ type: 'cancelDraft' })
         this.recording = 0
-        this.update({ mic: 'paused' })
+        this.update({ mic: 'paused', queued: '' })
     }
 
     private resumeMic() {
-        if (this.state.mic !== 'paused' || this.state.playing || this.state.draft || this.state.busy) return
+        if (this.state.mic !== 'paused' || this.state.draft) return
         const controller = new AbortController()
         this.mic = controller
         const signal = controller.signal
+        this.echo = ''
         this.update({ mic: 'loading' })
         void import('./listen').then(({ listen }) => listen(signal,
-            mic => this.update({ mic }), wav => {
+            mic => {
+                if (signal.aborted) return
+                this.update({ mic })
+                if (mic === 'speaking' && this.state.playing) {
+                    this.echo = this.state.history[0].text
+                    this.interrupt()
+                }
+            }, wav => {
+                if (signal.aborted) return
+                if (this.state.watching && performance.now() >= this.expires) return this.stopTask()
                 this.pauseMic()
                 this.recording = ++this.seq
                 const packet = new Uint8Array(wav.byteLength + 4)
@@ -235,7 +270,6 @@ export class DesktopSession {
             this.update({ mic: 'off' })
             return
         }
-        this.interrupt()
         this.update({ mic: 'paused', error: '' })
         this.resumeMic()
     }

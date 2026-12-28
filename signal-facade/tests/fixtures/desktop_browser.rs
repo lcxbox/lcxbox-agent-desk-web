@@ -156,7 +156,7 @@ async fn describe(
     question: &str,
     image: &str,
     english: bool,
-    previous: Option<String>,
+    previous: Option<(String, String)>,
 ) -> Option<String> {
     let Some(key) = key else {
         return Some(
@@ -168,6 +168,17 @@ async fn describe(
             .into(),
         );
     };
+    let request = vision_request(question, image, previous);
+    let turn = send("https://api.deepseek.com".into(), key.into(), request)
+        .await
+        .ok()?;
+    (turn.stop_reason == StopReason::EndTurn
+        && turn.tool_calls.is_empty()
+        && !turn.text.trim().is_empty())
+    .then_some(turn.text)
+}
+
+fn vision_request(question: &str, image: &str, previous: Option<(String, String)>) -> ModelRequest {
     let system = ChatMessage::text(
         "rule",
         ChatRole::System,
@@ -175,11 +186,11 @@ async fn describe(
     );
     let user = ChatMessage::text("question", ChatRole::User, question).with_image(image.to_owned());
     let mut messages = vec![system];
-    if let Some(summary) = previous {
+    if let Some((earlier, summary)) = previous {
         messages.push(ChatMessage::text(
             "earlier-question",
             ChatRole::User,
-            question,
+            earlier,
         ));
         messages.push(ChatMessage::text(
             "earlier-answer",
@@ -188,14 +199,7 @@ async fn describe(
         ));
     }
     messages.push(user);
-    let request = ModelRequest::text_only(messages, ResponseFormatSpec::None);
-    let turn = send("https://api.deepseek.com".into(), key.into(), request)
-        .await
-        .ok()?;
-    (turn.stop_reason == StopReason::EndTurn
-        && turn.tool_calls.is_empty()
-        && !turn.text.trim().is_empty())
-    .then_some(turn.text)
+    ModelRequest::text_only(messages, ResponseFormatSpec::None)
 }
 
 fn valid_wav(wav: &[u8]) -> bool {
@@ -332,6 +336,7 @@ async fn connection(mut session: Session, stream: actix_ws::MessageStream, lab: 
     let mut watch = Watch::default();
     let (mut vision, mut asr, mut tts) = (None, None, None);
     let mut answer: Option<String> = None;
+    let mut last_question = String::new();
     let mut playable: Option<u32> = None;
     loop {
         let command = tokio::select! {
@@ -376,6 +381,7 @@ async fn connection(mut session: Session, stream: actix_ws::MessageStream, lab: 
                 vision = None;
                 tts = None;
                 answer = None;
+                last_question.clear();
                 playable = None;
                 watch.active = None;
             }
@@ -427,7 +433,11 @@ async fn connection(mut session: Session, stream: actix_ws::MessageStream, lab: 
                         .await;
                     continue;
                 };
-                let previous = answer.take().filter(|_| cmd["type"] == "change");
+                let earlier = std::mem::replace(&mut last_question, question.to_owned());
+                let previous = answer
+                    .take()
+                    .filter(|_| cmd["type"] == "change")
+                    .map(|text| (earlier, text));
                 playable = None;
                 tts = None;
                 let (question, image, state) = (question.to_owned(), image.to_owned(), lab.clone());
@@ -446,6 +456,21 @@ async fn connection(mut session: Session, stream: actix_ws::MessageStream, lab: 
         }
     }
     let _ = session.close(None).await;
+}
+
+#[test]
+fn desktop_poc_follow_up_keeps_the_original_question_with_its_answer() {
+    let turn = vision_request(
+        "What changed?",
+        "frame",
+        Some(("Which order?".into(), "3759".into())),
+    );
+    let exchange = &turn.messages[1..];
+    assert_eq!(exchange.len(), 3);
+    assert_eq!(exchange[0].text, "Which order?");
+    assert_eq!(exchange[1].text, "3759");
+    assert_eq!(exchange[2].text, "What changed?");
+    assert_eq!(vision_request("New task", "frame", None).messages.len(), 2);
 }
 
 #[test]

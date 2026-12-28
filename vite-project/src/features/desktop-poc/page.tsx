@@ -51,6 +51,7 @@ function Page() {
     const ready = state.status === 'connected'
     const canAsk = state.sharing && !!state.draft.trim()
     const listening = state.mic !== 'off'
+    const handsFree = state.watching && listening && state.mic !== 'review' && state.left > 0
 
     useEffect(() => {
         const leave = () => session.disconnect()
@@ -127,7 +128,10 @@ function Page() {
                         </label>
                     </div>
                     <div className="max-h-[45vh] flex-1 space-y-4 overflow-auto p-5" aria-live="polite">
-                        {state.busy && <p className="animate-pulse text-sm text-primary">{label('busy')}</p>}
+                        {state.busy && <div className="space-y-1 text-sm">
+                            <p className="break-words text-primary">{state.question}</p>
+                            <p className="animate-pulse text-muted-foreground">{label('busy')}</p>
+                        </div>}
                         {!state.history.length && !state.busy && <div className="space-y-3">
                             <p className="pb-1 text-sm text-muted-foreground">{label('empty')}</p>
                             {['preset','change'].map(key => <Button key={key} variant="outline"
@@ -144,6 +148,10 @@ function Page() {
                     </div>
                     <div className="space-y-3 border-t p-4">
                         {state.error && <p className="text-sm text-destructive" role="alert">{label(state.error)}</p>}
+                        <p role="status" className={handsFree ? 'text-sm font-medium text-primary' : 'text-sm text-muted-foreground'}>
+                            {label(handsFree ? 'handsFree' : 'voiceHint')}
+                        </p>
+                        {state.queued && <p className="break-words text-sm">{state.queued}</p>}
                         {state.playing && <Button size="sm" variant="outline" onClick={() => session.interrupt()}><AudioLines/>{label('mute')}</Button>}
                         <Textarea value={state.draft} maxLength={1800} aria-label={label('promptLabel')} placeholder={label('prompt')}
                             onChange={e => session.setDraft(e.target.value)}
@@ -158,8 +166,8 @@ function Page() {
                                 disabled={!ready || (!listening && !!state.draft)} title={label(listening ? 'disable' : 'off')}
                                 onClick={() => session.toggleMic()}><Mic/>{label(state.mic)}</Button>
                             {state.draft && <Button variant="ghost" size="sm" onClick={() => session.clearDraft()}>{label('discard')}</Button>}
-                            <Button className="ml-auto" variant="outline" size="sm" disabled={!canAsk}
-                                onClick={() => session.start(state.draft, true)}><Activity/>{label('watch')}</Button>
+                            <Button className="ml-auto" variant="outline" size="sm" disabled={!state.sharing || (state.watching && !canAsk)}
+                                onClick={() => session.start(state.draft.trim() || label('preset'), true)}><Activity/>{label('watch')}</Button>
                             <Button disabled={!canAsk} size="sm" onClick={() => session.start(state.draft, false)}>{label('ask')}<ArrowUp/></Button>
                         </div>
                     </div>

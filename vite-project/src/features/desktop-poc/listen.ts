@@ -43,8 +43,10 @@ export async function listen(signal: AbortSignal, state: (value: 'listening' | '
             },
             onSpeechStart: () => {
                 if (signal.aborted) return
-                state('speaking')
                 timer = window.setTimeout(() => fail('tooLong'), 30_000)
+            },
+            onSpeechRealStart: () => {
+                if (!signal.aborted) state('speaking')
             },
             onVADMisfire: () => {
                 window.clearTimeout(timer)
