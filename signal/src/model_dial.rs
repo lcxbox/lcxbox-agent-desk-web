@@ -2413,6 +2413,13 @@ mod tests {
     mod desktop_poc {
         use super::*;
 
+        fn voice_client() -> awc::Client {
+            awc::Client::builder()
+                .disable_redirects()
+                .connector(awc::Connector::new().rustls_0_23(shared_tls_config()))
+                .finish()
+        }
+
         async fn send(
             url: String,
             key: String,
