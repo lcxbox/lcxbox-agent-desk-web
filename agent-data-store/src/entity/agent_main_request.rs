@@ -44,6 +44,8 @@ pub struct Model {
     pub steer_target_json: Option<String>,
     pub steering_head_id: Option<String>,
     pub steering_lease: Option<i64>,
+    #[sea_orm(default_value = false)]
+    pub deferred_input_review: bool,
     pub accepted_at_ms: i64,
     pub updated_at_ms: i64,
 }

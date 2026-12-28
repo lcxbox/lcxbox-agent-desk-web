@@ -303,6 +303,9 @@ pub(super) struct Scan {
     failed: bool,
     provider_error: bool,
     pub(super) observed: bool,
+    last_reasoning_cursor: Option<(usize, usize)>,
+    emitted_reasoning_segment: bool,
+    reasoning_projection_conflict: bool,
 }
 
 fn usage(raw: &Value) -> TokenUsage {
@@ -322,11 +325,23 @@ fn usage(raw: &Value) -> TokenUsage {
 // heartbeat frames are not time-to-first-content samples.
 fn has_content(item: &Value) -> bool {
     match item["type"].as_str() {
-        Some("message" | "reasoning") => item["content"].as_array().is_some_and(|parts| {
+        Some("message") => item["content"].as_array().is_some_and(|parts| {
             parts
                 .iter()
                 .any(|part| part["text"].as_str().is_some_and(|text| !text.is_empty()))
         }),
+        Some("reasoning") => {
+            item["content"].as_array().is_some_and(|parts| {
+                parts
+                    .iter()
+                    .any(|part| part["text"].as_str().is_some_and(|text| !text.is_empty()))
+            }) || item["summary"].as_array().is_some_and(|parts| {
+                parts.iter().any(|part| {
+                    part["type"] == "summary_text"
+                        && part["text"].as_str().is_some_and(|text| !text.is_empty())
+                })
+            })
+        }
         Some("function_call") => item["arguments"]
             .as_str()
             .is_some_and(|text| !text.is_empty()),
@@ -359,7 +374,26 @@ impl Scan {
             failed: false,
             provider_error: false,
             observed: false,
+            last_reasoning_cursor: None,
+            emitted_reasoning_segment: false,
+            reasoning_projection_conflict: false,
         }
+    }
+
+    fn emit_reasoning(&mut self, sink: &mut dyn TurnSink, cursor: (usize, usize), delta: &str) {
+        if delta.is_empty() {
+            return;
+        }
+        if self.last_reasoning_cursor.is_some_and(|prev| cursor < prev) {
+            self.reasoning_projection_conflict = true;
+            return;
+        }
+        if self.emitted_reasoning_segment && self.last_reasoning_cursor != Some(cursor) {
+            sink.on_reasoning_delta("\n");
+        }
+        sink.on_reasoning_delta(delta);
+        self.emitted_reasoning_segment = true;
+        self.last_reasoning_cursor = Some(cursor);
     }
 
     pub(super) fn apply(&mut self, data: &str, sink: &mut dyn TurnSink) {
@@ -413,6 +447,8 @@ impl Scan {
             _ if self.provider_error => return None,
             "response.content_part.added"
             | "response.content_part.done"
+            | "response.reasoning_summary_part.added"
+            | "response.reasoning_summary_part.done"
             | "response.output_item.added"
             | "response.output_item.done"
             | "response.output_text.delta"
@@ -421,35 +457,44 @@ impl Scan {
             | "response.refusal.done"
             | "response.reasoning_text.delta"
             | "response.reasoning_text.done"
+            | "response.reasoning_summary_text.delta"
+            | "response.reasoning_summary_text.done"
             | "response.function_call_arguments.delta"
             | "response.function_call_arguments.done" => {}
             _ => return Some(()),
         }
         let index = usize::try_from(value["output_index"].as_u64()?).ok()?;
-        let item = self.partial.entry(index).or_default();
-        if let Some(id) = value["item_id"]
-            .as_str()
-            .or_else(|| value["item"]["id"].as_str())
         {
-            if item.id.as_deref().is_some_and(|old| old != id) {
-                return None;
+            let item = self.partial.entry(index).or_default();
+            if let Some(id) = value["item_id"]
+                .as_str()
+                .or_else(|| value["item"]["id"].as_str())
+            {
+                if item.id.as_deref().is_some_and(|old| old != id) {
+                    return None;
+                }
+                item.id = Some(id.to_owned());
             }
-            item.id = Some(id.to_owned());
-        }
-        if event.starts_with("response.output_item.") {
-            let dest = if event.ends_with(".added") {
-                &mut item.added
-            } else {
-                &mut item.done
-            };
-            if dest.as_ref().is_some_and(|old| old != &value["item"]) {
-                return None;
+            if event.starts_with("response.output_item.") {
+                let dest = if event.ends_with(".added") {
+                    &mut item.added
+                } else {
+                    &mut item.done
+                };
+                if dest.as_ref().is_some_and(|old| old != &value["item"]) {
+                    return None;
+                }
+                *dest = Some(value["item"].clone());
+                self.observed |= has_content(&value["item"]);
+                return Some(());
             }
-            *dest = Some(value["item"].clone());
-            self.observed |= has_content(&value["item"]);
-            return Some(());
         }
-        let part = usize::try_from(value["content_index"].as_u64().unwrap_or_default()).ok()?;
+        let is_summary = event.starts_with("response.reasoning_summary_");
+        let part = if is_summary {
+            usize::try_from(value["summary_index"].as_u64()?).ok()?
+        } else {
+            usize::try_from(value["content_index"].as_u64().unwrap_or_default()).ok()?
+        };
         let kind = match event.split('.').nth(1)? {
             "content_part" => match value["part"]["type"].as_str()? {
                 "output_text" => "output_text",
@@ -457,26 +502,38 @@ impl Scan {
                 "reasoning_text" => "reasoning_text",
                 _ => return None,
             },
+            "reasoning_summary_part" => match value["part"]["type"].as_str()? {
+                "summary_text" => "summary_text",
+                _ => return None,
+            },
+            "reasoning_summary_text" => "summary_text",
             "function_call_arguments" => "arguments",
             "refusal" => "refusal",
             "reasoning_text" => "reasoning_text",
             _ => "output_text",
         };
-        let field = item.fields.entry((part, kind)).or_default();
         if event.ends_with(".added") {
+            let item = self.partial.entry(index).or_default();
+            item.fields.entry((part, kind)).or_default();
             return Some(());
         }
         if event.ends_with(".delta") {
-            if item.complete.contains(&(part, kind)) {
-                return None;
-            }
             let delta = value["delta"].as_str()?;
-            field.push_str(delta);
+            {
+                let item = self.partial.entry(index).or_default();
+                if item.complete.contains(&(part, kind)) {
+                    return None;
+                }
+                item.fields.entry((part, kind)).or_default().push_str(delta);
+            }
             self.observed |= !delta.is_empty();
             match kind {
                 "output_text" => sink.on_text_delta(delta),
                 "reasoning_text" if self.contract == ReasoningContract::DeepseekResponses => {
-                    sink.on_reasoning_delta(delta)
+                    self.emit_reasoning(sink, (index, part), delta);
+                }
+                "summary_text" if self.contract == ReasoningContract::OpenaiResponses => {
+                    self.emit_reasoning(sink, (index, part), delta);
                 }
                 _ => {}
             }
@@ -486,19 +543,39 @@ impl Scan {
             } else {
                 "text"
             };
-            let block = if event == "response.content_part.done" {
+            let block = if matches!(
+                event,
+                "response.content_part.done" | "response.reasoning_summary_part.done"
+            ) {
                 &value["part"]
             } else {
                 &value
             };
             let text = block[key].as_str()?;
-            if (!item.complete.insert((part, kind)) && field != text)
-                || !text.starts_with(field.as_str())
-            {
-                return None;
+            let suffix = {
+                let item = self.partial.entry(index).or_default();
+                let field = item.fields.entry((part, kind)).or_default();
+                if (!item.complete.insert((part, kind)) && field != text)
+                    || !text.starts_with(field.as_str())
+                {
+                    return None;
+                }
+                let suffix = text[field.len()..].to_owned();
+                *field = text.to_owned();
+                suffix
+            };
+            if !suffix.is_empty() {
+                match kind {
+                    "reasoning_text" if self.contract == ReasoningContract::DeepseekResponses => {
+                        self.emit_reasoning(sink, (index, part), &suffix);
+                    }
+                    "summary_text" if self.contract == ReasoningContract::OpenaiResponses => {
+                        self.emit_reasoning(sink, (index, part), &suffix);
+                    }
+                    _ => {}
+                }
             }
             self.observed |= !text.is_empty();
-            *field = text.to_owned();
         }
         Some(())
     }
@@ -589,6 +666,7 @@ impl Scan {
             provider_meta: ProviderResponseMeta {
                 reasoning_tokens,
                 reasoning_observed: reasoning_tokens.is_some_and(|n| n > 0),
+                reasoning_projection_conflict: self.reasoning_projection_conflict,
                 ..Default::default()
             },
             ..Default::default()
@@ -616,7 +694,7 @@ impl Scan {
         }
         let mut ids = BTreeSet::new();
         let mut anchors = Vec::new();
-        let mut reasoning = String::new();
+        let mut reasoning_segments: Vec<&str> = Vec::new();
         for item in output {
             if item
                 .get("status")
@@ -643,9 +721,11 @@ impl Scan {
                             anchor["encrypted_content"] = json!(encrypted);
                             let summary = item["summary"].as_array()?;
                             for part in summary {
-                                if part["type"] != "summary_text" || !part["text"].is_string() {
+                                if part["type"] != "summary_text" {
                                     return None;
                                 }
+                                let text = part["text"].as_str()?;
+                                reasoning_segments.push(text);
                             }
                             anchor["summary"] = json!(summary);
                         }
@@ -657,7 +737,7 @@ impl Scan {
                                     return None;
                                 }
                                 let text = part["text"].as_str()?;
-                                reasoning.push_str(text);
+                                reasoning_segments.push(text);
                                 parts.push(json!({"type":"reasoning_text","text":text}));
                             }
                             if parts.is_empty() {
@@ -729,7 +809,8 @@ impl Scan {
             return None;
         }
         turn.provider_meta.display_reasoning =
-            desk_diagnose_core::reasoning_display::bounded(&reasoning);
+            desk_diagnose_core::reasoning_display::join_segments(reasoning_segments);
+        turn.provider_meta.reasoning_projection_conflict = self.reasoning_projection_conflict;
         turn.stop_reason = if turn.tool_calls.is_empty() {
             StopReason::EndTurn
         } else {
@@ -770,6 +851,12 @@ impl PartialItem {
         for ((part, kind), fragment) in &self.fields {
             let text = if *kind == "arguments" {
                 item["arguments"].as_str()?
+            } else if *kind == "summary_text" {
+                let block = &item["summary"][*part];
+                if block["type"] != "summary_text" {
+                    return None;
+                }
+                block["text"].as_str()?
             } else {
                 let block = &item["content"][*part];
                 if block["type"] != *kind {

@@ -123,6 +123,9 @@ impl SignalCapabilityGrantStore {
             &txn, task, run, actor, device, request_id, reason,
         )
         .await?;
+        if result.is_some() {
+            desk_agent_data_store::agent_view_clock::bump_on(&txn, run).await?;
+        }
         txn.commit().await?;
         Ok(result)
     }

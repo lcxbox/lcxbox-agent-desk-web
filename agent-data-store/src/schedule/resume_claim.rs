@@ -551,6 +551,9 @@ async fn bind_continuation_session_on<C: ConnectionTrait, H: ScheduleHostStores<
     if locked != 1 {
         return Err(ScheduleStoreError::Conflict);
     }
+    if host.has_pending_safety_review_job(txn, source).await? {
+        return Err(ScheduleStoreError::Conflict);
+    }
     if permission.is_some() {
         let current = run::Entity::find_by_id(work.id)
             .lock_exclusive()
@@ -610,5 +613,87 @@ fn denied_conflict(error: LockError) -> ScheduleStoreError {
     match error {
         LockError::Backend(error) => ScheduleStoreError::Backend(error),
         LockError::Denied => ScheduleStoreError::Conflict,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schedule::test_host::{Call, Recorder, continuation_rows, continuation_session};
+    use sea_orm::Database;
+
+    async fn setup_claim(
+        pending_safety_review_job: bool,
+    ) -> (
+        sea_orm::DatabaseConnection,
+        Recorder,
+        ContinuationTaskClaim,
+        ContinuationClaim<'static>,
+    ) {
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        continuation_rows(&db, "queued", None, false, None).await;
+        let task = entity::Entity::find().one(&db).await.unwrap().unwrap();
+        let mut work = run::Entity::find().one(&db).await.unwrap().unwrap();
+        work.run_id = "schedule-run-test".into();
+        work.lease_epoch = 0;
+        work.attempt = 0;
+        work.started_at = None;
+        let consent = super::super::retrieval_consent(&task).unwrap().unwrap();
+        let snapshot = task.clone();
+        let mut session = continuation_session();
+        session.trigger_origin = TriggerOrigin::GoalContinuation;
+        session.current_turn_id = None;
+        session.current_request_id = None;
+        let mut host = Recorder::new(session);
+        host.lease_token = 7;
+        host.pending_safety_review_job = pending_safety_review_job;
+        let input = ContinuationClaim {
+            owner: 1,
+            run_id: "schedule-run-test",
+            node_id: "node",
+            lease_seconds: 60,
+            policy_revision: 1,
+            scope: desk_agent_protocol::AgentScope {
+                granted: vec![],
+                expires_at: None,
+                policy_name: None,
+            },
+        };
+        (
+            db,
+            host,
+            ContinuationTaskClaim {
+                work,
+                task,
+                snapshot,
+                consent,
+            },
+            input,
+        )
+    }
+
+    #[tokio::test]
+    async fn bind_continuation_rejects_pending_safety_review_job_after_touch_lock() {
+        let (db, host, claim, input) = setup_claim(true).await;
+        let err = bind_continuation_session_on(&host, &db, &input, None, &claim)
+            .await
+            .err()
+            .expect("pending safety review job must block claim with Conflict");
+        assert!(matches!(err, ScheduleStoreError::Conflict));
+        assert!(
+            host.calls()
+                .iter()
+                .any(|call| matches!(call, Call::Touch(TouchColumn::Version, _)))
+        );
+        assert!(host.written_states.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn bind_continuation_proceeds_when_no_safety_review_job_is_pending() {
+        let (db, host, claim, input) = setup_claim(false).await;
+        let bound = bind_continuation_session_on(&host, &db, &input, None, &claim)
+            .await
+            .expect("claim binding must proceed when no review job is pending");
+        assert_eq!(bound.session.conversation_id, "source");
     }
 }

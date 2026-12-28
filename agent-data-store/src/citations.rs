@@ -70,7 +70,7 @@ fn validate(row: &citation::Model) -> Result<Vec<AgentCitation>, AgentStoreError
     Ok(values)
 }
 
-fn charge(row: &citation::Model) -> Result<i64, AgentStoreError> {
+pub fn charge(row: &citation::Model) -> Result<i64, AgentStoreError> {
     i64::try_from(
         row.actor_id.len()
             + row.answer_conversation_id.len()

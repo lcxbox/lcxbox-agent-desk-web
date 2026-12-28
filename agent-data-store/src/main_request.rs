@@ -507,6 +507,53 @@ pub async fn fail_unactivated(
     Ok(())
 }
 
+/// Atomically closes a queued, unclaimed row rejected by content safety under
+/// its activation claim fence.
+pub async fn fail_content_blocked_on<C: ConnectionTrait>(
+    txn: &C,
+    request_id: &str,
+    expected_claim: i64,
+    now_ms: i64,
+) -> Result<bool, AgentStoreError> {
+    let updated = clear_payload(request::Entity::update_many(), now_ms)
+        .filter(request::Column::RequestId.eq(request_id))
+        .filter(request::Column::State.eq(QUEUED))
+        .filter(request::Column::InputRevision.is_null())
+        .filter(request::Column::ActivationClaim.eq(expected_claim))
+        .col_expr(request::Column::State, Expr::value(FAILED))
+        .col_expr(request::Column::Failure, Expr::value(None::<String>))
+        .col_expr(
+            request::Column::FailureErrorCode,
+            Expr::value(Some(
+                desk_utils::error::DeskErrorCode::AI_CONTENT_BLOCKED.code(),
+            )),
+        )
+        .col_expr(request::Column::DeferredInputReview, Expr::value(false))
+        .col_expr(
+            request::Column::ActivationRetryAtMs,
+            Expr::value(None::<i64>),
+        )
+        .exec(txn)
+        .await?;
+    Ok(updated.rows_affected == 1)
+}
+
+/// Clears `deferred_input_review` when the flag is still set.
+pub async fn clear_deferred_input_review_on<C: ConnectionTrait>(
+    txn: &C,
+    request_id: &str,
+    now_ms: i64,
+) -> Result<(), AgentStoreError> {
+    request::Entity::update_many()
+        .filter(request::Column::RequestId.eq(request_id))
+        .filter(request::Column::DeferredInputReview.eq(true))
+        .col_expr(request::Column::DeferredInputReview, Expr::value(false))
+        .col_expr(request::Column::UpdatedAtMs, Expr::value(now_ms))
+        .exec(txn)
+        .await?;
+    Ok(())
+}
+
 fn claimed(
     update: sea_orm::UpdateMany<request::Entity>,
     claim: Option<i64>,
@@ -1352,6 +1399,30 @@ pub async fn enqueue_tracked(
     pending_limit: u64,
     now_ms: i64,
 ) -> Result<(request::Model, bool), AgentStoreError> {
+    enqueue_with_deferred_review(
+        txn,
+        actor_id,
+        conversation_id,
+        input,
+        reply_connection_id,
+        pending_limit,
+        false,
+        now_ms,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn enqueue_with_deferred_review(
+    txn: &impl ConnectionTrait,
+    actor_id: &str,
+    conversation_id: &str,
+    input: &FrozenRequestInput,
+    reply_connection_id: Option<&str>,
+    pending_limit: u64,
+    deferred_input_review: bool,
+    now_ms: i64,
+) -> Result<(request::Model, bool), AgentStoreError> {
     let message_id = &input.ask.client_message_id;
     let request_id = input.issue_source.as_ref().map_or_else(
         || owner_request_id(actor_id, conversation_id, message_id),
@@ -1394,6 +1465,7 @@ pub async fn enqueue_tracked(
         activation_retry_at_ms: Set(None),
         activation_claim: Set(0),
         failure_error_code: Set(None),
+        deferred_input_review: Set(deferred_input_review),
         pending_input_json: Set(Some(
             serde_json::to_string(input)
                 .map_err(|_| AgentStoreError::Invalid("Could not encode agent request"))?,

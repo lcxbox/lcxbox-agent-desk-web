@@ -835,15 +835,7 @@ impl SignalModelSeam {
                 transport_error("Invalid UTF-8 in the provider event")
             })?;
             for data in events {
-                if !self.is_responses()
-                    && let Some(reasoning) =
-                        desk_diagnose_core::approval_observation::readable_reasoning_delta(&data)
-                {
-                    sink.on_reasoning_delta(&reasoning);
-                }
-                if let Some(delta) = state.apply(&data, sink) {
-                    sink.on_text_delta(&delta);
-                }
+                state.apply(&data, sink);
                 if state.content_observed()
                     && let Some(observation) = observation
                 {
@@ -1417,15 +1409,12 @@ impl StreamState {
         }
     }
 
-    /// Apply one event payload; return the text delta to forward (if any).
-    fn apply(&mut self, data: &str, sink: &mut dyn TurnSink) -> Option<String> {
+    /// Apply one event payload, forwarding text and reasoning deltas directly to `sink`.
+    fn apply(&mut self, data: &str, sink: &mut dyn TurnSink) {
         match self {
-            Self::Responses(s) => {
-                s.apply(data, sink);
-                None
-            }
-            StreamState::OpenAi(s) => s.apply(data),
-            StreamState::Anthropic(s) => s.apply(data),
+            Self::Responses(s) => s.apply(data, sink),
+            StreamState::OpenAi(s) => s.apply(data, sink),
+            StreamState::Anthropic(s) => s.apply(data, sink),
         }
     }
 
@@ -1691,45 +1680,66 @@ struct ToolCallBuilder {
 }
 
 impl OpenAiStreamState {
-    /// Apply one SSE `data` payload, returning the text delta (if any). The
-    /// `[DONE]` sentinel and keep-alive / unparseable payloads are ignored.
-    fn apply(&mut self, data: &str) -> Option<String> {
+    /// Apply one SSE `data` payload, streaming text and reasoning deltas to `sink`.
+    /// The `[DONE]` sentinel and keep-alive / unparseable payloads are ignored.
+    fn apply(&mut self, data: &str, sink: &mut dyn TurnSink) {
         let data = data.trim();
         if data.is_empty() || data == "[DONE]" {
-            return None;
+            return;
         }
-        let v: Value = serde_json::from_str(data).ok()?;
+        let Ok(v) = serde_json::from_str::<Value>(data) else {
+            return;
+        };
         if let Some(err) = v.get("error") {
             self.error = Some(error_message(err));
-            return None;
+            return;
         }
         if let Some(u) = v.get("usage")
             && !u.is_null()
         {
             self.usage = Some(u.clone());
         }
-        let choice = v.get("choices")?.as_array()?.first()?;
+        let Some(choice) = v
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|c| c.first())
+        else {
+            return;
+        };
         if let Some(fr) = choice.get("finish_reason").and_then(|f| f.as_str()) {
             self.finish_reason = Some(fr.to_string());
         }
-        let delta = choice.get("delta")?;
-        if let Some(reasoning) = delta.get("reasoning_content").and_then(Value::as_str) {
-            self.content_observed |= !reasoning.is_empty();
+        let Some(delta) = choice.get("delta") else {
+            return;
+        };
+        let reasoning = delta
+            .get("reasoning_content")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                delta
+                    .get("reasoning")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+            });
+        if let Some(reasoning) = reasoning {
+            self.content_observed = true;
             self.reasoning_observed = true;
             self.reasoning_content.push_str(reasoning);
+            sink.on_reasoning_delta(reasoning);
         }
         if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
             for call in calls {
                 self.accumulate_tool_call(call);
             }
         }
-        let delta = delta.get("content")?.as_str()?;
-        if delta.is_empty() {
-            return None;
+        if let Some(text) = delta.get("content").and_then(Value::as_str)
+            && !text.is_empty()
+        {
+            self.text.push_str(text);
+            self.content_observed = true;
+            sink.on_text_delta(text);
         }
-        self.text.push_str(delta);
-        self.content_observed = true;
-        Some(delta.to_string())
     }
 
     fn accumulate_tool_call(&mut self, call: &Value) {
@@ -1798,6 +1808,7 @@ impl OpenAiStreamState {
                 cache_projection: None,
                 display_reasoning,
                 reasoning_observed: self.reasoning_observed,
+                reasoning_projection_conflict: false,
                 reasoning_tokens,
                 stop_reason,
                 replay,
@@ -2096,49 +2107,85 @@ struct AnthropicStreamState {
     source_context_key: Option<SourceContextKey>,
     content_blocks: BTreeMap<usize, Value>,
     reasoning_observed: bool,
+    emitted_thinking_segment: bool,
+    last_thinking_index: Option<usize>,
+    reasoning_projection_conflict: bool,
     context_observation: desk_diagnose_core::thinking_context::ProviderContextObservation,
 }
 
 impl AnthropicStreamState {
-    /// Apply one SSE `data` payload, returning the text delta (if any).
-    fn apply(&mut self, data: &str) -> Option<String> {
+    /// Apply one SSE `data` payload, streaming text and reasoning deltas to `sink`.
+    fn apply(&mut self, data: &str, sink: &mut dyn TurnSink) {
         let data = data.trim();
         if data.is_empty() {
-            return None;
+            return;
         }
-        let v: Value = serde_json::from_str(data).ok()?;
+        let Ok(v) = serde_json::from_str::<Value>(data) else {
+            return;
+        };
         self.context_observation.record_edits(&v);
         self.context_observation.record_edits(&v["message"]);
-        match v.get("type").and_then(|t| t.as_str())? {
-            "error" => {
+        match v.get("type").and_then(|t| t.as_str()) {
+            Some("error") => {
                 self.error = Some(
                     v.get("error")
                         .map(error_message)
                         .unwrap_or_else(|| "anthropic stream error".to_string()),
                 );
-                None
             }
-            "message_start" => {
+            Some("message_start") => {
                 if let Some(u) = v.get("message").and_then(|m| m.get("usage")) {
                     self.input_tokens = u["input_tokens"].as_i64();
                     self.cache_read = u["cache_read_input_tokens"].as_i64();
                     self.cache_write = u["cache_creation_input_tokens"].as_i64();
                 }
-                None
             }
-            "content_block_start" => {
-                let index = v.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                let block = v.get("content_block")?;
-                self.content_blocks.insert(index, block.clone());
-                if matches!(
-                    block.get("type").and_then(Value::as_str),
-                    Some("thinking" | "redacted_thinking")
-                ) || block.get("signature").is_some()
+            Some("content_block_start") => {
+                let Some(block) = v.get("content_block") else {
+                    return;
+                };
+                let block_type = block.get("type").and_then(Value::as_str);
+                let Some(index) = v.get("index").and_then(Value::as_u64) else {
+                    if block_type == Some("thinking") {
+                        self.reasoning_projection_conflict = true;
+                    }
+                    return;
+                };
+                let idx = index as usize;
+                if let Some(existing) = self.content_blocks.get(&idx) {
+                    if existing["type"] == "thinking" || block_type == Some("thinking") {
+                        self.reasoning_projection_conflict = true;
+                    }
+                    return;
+                }
+                if block_type == Some("thinking") {
+                    if self.last_thinking_index.is_some_and(|prev| idx < prev) {
+                        self.reasoning_projection_conflict = true;
+                        return;
+                    }
+                    self.content_blocks.insert(idx, block.clone());
+                    self.reasoning_observed = true;
+                    if let Some(thought) = block.get("thinking").and_then(Value::as_str)
+                        && !thought.is_empty()
+                    {
+                        if self.emitted_thinking_segment && self.last_thinking_index != Some(idx) {
+                            sink.on_reasoning_delta("\n");
+                        }
+                        sink.on_reasoning_delta(thought);
+                        self.content_observed = true;
+                        self.emitted_thinking_segment = true;
+                        self.last_thinking_index = Some(idx);
+                    }
+                    return;
+                }
+                self.content_blocks.insert(idx, block.clone());
+                if matches!(block_type, Some("thinking" | "redacted_thinking"))
+                    || block.get("signature").is_some()
                 {
                     self.reasoning_observed = true;
                 }
-                if block.get("type").and_then(Value::as_str) == Some("tool_use") {
-                    let builder = self.tool_uses.entry(index).or_default();
+                if block_type == Some("tool_use") {
+                    let builder = self.tool_uses.entry(idx).or_default();
                     if let Some(id) = block.get("id").and_then(Value::as_str) {
                         builder.id = id.to_string();
                     }
@@ -2146,41 +2193,73 @@ impl AnthropicStreamState {
                         builder.name = name.to_string();
                     }
                 }
-                None
             }
-            "content_block_delta" => {
-                let index = v.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                let d = v.get("delta")?;
+            Some("content_block_delta") => {
+                let Some(d) = v.get("delta") else {
+                    return;
+                };
                 match d.get("type").and_then(Value::as_str) {
                     Some("text_delta") => {
-                        let text = d.get("text")?.as_str()?;
+                        let index = v.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                        let Some(text) = d.get("text").and_then(Value::as_str) else {
+                            return;
+                        };
                         append_block_string(&mut self.content_blocks, index, "text", text);
-                        if text.is_empty() {
-                            return None;
+                        if !text.is_empty() {
+                            self.text.push_str(text);
+                            self.content_observed = true;
+                            sink.on_text_delta(text);
                         }
-                        self.text.push_str(text);
-                        self.content_observed = true;
-                        Some(text.to_string())
                     }
                     Some("input_json_delta") => {
-                        let fragment = d.get("partial_json").and_then(Value::as_str)?;
+                        let index = v.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                        let Some(fragment) = d.get("partial_json").and_then(Value::as_str) else {
+                            return;
+                        };
                         self.content_observed |= !fragment.is_empty();
                         self.tool_uses
                             .entry(index)
                             .or_default()
                             .arguments
                             .push_str(fragment);
-                        None
                     }
                     Some("thinking_delta") => {
-                        let thinking = d.get("thinking")?.as_str()?;
-                        self.content_observed |= !thinking.is_empty();
+                        let Some(thinking) = d.get("thinking").and_then(Value::as_str) else {
+                            return;
+                        };
+                        let Some(index) = v.get("index").and_then(Value::as_u64) else {
+                            self.reasoning_projection_conflict = true;
+                            return;
+                        };
+                        let idx = index as usize;
+                        let valid = self
+                            .content_blocks
+                            .get(&idx)
+                            .is_some_and(|block| block["type"] == "thinking")
+                            && !self.last_thinking_index.is_some_and(|prev| idx < prev);
+                        if !valid {
+                            self.reasoning_projection_conflict = true;
+                            return;
+                        }
                         self.reasoning_observed = true;
-                        append_block_string(&mut self.content_blocks, index, "thinking", thinking);
-                        None
+                        if !thinking.is_empty() {
+                            if self.emitted_thinking_segment
+                                && self.last_thinking_index != Some(idx)
+                            {
+                                sink.on_reasoning_delta("\n");
+                            }
+                            sink.on_reasoning_delta(thinking);
+                            self.content_observed = true;
+                            self.emitted_thinking_segment = true;
+                            self.last_thinking_index = Some(idx);
+                        }
+                        append_block_string(&mut self.content_blocks, idx, "thinking", thinking);
                     }
                     Some("signature_delta") => {
-                        let signature = d.get("signature")?.as_str()?;
+                        let index = v.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                        let Some(signature) = d.get("signature").and_then(Value::as_str) else {
+                            return;
+                        };
                         self.reasoning_observed = true;
                         append_block_string(
                             &mut self.content_blocks,
@@ -2188,12 +2267,11 @@ impl AnthropicStreamState {
                             "signature",
                             signature,
                         );
-                        None
                     }
-                    _ => None,
+                    _ => {}
                 }
             }
-            "message_delta" => {
+            Some("message_delta") => {
                 if let Some(count) = v["usage"]["input_tokens"].as_i64() {
                     self.input_tokens = Some(count);
                 }
@@ -2213,9 +2291,8 @@ impl AnthropicStreamState {
                 if let Some(ot) = v.get("usage").and_then(|u| u["output_tokens"].as_i64()) {
                     self.output_tokens = Some(ot);
                 }
-                None
             }
-            _ => None,
+            _ => {}
         }
     }
 
@@ -2275,6 +2352,7 @@ impl AnthropicStreamState {
                 cache_projection: None,
                 display_reasoning,
                 reasoning_observed: self.reasoning_observed,
+                reasoning_projection_conflict: self.reasoning_projection_conflict,
                 reasoning_tokens: None,
                 stop_reason,
                 replay,
@@ -2668,7 +2746,7 @@ mod tests {
             r#"{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Done"}}"#,
             r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7},"context_management":{"applied_edits":[{"type":"clear_thinking_20251015","cleared_thinking_turns":2,"cleared_input_tokens":19}]}}"#,
         ] {
-            let _ = scan.apply(payload);
+            scan.apply(payload, &mut desk_diagnose_core::seam::NullTurnSink);
         }
         let turn = scan.into_turn();
         assert!(turn.tool_calls.is_empty());
@@ -3245,6 +3323,7 @@ mod tests {
             recovery_tools: None,
             issued_call_ids: Default::default(),
             authorization_history: None,
+            speculative_input_permit: None,
         }
     }
 
@@ -3743,7 +3822,7 @@ mod tests {
             r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"system_read_info","arguments":"{}"}},{"index":1,"id":"call_1","type":"function","function":{"name":"system_read_info","arguments":"{}"}}]}}]}"#,
             r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
         ] {
-            assert!(stream.apply(payload).is_none());
+            stream.apply(payload, &mut desk_diagnose_core::seam::NullTurnSink);
         }
         let mut turn = stream.into_turn();
         normalize_model_turn(&mut turn, &request);
@@ -3782,7 +3861,7 @@ mod tests {
             r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#,
             r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}"#,
         ] {
-            let _ = stream.apply(payload);
+            stream.apply(payload, &mut desk_diagnose_core::seam::NullTurnSink);
         }
         let mut turn = stream.into_turn();
         normalize_model_turn(&mut turn, &request);
@@ -4104,6 +4183,12 @@ mod tests {
     fn openai_stream_assembles_text_stop_and_usage() {
         let mut s = OpenAiStreamState::default();
         let mut deltas = String::new();
+        struct CaptureText<'a>(&'a mut String);
+        impl TurnSink for CaptureText<'_> {
+            fn on_text_delta(&mut self, delta: &str) {
+                self.0.push_str(delta);
+            }
+        }
         for payload in [
             r#"{"choices":[{"delta":{"role":"assistant"}}]}"#,
             r#"{"choices":[{"delta":{"content":"Hel"}}]}"#,
@@ -4112,9 +4197,7 @@ mod tests {
             r#"{"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":30}}}"#,
             "[DONE]",
         ] {
-            if let Some(d) = s.apply(payload) {
-                deltas.push_str(&d);
-            }
+            s.apply(payload, &mut CaptureText(&mut deltas));
             assert!(s.error.is_none());
         }
         let turn = s.into_turn();
@@ -4135,7 +4218,7 @@ mod tests {
             r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"ps aux\"}"}}]}}]}"#,
             r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
         ] {
-            assert!(s.apply(payload).is_none());
+            s.apply(payload, &mut desk_diagnose_core::seam::NullTurnSink);
         }
         let turn = s.into_turn();
         assert_eq!(turn.stop_reason, StopReason::ToolUse);
@@ -4150,7 +4233,10 @@ mod tests {
     #[test]
     fn openai_stream_surfaces_mid_stream_error() {
         let mut s = OpenAiStreamState::default();
-        assert!(s.apply(r#"{"error":{"message":"rate limit"}}"#).is_none());
+        s.apply(
+            r#"{"error":{"message":"rate limit"}}"#,
+            &mut desk_diagnose_core::seam::NullTurnSink,
+        );
         assert_eq!(s.error.as_deref(), Some("rate limit"));
     }
 
@@ -4161,6 +4247,12 @@ mod tests {
     fn anthropic_stream_assembles_text_stop_and_usage() {
         let mut s = AnthropicStreamState::default();
         let mut deltas = String::new();
+        struct CaptureText<'a>(&'a mut String);
+        impl TurnSink for CaptureText<'_> {
+            fn on_text_delta(&mut self, delta: &str) {
+                self.0.push_str(delta);
+            }
+        }
         for payload in [
             r#"{"type":"message_start","message":{"usage":{"input_tokens":50,"cache_read_input_tokens":5,"cache_creation_input_tokens":7}}}"#,
             r#"{"type":"ping"}"#,
@@ -4170,9 +4262,7 @@ mod tests {
             r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":10}}"#,
             r#"{"type":"message_stop"}"#,
         ] {
-            if let Some(d) = s.apply(payload) {
-                deltas.push_str(&d);
-            }
+            s.apply(payload, &mut CaptureText(&mut deltas));
             assert!(s.error.is_none());
         }
         let turn = s.into_turn();
@@ -4206,7 +4296,7 @@ mod tests {
             r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"\"ps aux\"}"}}"#,
             r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":10}}"#,
         ] {
-            assert!(s.apply(payload).is_none());
+            s.apply(payload, &mut desk_diagnose_core::seam::NullTurnSink);
         }
         let turn = s.into_turn();
         assert_eq!(turn.stop_reason, StopReason::ToolUse);
@@ -4227,7 +4317,7 @@ mod tests {
             )),
             ..Default::default()
         };
-        openai.apply(r#"{"choices":[{"delta":{"reasoning_content":"visible thought","content":"answer"},"finish_reason":"stop"}]}"#);
+        openai.apply(r#"{"choices":[{"delta":{"reasoning_content":"visible thought","content":"answer"},"finish_reason":"stop"}]}"#, &mut desk_diagnose_core::seam::NullTurnSink);
         let turn = openai.into_turn();
         assert_eq!(
             turn.provider_meta.display_reasoning.as_deref(),
@@ -4245,7 +4335,7 @@ mod tests {
             r#"{"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"secret"}}"#,
             r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#,
         ] {
-            anthropic.apply(payload);
+            anthropic.apply(payload, &mut desk_diagnose_core::seam::NullTurnSink);
         }
         assert_eq!(
             anthropic
@@ -4269,7 +4359,7 @@ mod tests {
             )),
             ..Default::default()
         };
-        scan.apply(&json!({"choices":[{"delta":{"reasoning_content":reasoning,"content":"answer"},"finish_reason":"stop"}]}).to_string());
+        scan.apply(&json!({"choices":[{"delta":{"reasoning_content":reasoning,"content":"answer"},"finish_reason":"stop"}]}).to_string(), &mut desk_diagnose_core::seam::NullTurnSink);
         let turn = scan.into_turn();
         assert!(turn.provider_meta.display_reasoning.as_ref().unwrap().len() < reasoning.len());
         assert_eq!(
@@ -4306,7 +4396,7 @@ mod tests {
             r#"{"choices":[{"delta":{"reasoning_content":"step "}}]}"#,
             r#"{"choices":[{"delta":{"reasoning_content":"two","tool_calls":[{"index":0,"id":"call_1","function":{"name":"system_read_info","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#,
         ] {
-            let _ = openai.apply(payload);
+            openai.apply(payload, &mut desk_diagnose_core::seam::NullTurnSink);
         }
         let turn = openai.into_turn();
         let Some(ReplayDisposition::Present { envelope }) = turn.provider_meta.replay else {
@@ -4337,7 +4427,7 @@ mod tests {
             r#"{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#,
             r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}"#,
         ] {
-            let _ = anthropic.apply(payload);
+            anthropic.apply(payload, &mut desk_diagnose_core::seam::NullTurnSink);
         }
         let turn = anthropic.into_turn();
         assert!(turn.provider_meta.reasoning_observed);
@@ -4429,6 +4519,7 @@ mod tests {
                 recovery_tools: None,
                 issued_call_ids: Default::default(),
                 authorization_history: None,
+                speculative_input_permit: None,
             };
             let mut sink = desk_diagnose_core::seam::NullTurnSink;
             let started = std::time::Instant::now();
@@ -4884,6 +4975,7 @@ mod tests {
                 recovery_tools: None,
                 issued_call_ids: Default::default(),
                 authorization_history: None,
+                speculative_input_permit: None,
             };
             let mut sink = desk_diagnose_core::seam::NullTurnSink;
             seam.call(request, &mut sink).await.unwrap()
@@ -5340,11 +5432,9 @@ mod tests {
     #[test]
     fn anthropic_stream_surfaces_error_event() {
         let mut s = AnthropicStreamState::default();
-        assert!(
-            s.apply(
-                r#"{"type":"error","error":{"type":"overloaded_error","message":"overloaded"}}"#
-            )
-            .is_none()
+        s.apply(
+            r#"{"type":"error","error":{"type":"overloaded_error","message":"overloaded"}}"#,
+            &mut desk_diagnose_core::seam::NullTurnSink,
         );
         assert_eq!(s.error.as_deref(), Some("overloaded"));
     }
@@ -5521,5 +5611,103 @@ mod tests {
         let first = shared_tls_config();
         let second = shared_tls_config();
         assert!(std::sync::Arc::ptr_eq(&first, &second));
+    }
+
+    #[test]
+    fn anthropic_and_openai_reasoning_streams_match_manager_strict_rules() {
+        struct Capture(String);
+        impl TurnSink for Capture {
+            fn on_text_delta(&mut self, _delta: &str) {}
+            fn on_reasoning_delta(&mut self, delta: &str) {
+                self.0.push_str(delta);
+            }
+        }
+
+        let mut oa_empty = OpenAiStreamState::default();
+        let mut c_empty = Capture(String::new());
+        oa_empty.apply(
+            r#"{"choices":[{"delta":{"reasoning_content":"","reasoning":""},"finish_reason":"stop"}]}"#,
+            &mut c_empty,
+        );
+        let t_empty = oa_empty.into_turn();
+        assert!(!t_empty.provider_meta.reasoning_observed);
+        assert!(c_empty.0.is_empty());
+
+        let mut oa = OpenAiStreamState::default();
+        let mut coa = Capture(String::new());
+        oa.apply(
+            r#"{"choices":[{"delta":{"reasoning_content":"","reasoning":"alt"}}]}"#,
+            &mut coa,
+        );
+        oa.apply(
+            r#"{"choices":[{"delta":{"reasoning_content":"pri","reasoning":"ignored"},"finish_reason":"stop"}]}"#,
+            &mut coa,
+        );
+        let toa = oa.into_turn();
+        assert_eq!(coa.0, "altpri");
+        assert_eq!(
+            toa.provider_meta.display_reasoning.as_deref(),
+            Some("altpri")
+        );
+
+        let mut missing = AnthropicStreamState::default();
+        let mut cap = Capture(String::new());
+        missing.apply(
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"bad"}}"#,
+            &mut cap,
+        );
+        assert!(
+            missing
+                .into_turn()
+                .provider_meta
+                .reasoning_projection_conflict
+        );
+        assert!(cap.0.is_empty());
+
+        let mut wrong_type = AnthropicStreamState::default();
+        wrong_type.apply(
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+            &mut cap,
+        );
+        wrong_type.apply(
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"bad"}}"#,
+            &mut cap,
+        );
+        assert!(
+            wrong_type
+                .into_turn()
+                .provider_meta
+                .reasoning_projection_conflict
+        );
+        assert!(cap.0.is_empty());
+
+        let mut dup = AnthropicStreamState::default();
+        dup.apply(
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"a"}}"#,
+            &mut cap,
+        );
+        dup.apply(
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"b"}}"#,
+            &mut cap,
+        );
+        assert!(dup.into_turn().provider_meta.reasoning_projection_conflict);
+        assert_eq!(cap.0, "a");
+
+        let mut multi = AnthropicStreamState::default();
+        let mut mc = Capture(String::new());
+        for payload in [
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"one"}}"#,
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":"two"}}"#,
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#,
+        ] {
+            multi.apply(payload, &mut mc);
+        }
+        let mt = multi.into_turn();
+        assert!(!mt.provider_meta.reasoning_projection_conflict);
+        assert_eq!(mc.0, "one\ntwo");
+        assert_eq!(
+            mt.provider_meta.display_reasoning.as_deref(),
+            Some("one\ntwo")
+        );
     }
 }

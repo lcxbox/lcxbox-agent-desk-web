@@ -255,6 +255,10 @@ pub struct ProviderResponseMeta {
     pub display_reasoning: Option<String>,
     #[serde(default)]
     pub reasoning_observed: bool,
+    /// Set by streaming scanners when provider reasoning blocks conflict with
+    /// the canonical display projection. Never persisted.
+    #[serde(skip)]
+    pub reasoning_projection_conflict: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_tokens: Option<u64>,
     pub stop_reason: StopReason,
@@ -283,6 +287,7 @@ impl Default for ProviderResponseMeta {
             cache_projection: None,
             display_reasoning: None,
             reasoning_observed: false,
+            reasoning_projection_conflict: false,
             reasoning_tokens: None,
             stop_reason: StopReason::Other,
             replay: None,

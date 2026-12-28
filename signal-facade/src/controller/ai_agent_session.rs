@@ -1138,6 +1138,9 @@ pub struct AiAgentSessionSnapshotDto {
     pub context_usage: Option<ContextUsageDto>,
     /// Opaque recovery selector; ownership is rechecked on every read or stop.
     pub session_id: String,
+    /// Monotonic generation incremented when a deleted session may be recreated
+    /// under the same conversation identifier.
+    pub session_generation: i64,
     /// Monotonic session-store snapshot version used for out-of-order reconciliation.
     pub seq: i64,
     /// Whether the persisted turn is still running or awaiting approval.
@@ -1194,6 +1197,15 @@ pub struct AiAgentSessionSnapshotDto {
     pub context_notices: Vec<ContextNoticeDto>,
     /// Durable selection metadata only; no UI tree, cells, files or screenshots.
     pub context_attachments: Vec<ContextAttachmentDto>,
+    /// Whether this conversation still has assistant content awaiting safety review.
+    #[serde(default)]
+    pub pending_safety_review: bool,
+    /// Identifiers of messages awaiting safety review; never contains message text.
+    #[serde(default)]
+    pub pending_safety_message_ids: Vec<String>,
+    /// Monotonic revision bumped whenever safety review retracts persisted content.
+    #[serde(default)]
+    pub safety_retraction_revision: u64,
 }
 
 #[derive(Clone, Debug, Serialize, ToSchema)]
@@ -4684,6 +4696,7 @@ mod snapshot_section_tests {
                 reason: None,
             },
             session_id: "session".into(),
+            session_generation: 1,
             seq: 3,
             active: false,
             request_id: None,
@@ -4716,6 +4729,9 @@ mod snapshot_section_tests {
             context_usage: None,
             context_notices: Vec::new(),
             context_attachments: Vec::new(),
+            pending_safety_review: false,
+            pending_safety_message_ids: Vec::new(),
+            safety_retraction_revision: 0,
         }
     }
 

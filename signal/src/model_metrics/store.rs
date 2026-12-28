@@ -9,17 +9,27 @@ mod relation;
 mod resources;
 mod unassociated;
 
-use crate::config::ConfigConnection;
-use desk_diagnose_core::model_observability::capacity::{
-    CLEANUP_BATCH_ROWS, StorageKind, charged_bytes, data_budget, retention_priority,
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{
+    Arc,
+    atomic::{AtomicI64, Ordering},
 };
+
+use crate::config::ConfigConnection;
+use desk_diagnose_core::model_observability::capacity::{CLEANUP_BATCH_ROWS, retention_priority};
 use desk_diagnose_core::model_observability::{
     aggregate::{self, Contribution, MergeResult, Totals},
     *,
 };
 use desk_signal_facade::{
     model::model_metrics::*,
-    service::model_metrics::{record, tag},
+    service::model_metrics::{
+        record,
+        runtime_accumulator::{
+            RuntimeAccumulator, RuntimeBucketBatch, stripped_runtime_contribution,
+        },
+        tag,
+    },
 };
 use sea_orm::sea_query::{Expr, OnConflict};
 use sea_orm::{
@@ -32,8 +42,7 @@ use sha2::{Digest, Sha256};
 use super::STORE_SCHEMA_VERSION;
 use super::entity::{
     model_metric_compact as compact, model_metric_event as event, model_metric_health as health,
-    model_metric_lease as lease, model_metric_record as detail, model_metric_rollup as rollup,
-    model_metric_state as settings,
+    model_metric_record as detail, model_metric_rollup as rollup, model_metric_state as settings,
 };
 
 const HOUR: i64 = 3_600_000;
@@ -94,11 +103,60 @@ struct CompactState {
     protocol_correction: Option<protocol_correction::ProtocolState>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub(super) struct BudgetTracker {
+    compact_rows: i64,
+    detail_rows: i64,
+    rollup_rows: i64,
+}
+
+impl BudgetTracker {
+    fn new(compact_rows: i64, detail_rows: i64, rollup_rows: i64) -> Self {
+        Self {
+            compact_rows,
+            detail_rows,
+            rollup_rows,
+        }
+    }
+
+    pub(super) fn try_add_compact(&mut self, delta: i64, limit: u32) -> bool {
+        let next = self.compact_rows.saturating_add(delta);
+        if delta > 0 && next > i64::from(limit) {
+            return false;
+        }
+        self.compact_rows = next.max(0);
+        true
+    }
+
+    pub(super) fn try_add_detail(&mut self, delta: i64, limit: u32) -> bool {
+        let next = self.detail_rows.saturating_add(delta);
+        if delta > 0 && next > i64::from(limit) {
+            return false;
+        }
+        self.detail_rows = next.max(0);
+        true
+    }
+
+    pub(super) fn try_add_rollup(&mut self, delta: i64, limit: u32) -> bool {
+        let next = self.rollup_rows.saturating_add(delta);
+        if delta > 0 && next > i64::from(limit) {
+            return false;
+        }
+        self.rollup_rows = next.max(0);
+        true
+    }
+
+    pub(super) fn release_detail(&mut self, delta: i64) {
+        self.detail_rows = self.detail_rows.saturating_sub(delta).max(0);
+    }
+}
+
 #[derive(Clone)]
 pub struct Store {
     pub db: DatabaseConnection,
     pub manager: bool,
     pub node_id: String,
+    soft_event_rows: Arc<AtomicI64>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -115,6 +173,7 @@ impl Store {
             db,
             manager,
             node_id,
+            soft_event_rows: Arc::new(AtomicI64::new(-1)),
         }
     }
 
@@ -130,12 +189,10 @@ impl Store {
             compact_rows: Set(0),
             detail_rows: Set(0),
             rollup_rows: Set(0),
-            storage_used_bytes: Set(0),
             event_cleanup_active: Set(false),
             compact_cleanup_active: Set(false),
             detail_cleanup_active: Set(false),
             rollup_cleanup_active: Set(false),
-            storage_cleanup_active: Set(false),
             trimmed_details: Set(0),
             dropped_pending_events: Set(0),
             rollup_trim_before_ms: Set(0),
@@ -144,19 +201,6 @@ impl Store {
         })
         .on_conflict(
             OnConflict::column(settings::Column::Id)
-                .do_nothing()
-                .to_owned(),
-        )
-        .exec_without_returning(&self.db)
-        .await?;
-        lease::Entity::insert(lease::ActiveModel {
-            id: Set(1),
-            owner: Set(String::new()),
-            expires_at_ms: Set(0),
-            generation: Set(0),
-        })
-        .on_conflict(
-            OnConflict::column(lease::Column::Id)
                 .do_nothing()
                 .to_owned(),
         )
@@ -187,18 +231,60 @@ impl Store {
         crate::config::save_metrics(self.db.config_context(), value).await
     }
 
+    pub async fn refresh_watermarks(&self) -> Result<(), DbErr> {
+        let read_db = self.db.read();
+        let (_, config) = resources::load_configuration(&read_db, &read_db).await?;
+        let counted = resources::bounded_row_count(
+            &read_db,
+            "model_metric_event",
+            i64::from(config.event_row_budget),
+        )
+        .await?;
+        self.soft_event_rows.store(counted, Ordering::Relaxed);
+        Ok(())
+    }
+
     pub async fn persist(&self, events: &[ObservationEvent], now: i64) -> Result<u32, DbErr> {
         if events.len() > 100 {
             return Err(DbErr::Custom("metrics batch exceeds budget".into()));
         }
-        let txn = self.db.begin().await?;
-        let (_, config) = resources::configuration(&txn).await?;
-        let mut discarded = 0;
+        if events.is_empty() {
+            return Ok(0);
+        }
+        let read_db = self.db.read();
+        let (_, config) = resources::load_configuration(&read_db, &read_db).await?;
+        let mut runtime_acc = RuntimeAccumulator::default();
+        let mut business = Vec::with_capacity(events.len());
+        let mut discarded = 0u32;
         for observed in events {
+            if matches!(observed.payload, ObservationPayload::Runtime(_)) {
+                if !runtime_acc.push(observed, config.series_per_bucket, now) {
+                    discarded += 1;
+                }
+            } else {
+                business.push(observed);
+            }
+        }
+        if let Some(flush) = runtime_acc.take_batch() {
+            discarded =
+                discarded.saturating_add(self.persist_runtime_rollups(&flush.buckets, now).await?);
+        }
+        if business.is_empty() {
+            if discarded > 0 {
+                resources::partial(&self.db).await?;
+            }
+            return Ok(discarded);
+        }
+        let event_limit = i64::from(config.event_row_budget);
+        let txn = self.db.begin().await?;
+        let mut event_rows =
+            resources::bounded_row_count(&txn, "model_metric_event", event_limit).await?;
+        let mut mark_partial = discarded > 0;
+        for observed in business {
             let payload = encode(observed)?;
             if !observed.is_bounded() || payload.len() > MAX_EVENT_BYTES {
                 discarded += 1;
-                resources::partial(&txn).await?;
+                mark_partial = true;
                 continue;
             }
             let slot = format!(
@@ -216,50 +302,83 @@ impl Store {
             if !stored.is_empty() {
                 if !same_fact(&stored, observed) {
                     discarded += 1;
-                    resources::partial(&txn).await?;
+                    mark_partial = true;
                 }
+                continue;
+            }
+            if event_rows.saturating_add(1) > event_limit {
+                discarded += 1;
+                mark_partial = true;
                 continue;
             }
             let association_alias = observed
                 .relation
                 .as_ref()
                 .map(ObservationRelation::source_object_id);
-            let bytes = resources::charge(&[
-                &observed.event_id,
-                &observed.object_id,
-                &slot,
-                &payload,
-                association_alias.as_deref().unwrap_or(""),
-            ])?;
-            if !resources::resize(&txn, &config, StorageKind::Event, 1, bytes).await? {
-                discarded += 1;
-                resources::partial(&txn).await?;
-                continue;
-            }
-            let inserted=event::Entity::insert(event::ActiveModel {
-                storage_bytes: Set(bytes), event_id: Set(observed.event_id.clone()), object_id: Set(observed.object_id.clone()), phase_slot: Set(slot.clone()),
-                payload_json: Set(payload), schema_version: Set(EVENT_SCHEMA_VERSION as i32),
-                received_at_ms: Set(now), occurred_at_ms: Set(observed.occurred_at_ms), applied: Set(false),
+            let inserted = event::Entity::insert(event::ActiveModel {
+                event_id: Set(observed.event_id.clone()),
+                object_id: Set(observed.object_id.clone()),
+                phase_slot: Set(slot.clone()),
+                payload_json: Set(payload),
+                schema_version: Set(EVENT_SCHEMA_VERSION as i32),
+                received_at_ms: Set(now),
+                occurred_at_ms: Set(observed.occurred_at_ms),
+                applied: Set(false),
                 binding: Set(match &observed.relation {
-                    Some(ObservationRelation::Bind(_))=>3,
-                    Some(ObservationRelation::Correction { fact:desk_diagnose_core::model_observability::correction::CorrectionFact::Feedback { .. },.. })=>3,
-                    Some(ObservationRelation::Correction { fact:desk_diagnose_core::model_observability::correction::CorrectionFact::Projected { .. },.. })=>2,
-                    Some(ObservationRelation::Correction { .. })=>1,
-                    Some(ObservationRelation::ProtocolCorrection { fact:desk_diagnose_core::model_observability::protocol_correction::ProtocolCorrectionFact::Feedback { .. },.. })=>3,
-                    Some(ObservationRelation::ProtocolCorrection { fact:desk_diagnose_core::model_observability::protocol_correction::ProtocolCorrectionFact::Projected { .. },.. })=>2,
-                    Some(ObservationRelation::ProtocolCorrection { .. })=>1,
-                    Some(ObservationRelation::Link { .. })=>2,
-                    Some(ObservationRelation::ResolveOperation(_) | ObservationRelation::ResolveTool(_)) if observed.phase==ObservationPhase::Dispatched=>1,
-                    _=>0,
+                    Some(ObservationRelation::Bind(_)) => 3,
+                    Some(ObservationRelation::Correction {
+                        fact:
+                            desk_diagnose_core::model_observability::correction::CorrectionFact::Feedback {
+                                ..
+                            },
+                        ..
+                    }) => 3,
+                    Some(ObservationRelation::Correction {
+                        fact:
+                            desk_diagnose_core::model_observability::correction::CorrectionFact::Projected {
+                                ..
+                            },
+                        ..
+                    }) => 2,
+                    Some(ObservationRelation::Correction { .. }) => 1,
+                    Some(ObservationRelation::ProtocolCorrection {
+                        fact:
+                            desk_diagnose_core::model_observability::protocol_correction::ProtocolCorrectionFact::Feedback {
+                                ..
+                            },
+                        ..
+                    }) => 3,
+                    Some(ObservationRelation::ProtocolCorrection {
+                        fact:
+                            desk_diagnose_core::model_observability::protocol_correction::ProtocolCorrectionFact::Projected {
+                                ..
+                            },
+                        ..
+                    }) => 2,
+                    Some(ObservationRelation::ProtocolCorrection { .. }) => 1,
+                    Some(ObservationRelation::Link { .. }) => 2,
+                    Some(
+                        ObservationRelation::ResolveOperation(_)
+                        | ObservationRelation::ResolveTool(_),
+                    ) if observed.phase == ObservationPhase::Dispatched => 1,
+                    _ => 0,
                 }),
-                association_pending:Set(false),association_alias:Set(association_alias),
-                requires_operation_start:Set(matches!(&observed.relation,Some(ObservationRelation::ResolveStartedOperation(_)))),
-                next_association_at_ms:Set(0),
-                discarded_reason: Set(None), ..Default::default()
-            }).on_conflict(OnConflict::new().do_nothing().to_owned())
-                .exec_without_returning(&txn).await?;
-            if inserted == 0 {
-                resources::release(&txn, &config, StorageKind::Event, 1, bytes).await?;
+                association_pending: Set(false),
+                association_alias: Set(association_alias),
+                requires_operation_start: Set(matches!(
+                    &observed.relation,
+                    Some(ObservationRelation::ResolveStartedOperation(_))
+                )),
+                next_association_at_ms: Set(0),
+                discarded_reason: Set(None),
+                ..Default::default()
+            })
+            .on_conflict(OnConflict::new().do_nothing().to_owned())
+            .exec_without_returning(&txn)
+            .await?;
+            if inserted > 0 {
+                event_rows = event_rows.saturating_add(1);
+            } else {
                 let stored = event::Entity::find()
                     .filter(
                         Condition::any()
@@ -270,34 +389,329 @@ impl Store {
                     .await?;
                 if !same_fact(&stored, observed) {
                     discarded += 1;
-                    resources::partial(&txn).await?;
+                    mark_partial = true;
                 }
             }
         }
+        if mark_partial {
+            resources::partial(&txn).await?;
+        }
         txn.commit().await?;
+        self.soft_event_rows.store(event_rows, Ordering::Relaxed);
         Ok(discarded)
     }
 
-    async fn claim(&self, txn: &DatabaseTransaction, now: i64) -> Result<bool, DbErr> {
-        let changed = lease::Entity::update_many()
-            .set(lease::ActiveModel {
-                owner: Set(self.node_id.clone()),
-                expires_at_ms: Set(now.saturating_add(10_000)),
-                ..Default::default()
-            })
-            .col_expr(
-                lease::Column::Generation,
-                sea_orm::ExprTrait::add(Expr::col(lease::Column::Generation), 1),
-            )
-            .filter(lease::Column::Id.eq(1))
-            .filter(
-                Condition::any()
-                    .add(lease::Column::ExpiresAtMs.lte(now))
-                    .add(lease::Column::Owner.eq(&self.node_id)),
-            )
-            .exec(txn)
-            .await?;
-        Ok(changed.rows_affected == 1)
+    pub async fn persist_runtime_rollups(
+        &self,
+        buckets: &[RuntimeBucketBatch],
+        now: i64,
+    ) -> Result<u32, DbErr> {
+        if buckets.is_empty() {
+            return Ok(0);
+        }
+        struct PendingRuntimeRow {
+            width: i64,
+            bucket: i64,
+            series_kind: &'static str,
+            dimensions: SeriesDimensions,
+            totals: Totals,
+            events: u64,
+        }
+        let txn = self.db.begin_named().await?;
+        let (settings_row, config) = resources::load_configuration(&txn, &self.db).await?;
+        let mut discarded_5m = 0u64;
+        let mut discarded_1h = 0u64;
+        let mut pending: BTreeMap<String, PendingRuntimeRow> = BTreeMap::new();
+        let object_kind = tag(&ObjectKind::Runtime);
+        let merge_pending = |map: &mut BTreeMap<String, PendingRuntimeRow>,
+                             key: String,
+                             width: i64,
+                             bucket: i64,
+                             series_kind: &'static str,
+                             dimensions: SeriesDimensions,
+                             totals: &Totals,
+                             events: u64|
+         -> Result<(), DbErr> {
+            let entry = map.entry(key).or_insert_with(|| PendingRuntimeRow {
+                width,
+                bucket,
+                series_kind,
+                dimensions,
+                totals: Totals::default(),
+                events: 0,
+            });
+            entry
+                .totals
+                .sum(totals)
+                .ok_or_else(|| DbErr::Custom("metrics arithmetic unavailable".into()))?;
+            entry.events = entry.events.saturating_add(events);
+            Ok(())
+        };
+        let mut seen = BTreeSet::new();
+        for batch in buckets {
+            if !seen.insert((batch.granularity_ms, batch.bucket_ms)) {
+                return Err(DbErr::Custom("duplicate runtime bucket in batch".into()));
+            }
+            if batch.bucket_ms < settings_row.frozen_before_ms
+                || batch.bucket_ms < settings_row.rollup_trim_before_ms
+                || batch.bucket_ms.saturating_add(batch.granularity_ms)
+                    <= settings_row.available_from_ms
+            {
+                if batch.granularity_ms == HOUR {
+                    discarded_1h = discarded_1h.saturating_add(batch.event_count());
+                } else {
+                    discarded_5m = discarded_5m.saturating_add(batch.event_count());
+                }
+                continue;
+            }
+            let mut used_named = rollup::Entity::find()
+                .filter(rollup::Column::BucketMs.eq(batch.bucket_ms))
+                .filter(rollup::Column::GranularityMs.eq(batch.granularity_ms))
+                .filter(rollup::Column::SeriesKind.eq("runtime"))
+                .filter(rollup::Column::Other.eq(false))
+                .count(&txn)
+                .await?;
+            let named_keys: Vec<(SeriesDimensions, String)> = batch
+                .named
+                .iter()
+                .map(|entry| {
+                    let dims = SeriesDimensions {
+                        attribution: Some(entry.attribution.clone()),
+                        probe: entry.probe,
+                        tool: None,
+                        runtime_definition: Some(entry.definition),
+                        runtime_labels: Some(entry.labels.clone()),
+                        approval: None,
+                        other: false,
+                    };
+                    let key = series_key(
+                        batch.granularity_ms,
+                        batch.bucket_ms,
+                        "runtime",
+                        &object_kind,
+                        &dims,
+                    )?;
+                    Ok((dims, key))
+                })
+                .collect::<Result<_, DbErr>>()?;
+            let existing_keys: BTreeSet<String> = if named_keys.is_empty() {
+                BTreeSet::new()
+            } else {
+                rollup::Entity::find()
+                    .select_only()
+                    .column(rollup::Column::SeriesKey)
+                    .filter(
+                        rollup::Column::SeriesKey.is_in(named_keys.iter().map(|(_, k)| k.clone())),
+                    )
+                    .into_tuple::<String>()
+                    .all(&txn)
+                    .await?
+                    .into_iter()
+                    .collect()
+            };
+            for (entry, (dims, key)) in batch.named.iter().zip(named_keys) {
+                let already_exists = existing_keys.contains(&key) || pending.contains_key(&key);
+                if already_exists || used_named < u64::from(config.series_per_bucket) {
+                    if !already_exists {
+                        used_named += 1;
+                    }
+                    merge_pending(
+                        &mut pending,
+                        key,
+                        batch.granularity_ms,
+                        batch.bucket_ms,
+                        "runtime",
+                        dims,
+                        &entry.totals,
+                        entry.event_count,
+                    )?;
+                } else {
+                    let other_dims = SeriesDimensions {
+                        attribution: None,
+                        probe: entry.probe,
+                        tool: None,
+                        runtime_definition: None,
+                        runtime_labels: None,
+                        approval: None,
+                        other: true,
+                    };
+                    let other_key = series_key(
+                        batch.granularity_ms,
+                        batch.bucket_ms,
+                        "runtime",
+                        &object_kind,
+                        &other_dims,
+                    )?;
+                    let stripped = stripped_runtime_contribution(&entry.totals.contribution());
+                    let mut other_totals = Totals::default();
+                    let empty = Contribution {
+                        kind: ObjectKind::Runtime,
+                        ..Default::default()
+                    };
+                    other_totals
+                        .change(&empty, &stripped)
+                        .ok_or_else(|| DbErr::Custom("metrics arithmetic unavailable".into()))?;
+                    merge_pending(
+                        &mut pending,
+                        other_key,
+                        batch.granularity_ms,
+                        batch.bucket_ms,
+                        "runtime",
+                        other_dims,
+                        &other_totals,
+                        entry.event_count,
+                    )?;
+                }
+            }
+            for overflow in &batch.overflow {
+                let other_dims = SeriesDimensions {
+                    attribution: None,
+                    probe: overflow.probe,
+                    tool: None,
+                    runtime_definition: None,
+                    runtime_labels: None,
+                    approval: None,
+                    other: true,
+                };
+                let other_key = series_key(
+                    batch.granularity_ms,
+                    batch.bucket_ms,
+                    "runtime",
+                    &object_kind,
+                    &other_dims,
+                )?;
+                merge_pending(
+                    &mut pending,
+                    other_key,
+                    batch.granularity_ms,
+                    batch.bucket_ms,
+                    "runtime",
+                    other_dims,
+                    &overflow.totals,
+                    overflow.event_count,
+                )?;
+            }
+            for global in &batch.global {
+                let global_dims = SeriesDimensions {
+                    attribution: None,
+                    probe: global.probe,
+                    tool: None,
+                    runtime_definition: None,
+                    runtime_labels: None,
+                    approval: None,
+                    other: false,
+                };
+                let global_key = series_key(
+                    batch.granularity_ms,
+                    batch.bucket_ms,
+                    "global",
+                    &object_kind,
+                    &global_dims,
+                )?;
+                merge_pending(
+                    &mut pending,
+                    global_key,
+                    batch.granularity_ms,
+                    batch.bucket_ms,
+                    "global",
+                    global_dims,
+                    &global.totals,
+                    global.event_count,
+                )?;
+            }
+        }
+        if !pending.is_empty() {
+            let empty_totals_json = encode(&Totals::default())?;
+            let keys: Vec<String> = pending.keys().cloned().collect();
+            for (key, item) in &pending {
+                let dimensions = encode(&item.dimensions)?;
+                let attr = item.dimensions.attribution.as_ref();
+                let provider_id = attr.map(|a| a.provider_id.clone());
+                let model_id = attr.map(|a| a.model_id.clone());
+                let surface = attr.map(|a| tag(&a.surface));
+                let purpose = attr.map(|a| tag(&a.purpose));
+                let origin = attr.map(|a| tag(&a.origin));
+                let contract_revision = attr.map(|a| a.contract_revision.clone());
+                let runtime_category = item
+                    .dimensions
+                    .runtime_definition
+                    .map(|value| tag(&value.category()));
+                let runtime_definition =
+                    item.dimensions.runtime_definition.map(|value| tag(&value));
+                rollup::Entity::insert(rollup::ActiveModel {
+                    series_key: Set(key.clone()),
+                    bucket_ms: Set(item.bucket),
+                    granularity_ms: Set(item.width),
+                    series_kind: Set(item.series_kind.into()),
+                    object_kind: Set(object_kind.clone()),
+                    dimensions_json: Set(dimensions),
+                    totals_json: Set(empty_totals_json.clone()),
+                    provider_id: Set(provider_id),
+                    model_id: Set(model_id),
+                    surface: Set(surface),
+                    purpose: Set(purpose),
+                    origin: Set(origin),
+                    contract_revision: Set(contract_revision),
+                    tool: Set(None),
+                    probe: Set(item.dimensions.probe),
+                    other: Set(item.dimensions.other),
+                    runtime_category: Set(runtime_category),
+                    runtime_definition: Set(runtime_definition),
+                    partial: Set(item.dimensions.other),
+                    frozen: Set(false),
+                    updated_at_ms: Set(now),
+                    ..Default::default()
+                })
+                .on_conflict(
+                    OnConflict::column(rollup::Column::SeriesKey)
+                        .do_nothing()
+                        .to_owned(),
+                )
+                .exec_without_returning(&txn)
+                .await?;
+            }
+            let rows = rollup::Entity::find()
+                .filter(rollup::Column::SeriesKey.is_in(keys))
+                .order_by_asc(rollup::Column::SeriesKey)
+                .all(&txn)
+                .await?;
+            for row in rows {
+                let Some(delta) = pending.get(&row.series_key) else {
+                    continue;
+                };
+                if row.frozen {
+                    if delta.series_kind == "runtime" {
+                        if delta.width == HOUR {
+                            discarded_1h = discarded_1h.saturating_add(delta.events);
+                        } else {
+                            discarded_5m = discarded_5m.saturating_add(delta.events);
+                        }
+                    }
+                    continue;
+                }
+                let mut totals: Totals = decode(&row.totals_json)?;
+                totals
+                    .sum(&delta.totals)
+                    .ok_or_else(|| DbErr::Custom("metrics arithmetic unavailable".into()))?;
+                let encoded = encode(&totals)?;
+                rollup::Entity::update_many()
+                    .col_expr(rollup::Column::TotalsJson, Expr::value(encoded))
+                    .col_expr(
+                        rollup::Column::Partial,
+                        Expr::value(row.partial || delta.dimensions.other),
+                    )
+                    .col_expr(rollup::Column::UpdatedAtMs, Expr::value(now))
+                    .filter(rollup::Column::Id.eq(row.id))
+                    .exec(&txn)
+                    .await?;
+            }
+        }
+        let discarded = discarded_5m.max(discarded_1h);
+        if discarded > 0 {
+            resources::partial(&txn).await?;
+        }
+        txn.commit().await?;
+        Ok(u32::try_from(discarded).unwrap_or(u32::MAX))
     }
 
     pub async fn aggregate(&self, now: i64) -> Result<BatchResult, DbErr> {
@@ -322,10 +736,6 @@ impl Store {
             }
         }
         let txn = self.db.begin_named().await?;
-        if !self.claim(&txn, now).await? {
-            txn.rollback().await?;
-            return Ok(BatchResult::default());
-        }
         // Total per-transaction budget is <= 16 rows (pending + recovery) so a
         // single SQLite write transaction stays brief under backlog.
         const PENDING_BUDGET: usize = 12;
@@ -369,15 +779,35 @@ impl Store {
                 txn.commit().await?;
                 return Ok(BatchResult::default());
             }
-            let (config_row, config) = resources::configuration(&txn).await?;
+            let (config_row, config) = resources::load_configuration(&txn, &self.db).await?;
             (config_row, config, Some(candidates))
         } else {
-            let (config_row, config) = resources::configuration(&txn).await?;
+            let (config_row, config) = resources::load_configuration(&txn, &self.db).await?;
             (config_row, config, None)
         };
+        let compact_rows = resources::bounded_row_count(
+            &txn,
+            "model_metric_compact",
+            i64::from(config.compact_row_budget),
+        )
+        .await?;
+        let detail_rows = resources::bounded_row_count(
+            &txn,
+            "model_metric_record",
+            i64::from(config.detail_row_budget),
+        )
+        .await?;
+        let rollup_rows = resources::bounded_row_count(
+            &txn,
+            "model_metric_rollup",
+            i64::from(config.rollup_row_budget),
+        )
+        .await?;
+        let mut budget = BudgetTracker::new(compact_rows, detail_rows, rollup_rows);
         let mut result = BatchResult::default();
+        let cfg = (&config_row, &config);
         for row in pending {
-            self.process_event(&txn, &row, &config_row, &config, now, &mut result)
+            self.process_event(&txn, &row, cfg, &mut budget, now, &mut result)
                 .await?;
         }
         // Recovery shares the total transaction budget and runs after new prerequisites.
@@ -389,7 +819,7 @@ impl Store {
             }
         };
         for row in candidates {
-            self.process_event(&txn, &row, &config_row, &config, now, &mut result)
+            self.process_event(&txn, &row, cfg, &mut budget, now, &mut result)
                 .await?;
         }
         if result.discarded > 0 {
@@ -403,11 +833,12 @@ impl Store {
         &self,
         txn: &DatabaseTransaction,
         row: &event::Model,
-        config_row: &settings::Model,
-        config: &MetricsSettings,
+        cfg: (&settings::Model, &MetricsSettings),
+        budget: &mut BudgetTracker,
         now: i64,
         result: &mut BatchResult,
     ) -> Result<(), DbErr> {
+        let (config_row, config) = cfg;
         result.last_received_ms = Some(
             result
                 .last_received_ms
@@ -416,7 +847,7 @@ impl Store {
         let raw = match decode::<ObservationEvent>(&row.payload_json) {
             Ok(value) if value.is_bounded() => value,
             _ => {
-                self.finish_association(txn, row, config, Some("invalid_format"))
+                self.finish_association(txn, row, budget, Some("invalid_format"))
                     .await?;
                 result.discarded += 1;
                 return Ok(());
@@ -428,7 +859,7 @@ impl Store {
         {
             self.end_unassociated(txn, row, now, AssociationGapState::Unavailable)
                 .await?;
-            self.finish_association(txn, row, config, Some("clock_skew"))
+            self.finish_association(txn, row, budget, Some("clock_skew"))
                 .await?;
             result.discarded += 1;
             return Ok(());
@@ -438,7 +869,7 @@ impl Store {
         {
             self.end_unassociated(txn, row, now, AssociationGapState::OutsideWindow)
                 .await?;
-            self.finish_association(txn, row, config, Some("outside_window"))
+            self.finish_association(txn, row, budget, Some("outside_window"))
                 .await?;
             result.discarded += 1;
             result.outside_window += 1;
@@ -452,7 +883,7 @@ impl Store {
         let observed = match resolution {
             relation::Resolution::Resolved(value) => value,
             relation::Resolution::Ignored => {
-                self.finish_association(txn, row, config, None).await?;
+                self.finish_association(txn, row, budget, None).await?;
                 result.applied += 1;
                 return Ok(());
             }
@@ -500,12 +931,14 @@ impl Store {
                     }
                     Ok(Some(prepared)) => {
                         let isolated = txn.begin().await?;
+                        let mut next_budget = budget.clone();
                         match self
-                            .apply_unassociated(&isolated, config, now, prepared)
+                            .apply_unassociated(&isolated, config, &mut next_budget, now, prepared)
                             .await
                         {
                             Ok(()) => {
                                 isolated.commit().await?;
+                                *budget = next_budget;
                                 if pending {
                                     None
                                 } else {
@@ -549,7 +982,7 @@ impl Store {
                         .exec(txn)
                         .await?;
                 } else {
-                    self.finish_association(txn, row, config, reason).await?;
+                    self.finish_association(txn, row, budget, reason).await?;
                     result.discarded += 1;
                 }
                 return Ok(());
@@ -570,9 +1003,14 @@ impl Store {
             Some("outside_window")
         } else {
             let isolated = txn.begin().await?;
-            match self.apply(&isolated, &observed, config, now).await {
+            let mut next_budget = budget.clone();
+            match self
+                .apply(&isolated, &observed, config, &mut next_budget, now)
+                .await
+            {
                 Ok(None) => {
                     isolated.commit().await?;
+                    *budget = next_budget;
                     None
                 }
                 Ok(Some(reason)) => {
@@ -602,7 +1040,7 @@ impl Store {
             )
             .await?;
         }
-        self.finish_association(txn, row, config, reason).await?;
+        self.finish_association(txn, row, budget, reason).await?;
         if reason.is_some() {
             result.discarded += 1;
         } else {
@@ -616,24 +1054,28 @@ impl Store {
         txn: &DatabaseTransaction,
         observed: &ObservationEvent,
         config: &MetricsSettings,
+        budget: &mut BudgetTracker,
         now: i64,
     ) -> Result<Option<&'static str>, DbErr> {
         if let Some(ObservationRelation::ProtocolCorrection { fact, .. }) = &observed.relation {
             return self
-                .apply_protocol_correction(txn, observed, config, now, fact)
+                .apply_protocol_correction(txn, observed, config, budget, now, fact)
                 .await;
         }
         if let Some(ObservationRelation::Correction { fact, .. }) = &observed.relation {
             return self
-                .apply_correction(txn, observed, config, now, fact)
+                .apply_correction(txn, observed, config, budget, now, fact)
                 .await;
         }
-        if let Some(reason) = self.apply_state(txn, observed, config, now, None).await? {
+        if let Some(reason) = self
+            .apply_state(txn, observed, config, budget, now, None)
+            .await?
+        {
             return Ok(Some(reason));
         }
-        self.sync_correction_conclusion(txn, &observed.object_id, config, now)
+        self.sync_correction_conclusion(txn, &observed.object_id, config, budget, now)
             .await?;
-        self.sync_correction_groups(txn, &observed.object_id, config, now)
+        self.sync_correction_groups(txn, &observed.object_id, config, budget, now)
             .await?;
         Ok(None)
     }
@@ -643,23 +1085,26 @@ impl Store {
         txn: &DatabaseTransaction,
         observed: &ObservationEvent,
         config: &MetricsSettings,
+        budget: &mut BudgetTracker,
         now: i64,
         correction: Option<correction::CorrectionState>,
     ) -> Result<Option<&'static str>, DbErr> {
-        self.apply_state_with_group(txn, observed, config, now, correction, None)
+        self.apply_state_with_group(txn, observed, config, budget, now, correction, None)
             .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn apply_state_with_group(
         &self,
         txn: &DatabaseTransaction,
         observed: &ObservationEvent,
         config: &MetricsSettings,
+        budget: &mut BudgetTracker,
         now: i64,
         correction: Option<correction::CorrectionState>,
         group: Option<Option<correction_group::GroupMetadata>>,
     ) -> Result<Option<&'static str>, DbErr> {
-        self.apply_state_metadata(txn, observed, config, now, correction, group, None)
+        self.apply_state_metadata(txn, observed, config, budget, now, correction, group, None)
             .await
     }
 
@@ -670,6 +1115,7 @@ impl Store {
         txn: &DatabaseTransaction,
         observed: &ObservationEvent,
         config: &MetricsSettings,
+        budget: &mut BudgetTracker,
         now: i64,
         correction: Option<correction::CorrectionState>,
         group: Option<Option<correction_group::GroupMetadata>>,
@@ -722,7 +1168,7 @@ impl Store {
                     if !correction_changed && !group_changed && !protocol_changed =>
                 {
                     if let Some(ObservationRelation::Bind(alias)) = &observed.relation {
-                        self.bind_relation(txn, config, alias, &state.event, now)
+                        self.bind_relation(txn, config, budget, alias, &state.event, now)
                             .await?;
                     }
                     return Ok(None);
@@ -765,16 +1211,8 @@ impl Store {
                         )
                         .ok_or_else(|| DbErr::Custom("approval arithmetic unavailable".into()))?;
                     let encoded = encode(&totals)?;
-                    let delta = encoded.len() as i64 - row.totals_json.len() as i64;
-                    if !resources::resize(txn, config, StorageKind::Rollup, 0, delta).await? {
-                        return Ok(Some("rollup_budget"));
-                    }
                     rollup::Entity::update_many()
                         .col_expr(rollup::Column::TotalsJson, Expr::value(encoded))
-                        .col_expr(
-                            rollup::Column::StorageBytes,
-                            Expr::value(row.storage_bytes + delta),
-                        )
                         .filter(rollup::Column::Id.eq(row.id))
                         .exec(txn)
                         .await?;
@@ -821,10 +1259,11 @@ impl Store {
                 summary.contribute(&mut new);
             }
         }
-        let mut prepared = Vec::with_capacity(state.assignments.len());
+        let mut sorted_assignments = state.assignments.clone();
+        sorted_assignments.sort_by(|a, b| a.key.cmp(&b.key));
+        let mut prepared = Vec::with_capacity(sorted_assignments.len());
         let mut missing = 0i64;
-        let mut rollup_delta = 0i64;
-        for assigned in &state.assignments {
+        for assigned in &sorted_assignments {
             let current = rollup::Entity::find()
                 .filter(rollup::Column::SeriesKey.eq(&assigned.key))
                 .one(txn)
@@ -861,34 +1300,10 @@ impl Store {
                 .dimensions
                 .runtime_definition
                 .map(|value| tag(&value));
-            let bytes = resources::charge(&[
-                &assigned.key,
-                &assigned.series_kind,
-                &assigned.object_kind,
-                &dimensions,
-                &totals,
-                provider_id.as_deref().unwrap_or(""),
-                model_id.as_deref().unwrap_or(""),
-                surface.as_deref().unwrap_or(""),
-                purpose.as_deref().unwrap_or(""),
-                origin.as_deref().unwrap_or(""),
-                contract_revision.as_deref().unwrap_or(""),
-                assigned.dimensions.tool.as_deref().unwrap_or(""),
-                runtime_category.as_deref().unwrap_or(""),
-                runtime_definition.as_deref().unwrap_or(""),
-            ])?;
-            let old_bytes = current.as_ref().map_or(0, |row| row.storage_bytes);
-            if old_bytes < 0 {
-                return Err(DbErr::Custom("metrics accounting unavailable".into()));
-            }
-            rollup_delta = rollup_delta
-                .checked_add(bytes - old_bytes)
-                .ok_or_else(|| DbErr::Custom("metrics byte accounting unavailable".into()))?;
             if current.is_none() {
                 missing += 1;
             }
             prepared.push(rollup::ActiveModel {
-                storage_bytes: Set(bytes),
                 series_key: Set(assigned.key.clone()),
                 bucket_ms: Set(assigned.bucket),
                 granularity_ms: Set(assigned.width),
@@ -918,29 +1333,10 @@ impl Store {
         let snapshot = encode(&state)?;
         let contribution = encode(&new)?;
         let kind = tag(&state.event.payload.kind());
-        let compact_bytes = resources::charge(&[
-            &observed.object_id,
-            state.event.call_id.as_deref().unwrap_or(""),
-            &kind,
-            &snapshot,
-            &contribution,
-        ])?;
-        let old_compact_bytes = existing.as_ref().map_or(0, |row| row.storage_bytes);
-        if old_compact_bytes < 0 {
-            return Err(DbErr::Custom("metrics accounting unavailable".into()));
-        }
-        if !resources::resize(txn, config, StorageKind::Rollup, missing, rollup_delta).await? {
+        if !budget.try_add_rollup(missing, config.rollup_row_budget) {
             return Ok(Some("rollup_budget"));
         }
-        if !resources::resize(
-            txn,
-            config,
-            StorageKind::Compact,
-            if existing.is_none() { 1 } else { 0 },
-            compact_bytes - old_compact_bytes,
-        )
-        .await?
-        {
+        if existing.is_none() && !budget.try_add_compact(1, config.compact_row_budget) {
             return Ok(Some("compact_budget"));
         }
         for active in prepared {
@@ -948,7 +1344,6 @@ impl Store {
                 .on_conflict(
                     OnConflict::column(rollup::Column::SeriesKey)
                         .update_columns([
-                            rollup::Column::StorageBytes,
                             rollup::Column::TotalsJson,
                             rollup::Column::Partial,
                             rollup::Column::UpdatedAtMs,
@@ -969,39 +1364,8 @@ impl Store {
             let session_link = state.event.session_link();
             let projected = record(&state.event, false);
             let snapshot = encode(&state.event)?;
-            let bytes = resources::charge(&[
-                &projected.id,
-                session_link.unwrap_or_default(),
-                projected.call_id.as_deref().unwrap_or(""),
-                &projected.kind,
-                &projected.provider_id,
-                &projected.model_id,
-                &projected.purpose,
-                &projected.surface,
-                &projected.origin,
-                &projected.contract_revision,
-                projected.tool.as_deref().unwrap_or(""),
-                &projected.outcome,
-                projected.output.as_deref().unwrap_or(""),
-                projected.input_issue.as_deref().unwrap_or(""),
-                projected.permission.as_deref().unwrap_or(""),
-                &snapshot,
-            ])?;
-            let old_bytes = current.as_ref().map_or(0, |row| row.storage_bytes);
-            if old_bytes < 0 {
-                return Err(DbErr::Custom("metrics accounting unavailable".into()));
-            }
-            if resources::resize(
-                txn,
-                config,
-                StorageKind::Detail,
-                if current.is_none() { 1 } else { 0 },
-                bytes - old_bytes,
-            )
-            .await?
-            {
+            if current.is_some() || budget.try_add_detail(1, config.detail_row_budget) {
                 detail::Entity::insert(detail::ActiveModel {
-                    storage_bytes: Set(bytes),
                     object_id: Set(projected.id),
                     session_link: Set(session_link.map(str::to_owned)),
                     call_id: Set(projected.call_id),
@@ -1034,7 +1398,6 @@ impl Store {
                 .on_conflict(
                     OnConflict::column(detail::Column::ObjectId)
                         .update_columns([
-                            detail::Column::StorageBytes,
                             detail::Column::SnapshotJson,
                             detail::Column::SessionLink,
                             detail::Column::UpdatedAtMs,
@@ -1053,26 +1416,11 @@ impl Store {
                 .exec_without_returning(txn)
                 .await?;
             } else {
-                if let Some(current) = current {
-                    detail::Entity::delete_by_id(&current.object_id)
-                        .exec(txn)
-                        .await?;
-                    resources::release(txn, config, StorageKind::Detail, 1, current.storage_bytes)
-                        .await?;
-                }
                 trimmed = true;
-                settings::Entity::update_many()
-                    .col_expr(
-                        settings::Column::TrimmedDetails,
-                        sea_orm::ExprTrait::add(Expr::col(settings::Column::TrimmedDetails), 1),
-                    )
-                    .filter(settings::Column::Id.eq(1))
-                    .exec(txn)
-                    .await?;
+                resources::add_trimmed_details(txn, 1).await?;
             }
         }
         compact::Entity::insert(compact::ActiveModel {
-            storage_bytes: Set(compact_bytes),
             object_id: Set(observed.object_id.clone()),
             call_id: Set(state.event.call_id.clone()),
             kind: Set(kind),
@@ -1088,7 +1436,6 @@ impl Store {
         .on_conflict(
             OnConflict::column(compact::Column::ObjectId)
                 .update_columns([
-                    compact::Column::StorageBytes,
                     compact::Column::SnapshotJson,
                     compact::Column::ContributionJson,
                     compact::Column::StateRevision,
@@ -1100,7 +1447,7 @@ impl Store {
         .exec_without_returning(txn)
         .await?;
         if let Some(ObservationRelation::Bind(alias)) = &observed.relation {
-            self.bind_relation(txn, config, alias, &state.event, now)
+            self.bind_relation(txn, config, budget, alias, &state.event, now)
                 .await?;
         }
         Ok(None)
@@ -1207,7 +1554,8 @@ impl Store {
                     let used = rollup::Entity::find()
                         .filter(rollup::Column::BucketMs.eq(bucket))
                         .filter(rollup::Column::GranularityMs.eq(width))
-                        .filter(rollup::Column::SeriesKind.ne("global"))
+                        .filter(rollup::Column::SeriesKind.is_not_in(["global", "runtime"]))
+                        .filter(rollup::Column::Other.eq(false))
                         .count(txn)
                         .await?;
                     if used >= u64::from(config.series_per_bucket) {
@@ -1247,7 +1595,7 @@ impl Store {
             return Err(DbErr::Custom("metrics node identity unavailable".into()));
         }
         let txn = self.db.begin().await?;
-        resources::configuration(&txn).await?;
+        resources::load_configuration(&txn, &self.db).await?;
         // Bound metadata independently inside the reserved component allowance.
         if health::Entity::find_by_id(&self.node_id)
             .one(&txn)
@@ -1290,6 +1638,15 @@ impl Store {
         .await?;
         txn.commit().await?;
         Ok(())
+    }
+
+    pub(super) async fn estimated_table_rows<C: sea_orm::ConnectionTrait>(
+        &self,
+        conn: &C,
+        table: &str,
+        budget: u32,
+    ) -> Result<i64, DbErr> {
+        resources::bounded_row_count(conn, table, i64::from(budget)).await
     }
 
     pub async fn record_physical_allocation(&self, bytes: i64, now: i64) -> Result<(), DbErr> {
@@ -1355,6 +1712,20 @@ impl desk_signal_facade::service::model_metrics::collector::MetricsBackend for S
         Store::persist(self, events, now)
             .await
             .map_err(storage_failure!("persist"))
+    }
+    async fn persist_runtime_rollups(
+        &self,
+        batch: &[RuntimeBucketBatch],
+        now: i64,
+    ) -> Result<u32, ()> {
+        Store::persist_runtime_rollups(self, batch, now)
+            .await
+            .map_err(storage_failure!("persist runtime rollups"))
+    }
+    async fn refresh_watermarks(&self, _now: i64) -> Result<(), ()> {
+        Store::refresh_watermarks(self)
+            .await
+            .map_err(storage_failure!("refresh watermarks"))
     }
     async fn aggregate(
         &self,
@@ -1472,29 +1843,42 @@ mod tests {
     ));
 
     #[tokio::test]
-    async fn idle_ticks_avoid_lease_and_cleanup_writes_while_due_associations_progress() {
+    async fn idle_ticks_avoid_state_writes_while_due_associations_progress() {
         let now = 472_223 * HOUR;
         let store = fixture_store(now).await;
-        // Initialize the freeze boundary once, then verify 65s of idle ticks produce zero writes.
+        // Initialize the freeze boundary once, then verify 65s of idle ticks produce zero state writes.
         store.cleanup(now).await.unwrap();
-        let initial_gen = lease::Entity::find_by_id(1)
+        let initial_state = settings::Entity::find_by_id(1)
             .one(&store.db)
             .await
             .unwrap()
+            .unwrap();
+        let data_version = async |db: &DatabaseConnection| -> i64 {
+            use sea_orm::ConnectionTrait;
+            db.query_one_raw(sea_orm::Statement::from_string(
+                db.get_database_backend(),
+                "PRAGMA data_version".to_string(),
+            ))
+            .await
             .unwrap()
-            .generation;
+            .unwrap()
+            .try_get("", "data_version")
+            .unwrap()
+        };
+        let initial_version = data_version(&store.db).await;
         for step in 1..=65 {
             let ts = now + step * 1_000;
             assert_eq!(store.aggregate(ts).await.unwrap(), BatchResult::default());
             store.cleanup(ts).await.unwrap();
+            store.refresh_watermarks().await.unwrap();
         }
-        let gen_after_idle = lease::Entity::find_by_id(1)
+        let after_state = settings::Entity::find_by_id(1)
             .one(&store.db)
             .await
             .unwrap()
-            .unwrap()
-            .generation;
-        assert_eq!(gen_after_idle, initial_gen);
+            .unwrap();
+        assert_eq!(after_state, initial_state);
+        assert_eq!(data_version(&store.db).await, initial_version);
 
         store
             .record_physical_allocation(4096, now + 1_000)
@@ -1525,7 +1909,6 @@ mod tests {
 
         // Seed compact + a delayed due association_pending event and verify aggregate wakes up.
         compact::ActiveModel {
-            storage_bytes: Set(0),
             object_id: Set("op-1".into()),
             call_id: Set(None),
             kind: Set("binding".into()),
@@ -1547,7 +1930,6 @@ mod tests {
             object_id: Set("call-missing".into()),
             occurred_at_ms: Set(now),
             received_at_ms: Set(now),
-            storage_bytes: Set(0),
             payload_json: Set("{}".into()),
             schema_version: Set(EVENT_SCHEMA_VERSION as i32),
             applied: Set(true),
@@ -1560,23 +1942,13 @@ mod tests {
         .insert(&store.db)
         .await
         .unwrap();
-        // Before retry_at, aggregate still skips acquiring a write lease.
-        let _ = store.aggregate(retry_at - 1).await.unwrap();
-        let gen_before_due = lease::Entity::find_by_id(1)
-            .one(&store.db)
-            .await
-            .unwrap()
-            .unwrap()
-            .generation;
-        assert_eq!(gen_before_due, initial_gen);
-        // At retry_at, association_candidates is non-empty and claims the lease.
-        let _ = store.aggregate(retry_at).await.unwrap();
-        let gen_after_due = lease::Entity::find_by_id(1)
-            .one(&store.db)
-            .await
-            .unwrap()
-            .unwrap()
-            .generation;
-        assert!(gen_after_due > gen_before_due);
+        // Before retry_at, aggregate still skips touching the pending row.
+        assert_eq!(
+            store.aggregate(retry_at - 1).await.unwrap(),
+            BatchResult::default()
+        );
+        // At retry_at, association_candidates is non-empty and processes the event.
+        let due_result = store.aggregate(retry_at).await.unwrap();
+        assert_eq!(due_result.discarded, 1);
     }
 }

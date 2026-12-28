@@ -308,38 +308,36 @@ async fn call_pagination_keeps_reception_fence_and_rejects_reused_filters() {
 }
 
 async fn assert_resource_accounting(store: &Store) {
-    let row = settings::Entity::find_by_id(1)
-        .one(&store.db)
-        .await
-        .unwrap()
-        .unwrap();
     let events = event::Entity::find().all(&store.db).await.unwrap();
     let compact = compact::Entity::find().all(&store.db).await.unwrap();
     let details = detail::Entity::find().all(&store.db).await.unwrap();
     let rollups = rollup::Entity::find().all(&store.db).await.unwrap();
+    let status = store.status(NOW).await.unwrap();
+    let storage = status.storage.unwrap();
+    let row_of = |kind: MetricsStorageKind| -> i64 {
+        storage
+            .rows
+            .iter()
+            .find(|r| std::mem::discriminant(&r.kind) == std::mem::discriminant(&kind))
+            .unwrap()
+            .rows
+            .parse()
+            .unwrap()
+    };
     assert_eq!(
         (
-            row.event_rows,
-            row.compact_rows,
-            row.detail_rows,
-            row.rollup_rows
+            row_of(MetricsStorageKind::Event),
+            row_of(MetricsStorageKind::Compact),
+            row_of(MetricsStorageKind::Detail),
+            row_of(MetricsStorageKind::Rollup),
         ),
         (
             events.len() as i64,
             compact.len() as i64,
             details.len() as i64,
-            rollups.len() as i64
+            rollups.len() as i64,
         )
     );
-    let bytes = events
-        .iter()
-        .map(|row| row.storage_bytes)
-        .chain(compact.iter().map(|row| row.storage_bytes))
-        .chain(details.iter().map(|row| row.storage_bytes))
-        .chain(rollups.iter().map(|row| row.storage_bytes))
-        .sum::<i64>();
-    assert_eq!(row.storage_used_bytes, bytes);
-    assert!(bytes >= 0);
 }
 
 async fn minimum_row_budgets(store: &Store) {
@@ -1025,6 +1023,7 @@ async fn replayed_association_and_permission_are_idempotent_without_hiding_chang
         .await
         .unwrap()
         .unwrap();
+    let before_events = event::Entity::find().count(&store.db).await.unwrap();
     let replay = [
         ObservationEvent::link_alias(source, work.clone(), NOW + 1_000),
         approval(NOW + 1_000),
@@ -1036,7 +1035,8 @@ async fn replayed_association_and_permission_are_idempotent_without_hiding_chang
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(before.storage_used_bytes, after.storage_used_bytes);
+    let after_events = event::Entity::find().count(&store.db).await.unwrap();
+    assert_eq!(before_events, after_events);
     assert_eq!(before.event_rows, after.event_rows);
     assert!(!after.coverage_partial);
     let summary = store
@@ -2336,7 +2336,7 @@ async fn output_and_input_detail_filters_use_different_object_domains() {
 }
 
 #[tokio::test]
-async fn shared_store_handles_continue_the_same_object_after_another_writer_lease_expires() {
+async fn shared_store_handles_continue_the_same_object_without_lease_wait() {
     let first = fixture_store(NOW - DAY).await;
     let mut pending = call_event("call-1", NOW, RequestOutcome::Pending);
     pending.event_id = "call-1.started".into();
@@ -2351,8 +2351,7 @@ async fn shared_store_handles_continue_the_same_object_after_another_writer_leas
         )
         .await
         .unwrap();
-    assert_eq!(second.aggregate(NOW + 500).await.unwrap().applied, 0);
-    assert_eq!(second.aggregate(NOW + 10_101).await.unwrap().applied, 1);
+    assert_eq!(second.aggregate(NOW + 500).await.unwrap().applied, 1);
     let result = second
         .overview(&query(NOW - HOUR, NOW + HOUR), NOW + HOUR)
         .await
@@ -2430,7 +2429,7 @@ async fn corrupt_health_counters_are_unknown_instead_of_zero_dropped_events() {
 }
 
 #[tokio::test]
-async fn duplicate_and_expired_facts_release_exact_resource_reservations() {
+async fn duplicate_and_expired_facts_keep_exact_row_counts_and_cleanup() {
     let store = fixture_store(NOW - DAY).await;
     let event = call_event("call-1", NOW, RequestOutcome::Returned);
     store
@@ -2439,21 +2438,10 @@ async fn duplicate_and_expired_facts_release_exact_resource_reservations() {
         .unwrap();
     store.aggregate(NOW + 500).await.unwrap();
     assert_resource_accounting(&store).await;
-    let before = settings::Entity::find_by_id(1)
-        .one(&store.db)
-        .await
-        .unwrap()
-        .unwrap();
+    let before = event::Entity::find().count(&store.db).await.unwrap();
     store.persist(&[event], NOW + 1_000).await.unwrap();
-    let after = settings::Entity::find_by_id(1)
-        .one(&store.db)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        (before.event_rows, before.storage_used_bytes),
-        (after.event_rows, after.storage_used_bytes)
-    );
+    let after = event::Entity::find().count(&store.db).await.unwrap();
+    assert_eq!(before, after);
     store.cleanup(NOW + 100 * DAY).await.unwrap();
     assert_resource_accounting(&store).await;
     let resources = settings::Entity::find_by_id(1)
@@ -2466,10 +2454,9 @@ async fn duplicate_and_expired_facts_release_exact_resource_reservations() {
             resources.event_rows,
             resources.compact_rows,
             resources.detail_rows,
-            resources.rollup_rows,
-            resources.storage_used_bytes
+            resources.rollup_rows
         ),
-        (0, 0, 0, 0, 0)
+        (0, 0, 0, 0)
     );
 }
 
@@ -2581,11 +2568,145 @@ async fn compact_capacity_freezes_both_precisions_before_removing_deduplication(
         .overview(&query(NOW, NOW + HOUR), NOW + HOUR)
         .await
         .unwrap();
-    assert_eq!(count(&result.summary, Count::Calls), Some("1000"));
+    assert_eq!(
+        count(&result.summary, Count::Calls),
+        Some("1000")
+    );
     assert_resource_accounting(&store).await;
     let next = call_event("next-cohort", NOW + HOUR, RequestOutcome::Returned);
     store.persist(&[next], NOW + HOUR + 500).await.unwrap();
     assert_eq!(store.aggregate(NOW + HOUR + 500).await.unwrap().applied, 1);
+    assert_resource_accounting(&store).await;
+}
+
+#[tokio::test]
+async fn runtime_rollups_bypass_event_table_isolate_series_quota_and_respect_watermarks() {
+    use desk_diagnose_core::model_observability::runtime::{RuntimeDefinition, RuntimeLabels};
+    use desk_signal_facade::service::model_metrics::runtime_accumulator::RuntimeAccumulator;
+
+    let store = fixture_store(NOW - DAY).await;
+    let mut config = store.load_settings().await.unwrap();
+    config.series_per_bucket = 16;
+    store.save_settings(config, NOW).await.unwrap().unwrap();
+    let make_runtime = |id: &str, def: RuntimeDefinition, started: i64| ObservationEvent {
+        schema_version: EVENT_SCHEMA_VERSION,
+        event_id: format!("{id}.ev"),
+        object_id: id.into(),
+        call_id: None,
+        phase: ObservationPhase::Runtime,
+        sequence: 0,
+        started_at_ms: started,
+        occurred_at_ms: started + 5,
+        relation: None,
+        attribution: Attribution {
+            provider_id: String::new(),
+            model_id: String::new(),
+            model_name: String::new(),
+            configuration_revision: String::new(),
+            contract_revision: "1".into(),
+            purpose: Purpose::Agent,
+            surface: Surface::Platform,
+            origin: Origin::System,
+            configuration_scope: ConfigurationScope::Platform,
+            protocol: Protocol::Unknown,
+        },
+        payload: ObservationPayload::Runtime(RuntimeSnapshot {
+            definition: def,
+            labels: RuntimeLabels::default(),
+            value: 3,
+            duration_ms: Some(20),
+            quantities: BTreeMap::new(),
+        }),
+    };
+    let defs = [
+        RuntimeDefinition::ActionLogPersistFailure,
+        RuntimeDefinition::AdmissionBackendError,
+        RuntimeDefinition::AdmissionCancel,
+        RuntimeDefinition::AdmissionLeaseLoss,
+        RuntimeDefinition::AiOperationGenerationMismatch,
+        RuntimeDefinition::AiOperationGenerationRotated,
+        RuntimeDefinition::AiOperationParentMissing,
+        RuntimeDefinition::AiOperationRenewalExhausted,
+        RuntimeDefinition::AiProviderFenceCompletionFailure,
+        RuntimeDefinition::AiProviderFenceConflict,
+        RuntimeDefinition::AiProviderFenceConflictDisappeared,
+        RuntimeDefinition::AiProviderFenceFingerprintMismatch,
+        RuntimeDefinition::AiProviderFenceProviderModelMismatch,
+        RuntimeDefinition::BackgroundPromoted,
+        RuntimeDefinition::BufferHighWaterChunks,
+        RuntimeDefinition::CompressionFailed,
+        RuntimeDefinition::CompressionStarted,
+    ];
+    let mut acc = RuntimeAccumulator::default();
+    for (idx, def) in defs.into_iter().enumerate() {
+        assert!(acc.push(&make_runtime(&format!("rt-{idx}"), def, NOW), 16, NOW));
+    }
+    let flush = acc.take_batch().unwrap();
+    assert_eq!(store.persist_runtime_rollups(&flush.buckets, NOW).await.unwrap(), 0);
+    // Runtime events never write event, compact, or record rows.
+    assert_eq!(event::Entity::find().count(&store.db).await.unwrap(), 0);
+    assert_eq!(compact::Entity::find().count(&store.db).await.unwrap(), 0);
+    assert_eq!(detail::Entity::find().count(&store.db).await.unwrap(), 0);
+    let named_count = rollup::Entity::find()
+        .filter(rollup::Column::GranularityMs.eq(HOUR))
+        .filter(rollup::Column::SeriesKind.eq("runtime"))
+        .filter(rollup::Column::Other.eq(false))
+        .count(&store.db)
+        .await
+        .unwrap();
+    let other_count = rollup::Entity::find()
+        .filter(rollup::Column::GranularityMs.eq(HOUR))
+        .filter(rollup::Column::SeriesKind.eq("runtime"))
+        .filter(rollup::Column::Other.eq(true))
+        .count(&store.db)
+        .await
+        .unwrap();
+    assert_eq!((named_count, other_count), (16, 1));
+    // Business model/tool assignment quota is isolated from runtime series.
+    let business = call_event("biz-isolated", NOW, RequestOutcome::Returned);
+    store.persist(&[business], NOW + 100).await.unwrap();
+    store.aggregate(NOW + 100).await.unwrap();
+    let model_groups = store
+        .groups(&query(NOW - HOUR, NOW + HOUR), false, NOW + HOUR)
+        .await
+        .unwrap();
+    assert_eq!(model_groups.groups.len(), 1);
+    assert_eq!(model_groups.groups[0].model_id.as_deref(), Some("model-1"));
+    let rt_groups = store
+        .runtime_groups(&query(NOW - HOUR, NOW + HOUR), None, None, NOW + HOUR)
+        .await
+        .unwrap();
+    assert_eq!(rt_groups.groups.len(), 16);
+    assert!(rt_groups.other.is_some());
+    // Buckets below frozen_before_ms are discarded and mark coverage_partial.
+    settings::Entity::update_many()
+        .col_expr(settings::Column::FrozenBeforeMs, Expr::value(NOW + HOUR))
+        .filter(settings::Column::Id.eq(1))
+        .exec(&store.db)
+        .await
+        .unwrap();
+    let mut late_acc = RuntimeAccumulator::default();
+    assert!(late_acc.push(
+        &make_runtime("late-rt", RuntimeDefinition::TurnStarted, NOW),
+        16,
+        NOW + HOUR,
+    ));
+    let late_flush = late_acc.take_batch().unwrap();
+    assert_eq!(
+        store
+            .persist_runtime_rollups(&late_flush.buckets, NOW + HOUR)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(
+        settings::Entity::find_by_id(1)
+            .one(&store.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .coverage_partial
+    );
     assert_resource_accounting(&store).await;
 }
 

@@ -16,10 +16,10 @@
 
 ## 系统 `[system]`
 
-- `enable_ipv6`——是否启用 IPv6 支持。
+- `enable_ipv6`——是否启用 IPv6 自动探测与双栈绑定。
 - `port`——服务端监听端口。
-- `listen_addr_ipv4`——IPv4 监听地址。
-- `listen_addr_ipv6`——IPv6 监听地址。
+- `listen_addr_ipv4`——IPv4 监听地址。设为 `127.0.0.1` 且 `listen_addr_ipv6` 为默认 `::` 时仅绑定双族回环（`127.0.0.1` 与 `[::1]`），不会对外网暴露。
+- `listen_addr_ipv6`——IPv6 监听地址。当 `listen_addr_ipv4` 为 `0.0.0.0` 且本项显式设为 `::1` 时，若 IPv6 不可用会安全降级为 `127.0.0.1`；显式设为非回环单播地址且 IPv6 不可用时拒绝启动。
 - `signaling_url`——要连接的独立信令服务器地址（留空则仅使用内置信令服务器）。被控端把这台服务器当作自己的中心，它可以在本机发起远程桌面、终端与 AI 操作，只填写你自己控制的服务器。Manager 请填在 `manager_url`，不要填在这里。
 - `signaling_token`——远程信令服务器的节点接入令牌（以 `?token=` 附在信令 WebSocket 上）。
 - `manager_url`——要连接的企业版 Manager 信令地址。
@@ -250,7 +250,7 @@ OSS 的 AI 网关、审批网关、搜索和策略配置与主机设置保存在
 | `[goal_budget_policy]` | `schemaVersion`、`deviceUnavailableMaxMs`（毫秒，不可禁用）；`[goal_budget_policy.limits]` 包含 `activeTimeMs`（毫秒，最多 7 天）、`deadlineMs`（毫秒）、`modelTokens`（默认及上限 10,000,000）、`modelCalls`（默认 1,000，最多 10,000）、`toolCalls`（默认 2,000，最多 20,000）、`slices`（默认 200，最多 2,000）、`stalledSlices`（默认 3，最多 10） |
 | `[schedule_budget_policy.maximum]` | `max_runs_per_utc_day`、`max_calls_per_run`、`max_model_tokens_per_run`、`max_runtime_seconds`（秒） |
 | `[usage_retention]` | `turn_days`、`agent_session_days`（天） |
-| `[model_metrics]` | `enabled`、`detail_days`、`five_minute_days`、`hourly_days`、`mutable_days`（天）、`detail_row_budget`、`event_row_budget`、`compact_row_budget`、`rollup_row_budget`、`series_per_bucket`、`storage_budget_bytes`（字节，十进制字符串） |
+| `[model_metrics]` | `enabled`、`detail_days`、`five_minute_days`、`hourly_days`、`mutable_days`（天）、`detail_row_budget`、`event_row_budget`、`compact_row_budget`、`rollup_row_budget`、`series_per_bucket` |
 
 AI 网关与审批网关的测试均使用各自的 `runtime_max_output_tokens`，与实际调用共用输出上限，不再配置独立的探针输出 token。
 

@@ -1480,3 +1480,366 @@ async fn steering_preparation_has_one_stream_across_retries_and_append() {
         .await;
     }
 }
+
+#[tokio::test]
+async fn deferred_input_review_prevents_batching_in_coordination_reserve() {
+    use desk_diagnose_core::session::{AgentSessionSurface, PersistedAgentSession};
+
+    let TestStore { db } = setup().await;
+    let now = 1_000_000i64;
+    let scope = desk_agent_protocol::AgentScope {
+        granted: vec![],
+        expires_at: None,
+        policy_name: None,
+    };
+
+    // Baseline: two normal requests (deferred_input_review = false) batch together.
+    let txn = db.begin().await.unwrap();
+    let mut session =
+        PersistedAgentSession::new("root-normal", "owner", "", 1, scope.clone(), "now");
+    session.surface = AgentSessionSurface::AiAgent;
+    let first = queue::enqueue(
+        &txn,
+        "owner",
+        "root-normal",
+        &input("n1", "One"),
+        None,
+        8,
+        now,
+    )
+    .await
+    .unwrap();
+    queue::enqueue(
+        &txn,
+        "owner",
+        "root-normal",
+        &input("n2", "Two"),
+        None,
+        8,
+        now,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        queue::coordination::reserve(&txn, &mut session, &first, now, &[], None, None)
+            .await
+            .unwrap(),
+        queue::coordination::Reservation::Reserved(_)
+    ));
+    txn.rollback().await.unwrap();
+
+    // Second row deferred -> only head eligible -> Unbatched.
+    let txn = db.begin().await.unwrap();
+    let mut session = PersistedAgentSession::new("root-def2", "owner", "", 1, scope.clone(), "now");
+    session.surface = AgentSessionSurface::AiAgent;
+    let head = queue::enqueue(
+        &txn,
+        "owner",
+        "root-def2",
+        &input("d1", "One"),
+        None,
+        8,
+        now,
+    )
+    .await
+    .unwrap();
+    queue::enqueue_with_deferred_review(
+        &txn,
+        "owner",
+        "root-def2",
+        &input("d2", "Two"),
+        None,
+        8,
+        true,
+        now,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        queue::coordination::reserve(&txn, &mut session, &head, now, &[], None, None)
+            .await
+            .unwrap(),
+        queue::coordination::Reservation::Unbatched
+    ));
+    txn.rollback().await.unwrap();
+
+    // Head row deferred -> Unbatched.
+    let txn = db.begin().await.unwrap();
+    let mut session = PersistedAgentSession::new("root-def1", "owner", "", 1, scope, "now");
+    session.surface = AgentSessionSurface::AiAgent;
+    let head = queue::enqueue_with_deferred_review(
+        &txn,
+        "owner",
+        "root-def1",
+        &input("h1", "One"),
+        None,
+        8,
+        true,
+        now,
+    )
+    .await
+    .unwrap()
+    .0;
+    queue::enqueue(
+        &txn,
+        "owner",
+        "root-def1",
+        &input("h2", "Two"),
+        None,
+        8,
+        now,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        queue::coordination::reserve(&txn, &mut session, &head, now, &[], None, None)
+            .await
+            .unwrap(),
+        queue::coordination::Reservation::Unbatched
+    ));
+    txn.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn fail_content_blocked_on_enforces_claim_and_clears_payload() {
+    use crate::entity::agent_main_request as request;
+    use sea_orm::{ActiveModelTrait, EntityTrait, Set};
+
+    let TestStore { db } = setup().await;
+    let now = 2_000_000i64;
+    let txn = db.begin().await.unwrap();
+    let (row, created) = queue::enqueue_with_deferred_review(
+        &txn,
+        "owner",
+        "root-blocked",
+        &input("b1", "blocked input"),
+        Some("conn-1"),
+        8,
+        true,
+        now,
+    )
+    .await
+    .unwrap();
+    assert!(created);
+    let mut active: request::ActiveModel = row.clone().into();
+    active.activation_claim = Set(7);
+    active.first_dispatch_json = Set(Some("{}".into()));
+    active.activation_retry_at_ms = Set(Some(now + 5_000));
+    active.update(&txn).await.unwrap();
+
+    // Stale claim is rejected without modifying the row.
+    assert!(
+        !queue::fail_content_blocked_on(&txn, &row.request_id, 6, now + 10)
+            .await
+            .unwrap()
+    );
+    let unchanged = request::Entity::find_by_id(row.id)
+        .one(&txn)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(unchanged.state, queue::QUEUED);
+    assert!(unchanged.deferred_input_review);
+    assert!(unchanged.pending_input_json.is_some());
+
+    // Matching claim closes the row atomically.
+    assert!(
+        queue::fail_content_blocked_on(&txn, &row.request_id, 7, now + 20)
+            .await
+            .unwrap()
+    );
+    let failed = request::Entity::find_by_id(row.id)
+        .one(&txn)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(failed.state, "failed");
+    assert!(failed.failure.is_none());
+    assert_eq!(
+        failed.failure_error_code,
+        Some(desk_utils::error::DeskErrorCode::AI_CONTENT_BLOCKED.code())
+    );
+    let receipts = queue::receipts(&txn, "owner", "root-blocked", Some(&row.request_id))
+        .await
+        .unwrap();
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].state, MainRequestState::Failed);
+    assert!(receipts[0].failure.is_none());
+    assert_eq!(
+        receipts[0].error_code,
+        Some(desk_utils::error::DeskErrorCode::AI_CONTENT_BLOCKED.code())
+    );
+    assert!(!failed.deferred_input_review);
+    assert!(failed.pending_input_json.is_none());
+    assert!(failed.first_dispatch_json.is_none());
+    assert!(failed.reply_connection_id.is_none());
+    assert!(failed.activation_retry_at_ms.is_none());
+    assert_eq!(failed.updated_at_ms, now + 20);
+
+    // Repeating on a failed row is a no-op returning false.
+    assert!(
+        !queue::fail_content_blocked_on(&txn, &row.request_id, 7, now + 30)
+            .await
+            .unwrap()
+    );
+    txn.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn clear_deferred_input_review_on_updates_only_when_true() {
+    use crate::entity::agent_main_request as request;
+    use sea_orm::EntityTrait;
+
+    let TestStore { db } = setup().await;
+    let now = 3_000_000i64;
+    let txn = db.begin().await.unwrap();
+    let (row, _) = queue::enqueue_with_deferred_review(
+        &txn,
+        "owner",
+        "root-clear",
+        &input("c1", "deferred"),
+        None,
+        8,
+        true,
+        now,
+    )
+    .await
+    .unwrap();
+    assert!(row.deferred_input_review);
+
+    queue::clear_deferred_input_review_on(&txn, &row.request_id, now + 100)
+        .await
+        .unwrap();
+    let cleared = request::Entity::find_by_id(row.id)
+        .one(&txn)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!cleared.deferred_input_review);
+    assert_eq!(cleared.updated_at_ms, now + 100);
+
+    // Calling again when already false does not bump updated_at_ms.
+    queue::clear_deferred_input_review_on(&txn, &row.request_id, now + 200)
+        .await
+        .unwrap();
+    let untouched = request::Entity::find_by_id(row.id)
+        .one(&txn)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!untouched.deferred_input_review);
+    assert_eq!(untouched.updated_at_ms, now + 100);
+    txn.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn resumed_source_on_preserves_pending_safety_review_placeholder() {
+    use crate::entity::agent_delegation_group as group_row;
+    use desk_diagnose_core::{
+        model_message_labels::model_bound_user_message,
+        session::{AgentSessionSurface, PersistedAgentSession},
+        subagent::{
+            DelegationSource,
+            creation::{
+                AcceptedOwnerSource, CreationEnvelope, PENDING_SAFETY_REVIEW_OWNER_PLACEHOLDER,
+            },
+        },
+    };
+    use sea_orm::{ActiveModelTrait, Set};
+
+    let TestStore { db } = setup().await;
+    let now = 4_000_000i64;
+    let txn = db.begin().await.unwrap();
+    let mut frozen = input("p1", "secret unreviewed text");
+    frozen.device_id = "dev-1".into();
+    let row = queue::enqueue(&txn, "owner", "root-pending", &frozen, None, 8, now)
+        .await
+        .unwrap();
+    assert!(queue::activate(&txn, &row, 1, now + 1).await.unwrap());
+
+    let mut session = PersistedAgentSession::new(
+        "root-pending",
+        "owner",
+        "dev-1",
+        1,
+        desk_agent_protocol::AgentScope {
+            granted: vec![],
+            expires_at: None,
+            policy_name: None,
+        },
+        "2026-12-28T00:00:00Z",
+    );
+    session.surface = AgentSessionSurface::AiAgent;
+    session.input_revision = 1;
+    session.control_revision = 1;
+    session.latest_input_seq = 1;
+    session.handled_input_seq = 0;
+    let mut original = model_bound_user_message(
+        "p1".into(),
+        "secret unreviewed text".into(),
+        frozen.destination,
+    )
+    .unwrap();
+    original.turn_id = None;
+    session.conversation.push(original.clone());
+
+    let creation = CreationEnvelope::capture_pending_safety_review(
+        &session,
+        DelegationSource::UserInput { input_revision: 1 },
+        &original,
+        None,
+        AcceptedOwnerSource {
+            targets: &[],
+            main_request_id: Some(&row.request_id),
+        },
+    )
+    .unwrap();
+    let mut group = creation.new_group(None).unwrap();
+    group.parent_active = false;
+    session.delegation_group_id = Some(group.group_id.clone());
+    session.control_revision = 2;
+
+    group_row::ActiveModel {
+        group_id: Set(group.group_id.clone()),
+        root_conversation_id: Set(group.root_conversation_id.clone()),
+        actor_id: Set(group.actor_id.clone()),
+        device_id: Set(group.device_id.clone()),
+        source_workbench_id: Set(None),
+        source_goal_id: Set(None),
+        source_schedule_id: Set(None),
+        source_occurrence_id: Set(None),
+        source_admission: Set("open".into()),
+        source_epoch: Set(1),
+        parent_input_revision: Set(1),
+        parent_control_revision: Set(1),
+        parent_active: Set(false),
+        state_json: Set(serde_json::to_string(&group).unwrap()),
+        creation_envelope_json: Set(serde_json::to_string(&creation).unwrap()),
+        model_binding_json: Set(serde_json::to_string(&creation.model_destination).unwrap()),
+        version: Set(1),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&txn)
+    .await
+    .unwrap();
+
+    let resumed = queue::steering::resumed_source_on(&txn, &session)
+        .await
+        .unwrap()
+        .expect("resumed source");
+    assert!(resumed.is_pending_safety_review());
+    assert_eq!(resumed.parent_control_revision, 2);
+    assert_eq!(
+        resumed.owner_requirement.text,
+        PENDING_SAFETY_REVIEW_OWNER_PLACEHOLDER
+    );
+    assert!(
+        !resumed
+            .owner_requirement
+            .text
+            .contains("secret unreviewed text")
+    );
+    txn.rollback().await.unwrap();
+}

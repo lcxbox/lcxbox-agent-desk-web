@@ -16,10 +16,10 @@ Selecting an option submits it immediately. For numbers and single-line text, pr
 
 ## System `[system]`
 
-- `enable_ipv6` — whether to enable IPv6 support.
+- `enable_ipv6` — whether to enable IPv6 probing and dual-stack binding.
 - `port` — server listening port.
-- `listen_addr_ipv4` — IPv4 listening address.
-- `listen_addr_ipv6` — IPv6 listening address.
+- `listen_addr_ipv4` — IPv4 listening address. When set to `127.0.0.1` with default `listen_addr_ipv6 = "::"`, the server binds loopback-only on both families (`127.0.0.1` and `[::1]`) instead of widening to wildcard exposure.
+- `listen_addr_ipv6` — IPv6 listening address. When `listen_addr_ipv4 = "0.0.0.0"` and this is set to `"::1"`, an unavailable IPv6 stack degrades safely to `127.0.0.1`; an explicit non-loopback unicast IPv6 address refuses startup if IPv6 is unavailable.
 - `signaling_url` — URL of a standalone signaling server to connect out to (leave empty to use only the embedded signaling server). The host trusts this server as its central: it can start remote desktop, terminal, and AI operations on the host, so set only a server you control. Put a manager in `manager_url`, not here.
 - `signaling_token` — node access token for the remote signaling server (passed as `?token=` on the signaling WebSocket).
 - `manager_url` — URL of an enterprise manager's signaling endpoint to connect out to.
@@ -304,7 +304,7 @@ OSS saves AI gateways, search and global policies in the same `config.toml` as h
 | `[goal_budget_policy]` | `schemaVersion`, `deviceUnavailableMaxMs` (milliseconds, cannot be disabled); `[goal_budget_policy.limits]` contains `activeTimeMs` (milliseconds, up to 7 days), `deadlineMs` (milliseconds), `modelTokens` (default and maximum 10,000,000), `modelCalls` (default 1,000, up to 10,000), `toolCalls` (default 2,000, up to 20,000), `slices` (default 200, up to 2,000), `stalledSlices` (default 3, up to 10) |
 | `[schedule_budget_policy.maximum]` | `max_runs_per_utc_day`, `max_calls_per_run`, `max_model_tokens_per_run`, `max_runtime_seconds` (seconds) |
 | `[usage_retention]` | `turn_days`, `agent_session_days` (days) |
-| `[model_metrics]` | `enabled`, `detail_days`, `five_minute_days`, `hourly_days`, `mutable_days` (days), `detail_row_budget`, `event_row_budget`, `compact_row_budget`, `rollup_row_budget`, `series_per_bucket`, `storage_budget_bytes` (bytes, decimal string) |
+| `[model_metrics]` | `enabled`, `detail_days`, `five_minute_days`, `hourly_days`, `mutable_days` (days), `detail_row_budget`, `event_row_budget`, `compact_row_budget`, `rollup_row_budget`, `series_per_bucket` |
 
 AI gateway and approval gateway tests use their respective `runtime_max_output_tokens`, sharing the output limit with runtime calls. There is no separate probe output token setting.
 

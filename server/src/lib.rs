@@ -1302,15 +1302,16 @@ pub async fn run_with_hub(
     });
     // Local backup routes identify the OS user of each loopback connection.
     http_server = http_server.on_connect(local_peer_user::on_connect);
-    let ipv6_active = settings.system.enable_ipv6 && check_ipv6_available();
-    for addr in resolve_bind_addrs(
-        ipv6_active,
+    let listen_plan = desk_utils::network::resolve_listen_plan(
+        settings.system.enable_ipv6,
+        check_ipv6_available(),
         settings.system.listen_addr_ipv4.as_str(),
         settings.system.listen_addr_ipv6.as_str(),
         settings.system.port,
-        cfg!(windows),
-    ) {
-        http_server = http_server.bind(addr.as_str())?;
+    )
+    .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+    for (addr, listener) in desk_utils::network::bind_listen_plan(&listen_plan)? {
+        http_server = http_server.listen(listener)?;
         info!("Server started at http://{}", addr);
     }
     if embedded_should_disable_signals(host_control_hub.is_some()) {
@@ -1333,32 +1334,6 @@ pub async fn run_with_hub(
 /// headless runs (no shared hub) keep actix's graceful shutdown.
 fn embedded_should_disable_signals(has_shared_hub: bool) -> bool {
     has_shared_hub
-}
-
-/// Compute the socket addresses the HTTP server should bind.
-///
-/// On Windows an IPv6 wildcard socket is `v6only` by default, so binding `::`
-/// alone does not accept IPv4 clients (browsers on `127.0.0.1`, peers reaching
-/// the server over an IPv4 LAN address). When IPv6 is active we therefore
-/// additionally bind the IPv4 wildcard on Windows. On other platforms `::` is
-/// dual-stack and already accepts IPv4-mapped clients, so binding the IPv4
-/// wildcard too would collide on the same port.
-fn resolve_bind_addrs(
-    ipv6_active: bool,
-    ipv4_addr: &str,
-    ipv6_addr: &str,
-    port: u16,
-    is_windows: bool,
-) -> Vec<String> {
-    if ipv6_active {
-        let mut addrs = vec![format!("{ipv6_addr}:{port}")];
-        if is_windows {
-            addrs.push(format!("{ipv4_addr}:{port}"));
-        }
-        addrs
-    } else {
-        vec![format!("{ipv4_addr}:{port}")]
-    }
 }
 
 #[cfg(test)]
@@ -1439,27 +1414,6 @@ mod tests {
         let anonymous =
             test::call_service(&app, test::TestRequest::get().uri("/me").to_request()).await;
         assert_eq!(anonymous.response().cookies().count(), 0);
-    }
-
-    #[test]
-    fn windows_with_ipv6_binds_both_stacks() {
-        let addrs = resolve_bind_addrs(true, "0.0.0.0", "::", 8081, true);
-        assert_eq!(
-            addrs,
-            vec![":::8081".to_string(), "0.0.0.0:8081".to_string()]
-        );
-    }
-
-    #[test]
-    fn non_windows_with_ipv6_binds_ipv6_only() {
-        let addrs = resolve_bind_addrs(true, "0.0.0.0", "::", 8081, false);
-        assert_eq!(addrs, vec![":::8081".to_string()]);
-    }
-
-    #[test]
-    fn ipv6_inactive_binds_ipv4_only() {
-        let addrs = resolve_bind_addrs(false, "0.0.0.0", "::", 8081, true);
-        assert_eq!(addrs, vec!["0.0.0.0:8081".to_string()]);
     }
 
     // Constant-time eq is correct on equal slices.

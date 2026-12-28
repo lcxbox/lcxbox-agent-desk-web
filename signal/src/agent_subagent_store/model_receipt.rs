@@ -313,19 +313,27 @@ impl SubAgentStore {
         if planner_live {
             return Ok(false);
         }
+        let goal_actual = match &reservation.ledger {
+            CallLedger::Source {
+                source_goal_upper, ..
+            } => source_goal_upper.map(|_| Default::default()),
+            CallLedger::SubAgent { .. } => None,
+        };
         super::funding::settle_call_budget_on(
             &txn,
             reservation,
-            Some(Default::default()),
-            match &reservation.ledger {
-                CallLedger::Source {
-                    source_goal_upper, ..
-                } => source_goal_upper.map(|_| Default::default()),
-                CallLedger::SubAgent { .. } => None,
-            },
+            desk_agent_data_store::delegation_budget::BudgetSettlement::Known(Default::default()),
+            goal_actual,
             now_ms,
         )
         .await?;
+        if goal_actual.is_some() {
+            desk_agent_data_store::agent_view_clock::bump_on(
+                &txn,
+                &reservation.root_conversation_id,
+            )
+            .await?;
+        }
         txn.commit().await?;
         Ok(true)
     }
@@ -372,7 +380,7 @@ impl SubAgentStore {
                 if let Some(actual) = provider_usage_on(&self.db, &row).await? {
                     self.settle_runtime_call(
                         &receipt,
-                        Some(actual),
+                        desk_diagnose_core::seam::DelegationCallSettlement::Known(actual),
                         jiff::Timestamp::now().as_millisecond(),
                     )
                     .await?;

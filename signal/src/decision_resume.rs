@@ -380,6 +380,18 @@ impl DecisionResumeExecutor {
                     )
                     .await
                     .map_err(store_error)?;
+                    if handled
+                        && let Some(r) = &row
+                        && let Ok(snapshot) =
+                            PersistedAgentSession::decode_boxed_json(&r.state_json)
+                        && let Some(identity) = snapshot.agent_role.subagent()
+                    {
+                        desk_agent_data_store::agent_view_clock::bump_on(
+                            &txn,
+                            &identity.root_conversation_id,
+                        )
+                        .await?;
+                    }
                     txn.commit().await?;
                     if handled {
                         continue;
@@ -480,6 +492,12 @@ pub(crate) async fn settle_answer(
     })
     .await
     .map_err(store_error)?;
+    if let Ok(snapshot) = PersistedAgentSession::decode_boxed_json(&row.state_json)
+        && let Some(identity) = snapshot.agent_role.subagent()
+    {
+        desk_agent_data_store::agent_view_clock::bump_on(&txn, &identity.root_conversation_id)
+            .await?;
+    }
     txn.commit().await?;
     Ok(status)
 }

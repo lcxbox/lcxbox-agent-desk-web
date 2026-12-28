@@ -211,6 +211,10 @@ async fn collect_snapshot(
         return Ok(());
     };
     let txn = crate::db::begin_write(db, crate::entity::agent_snapshot_input::Entity).await?;
-    reports::accept(&txn, &job, &status, jiff::Timestamp::now().as_millisecond()).await?;
+    let accepted =
+        reports::accept(&txn, &job, &status, jiff::Timestamp::now().as_millisecond()).await?;
+    if accepted && job.root_json != "null" {
+        desk_agent_data_store::agent_view_clock::bump_on(&txn, &job.conversation_id).await?;
+    }
     txn.commit().await
 }

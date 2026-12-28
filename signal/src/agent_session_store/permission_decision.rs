@@ -554,6 +554,14 @@ impl SignalAgentSessionStore {
                 .map_err(|error| internal(format!("insert issued grant: {error}")))?;
             }
             permission_resume::insert_pending(&txn, &session, &event).await?;
+            if let Some(identity) = session.agent_role.subagent() {
+                desk_agent_data_store::agent_view_clock::bump_on(
+                    &txn,
+                    &identity.root_conversation_id,
+                )
+                .await
+                .map_err(|error| internal(format!("bump root view clock: {error}")))?;
+            }
             txn.commit()
                 .await
                 .map_err(|error| internal(format!("commit permission decision: {error}")))?;

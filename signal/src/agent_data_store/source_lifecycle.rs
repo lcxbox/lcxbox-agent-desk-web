@@ -15,7 +15,7 @@ pub(crate) async fn origin_readable_on<C: ConnectionTrait>(
     actor: &str,
     original: &origin::Model,
 ) -> Result<bool, AgentStoreError> {
-    if original.actor_id != actor || original.deleted_at_ms.is_some() {
+    if original.actor_id != actor || original.deleted_at_ms.is_some() || original.safety_pending {
         return Ok(false);
     }
     conversation_readable_on(

@@ -98,6 +98,9 @@ async fn settle_completed(
 
     save_delegation(&txn, &stored, &value, now).await?;
     crate::agent_approval_usage::record_usage_on(&txn, &row, accounted, now).await?;
+    if row.delegation_reservation_id.is_some() {
+        desk_agent_data_store::agent_view_clock::bump_on(&txn, &row.conversation_id).await?;
+    }
     txn.commit().await?;
     Ok(())
 }

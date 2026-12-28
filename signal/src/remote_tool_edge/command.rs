@@ -460,6 +460,10 @@ impl SignalAiAgentTools {
                                 },
                             )
                             .await?;
+                            if !confirmation.plan.snapshot_roots.is_empty() {
+                                desk_agent_data_store::agent_view_clock::bump_on(&tx, &self.run_id)
+                                    .await?;
+                            }
                             tx.commit().await?;
                             Ok::<_, sea_orm::DbErr>(input)
                         })

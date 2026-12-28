@@ -290,25 +290,47 @@ pub(super) async fn settle_model(
     call: PhysicalCall,
     result: &Result<crate::chat::ModelTurn, AgentError>,
 ) -> Result<(), AgentError> {
+    settle_model_with_outcome(deps, session, call, result, false).await
+}
+
+pub(super) async fn settle_model_with_outcome(
+    deps: &LoopDeps<'_>,
+    session: &PersistedAgentSession,
+    call: PhysicalCall,
+    result: &Result<crate::chat::ModelTurn, AgentError>,
+    speculative_aborted: bool,
+) -> Result<(), AgentError> {
     let elapsed = u64::try_from(call.started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let actual = known_model_usage(result, elapsed);
+    let actual = if speculative_aborted {
+        None
+    } else {
+        known_model_usage(result, elapsed)
+    };
     match call.accounting {
         Accounting::Delegation(receipt) => {
+            let settlement = if speculative_aborted {
+                crate::seam::DelegationCallSettlement::SpeculativeAborted
+            } else {
+                actual.map_or(
+                    crate::seam::DelegationCallSettlement::Unknown,
+                    crate::seam::DelegationCallSettlement::Known,
+                )
+            };
             deps.session_seam
-                .settle_delegation_call(&receipt, actual, &(deps.clock)())
+                .settle_delegation_call(&receipt, settlement, &(deps.clock)())
                 .await
         }
         Accounting::Goal(id) => {
+            let usage = if speculative_aborted {
+                GoalUsage::default()
+            } else {
+                actual.unwrap_or(GoalUsage {
+                    active_time_ms: elapsed,
+                    ..call.upper
+                })
+            };
             deps.session_seam
-                .settle_goal_budget(
-                    session,
-                    &id,
-                    actual.unwrap_or(GoalUsage {
-                        active_time_ms: elapsed,
-                        ..call.upper
-                    }),
-                    &(deps.clock)(),
-                )
+                .settle_goal_budget(session, &id, usage, &(deps.clock)())
                 .await
         }
         Accounting::Untracked => Ok(()),
@@ -347,7 +369,11 @@ pub(super) async fn charge_tool(
     match admitted.accounting {
         Accounting::Delegation(receipt) => {
             deps.session_seam
-                .settle_delegation_call(&receipt, Some(charge), &(deps.clock)())
+                .settle_delegation_call(
+                    &receipt,
+                    crate::seam::DelegationCallSettlement::Known(charge),
+                    &(deps.clock)(),
+                )
                 .await
         }
         Accounting::Goal(id) => {

@@ -359,11 +359,13 @@ pub async fn run_signaling_proxy(
         let exec_pty_carriers = Arc::clone(&exec_pty_carriers);
         actix_web::rt::spawn(async move {
             loop {
-                let (port, enable_ipv6, local_token, startup_mode) = {
+                let (port, enable_ipv6, listen_v4, listen_v6, local_token, startup_mode) = {
                     let s = settings.read().await;
                     (
                         s.system.port,
                         s.system.enable_ipv6,
+                        s.system.listen_addr_ipv4.clone(),
+                        s.system.listen_addr_ipv6.clone(),
                         s.system.local_signaling_token.clone().unwrap_or_default(),
                         s.args.startup_mode.clone(),
                     )
@@ -386,12 +388,28 @@ pub async fn run_signaling_proxy(
                     continue;
                 }
 
-                // The local proxy should keep using loopback even when the daemon
-                // API is exposed on all interfaces.
-                let local_url = if enable_ipv6 && startup_mode != StartupMode::ServiceDaemon {
-                    format!("ws://[::1]:{effective_port}/api/desk/signaling")
-                } else {
+                // Derive the local connect host from the same listener plan as
+                // the HTTP server so loopback-hardened or IPv6-only configs match.
+                let local_url = if startup_mode == StartupMode::ServiceDaemon {
                     format!("ws://127.0.0.1:{effective_port}/api/desk/signaling")
+                } else {
+                    match desk_utils::network::resolve_listen_plan(
+                        enable_ipv6,
+                        desk_utils::network::check_ipv6_available(),
+                        &listen_v4,
+                        &listen_v6,
+                        effective_port,
+                    ) {
+                        Ok(plan) => {
+                            let host = desk_utils::network::resolve_local_connect_host(&plan);
+                            format!("ws://{host}:{effective_port}/api/desk/signaling")
+                        }
+                        Err(err) => {
+                            warn!("[Proxy] Invalid local listener config: {err}");
+                            tokio::time::sleep(Duration::from_secs(5)).await;
+                            continue;
+                        }
+                    }
                 };
 
                 // The local loopback is not the manager link, so fatal device-quota

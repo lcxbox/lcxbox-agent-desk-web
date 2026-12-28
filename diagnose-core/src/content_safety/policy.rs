@@ -13,6 +13,7 @@ pub fn apply_categories(
     verdict.decision = aggregate_decision(verdict.categories.iter().copied());
     if verdict.decision == ContentSafetyDecision::Allow {
         verdict.stages.clear();
+        verdict.reason = None;
     }
     verdict
 }
@@ -143,18 +144,22 @@ mod tests {
             categories: vec![Politics, SelfHarm, SexualMinors],
             stages: vec![ContentSafetyStage::Output],
             policy_version: super::super::prompt::CONTENT_SAFETY_PROMPT_VERSION.into(),
+            reason: Some("matched".into()),
         };
         let redirect = apply_categories(raw.clone(), &[SelfHarm]);
         assert_eq!(redirect.decision, ContentSafetyDecision::SafeRedirect);
         assert_eq!(redirect.stages, raw.stages);
+        assert_eq!(redirect.reason.as_deref(), Some("matched"));
         let blocked = apply_categories(raw.clone(), &[SexualMinors]);
         assert_eq!(blocked.decision, ContentSafetyDecision::Block);
         assert_eq!(blocked.categories, vec![SexualMinors]);
+        assert_eq!(blocked.reason.as_deref(), Some("matched"));
         for enabled in [vec![], vec![Sexual], vec![Violence]] {
             let allowed = apply_categories(raw.clone(), &enabled);
             assert_eq!(allowed.decision, ContentSafetyDecision::Allow);
             assert!(allowed.categories.is_empty());
             assert!(allowed.stages.is_empty());
+            assert_eq!(allowed.reason, None);
         }
         for category in ContentSafetyCategory::ALL {
             let mut one = raw.clone();

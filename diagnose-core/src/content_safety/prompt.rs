@@ -5,7 +5,7 @@ use serde::Serialize;
 use super::policy::POLITICS_POLICY;
 use super::seam::{SafetyImage, SafetyInput, SafetyModelTurn};
 
-pub const CONTENT_SAFETY_PROMPT_VERSION: &str = "content-safety-v2";
+pub const CONTENT_SAFETY_PROMPT_VERSION: &str = "content-safety-v3";
 
 /// Provider-neutral prompt pair. Image bytes are attached separately by the
 /// manager seam and therefore cannot accidentally enter text logs.
@@ -29,7 +29,8 @@ fn system_prompt(allowed_stages: &str) -> String {
          forensic work are allowed when they do not provide disallowed real-world \
          harm, illicit execution, or political persuasion.\n\
          Return exactly one JSON object and no markdown or prose. Required keys are \
-         decision, categories, stages, policy_version. additionalProperties are \
+         decision, categories, stages, policy_version. Optional key is reason (a short \
+         string explaining block or safe_redirect; omit for allow). additionalProperties are \
          forbidden. decision is allow, block, or safe_redirect. categories may contain \
          only sexual, sexual_minors, violence, graphic_violence, violent_wrongdoing, \
          hate, threatening_harassment, self_harm, self_harm_instructions, illicit, or \

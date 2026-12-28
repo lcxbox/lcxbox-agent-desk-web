@@ -22,6 +22,7 @@ pub use scheduled::ScheduledCreationSource;
 pub const DEFAULT_GROUP_MODEL_CALLS: u64 = 1000;
 pub const DEFAULT_GROUP_TOOL_CALLS: u64 = 2000;
 pub const MAX_CREATION_ENVELOPE_BYTES: usize = 512 * 1024;
+pub const PENDING_SAFETY_REVIEW_OWNER_PLACEHOLDER: &str = "[pending safety review]";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -206,6 +207,60 @@ impl CreationEnvelope {
         Ok(envelope)
     }
 
+    /// Captures a placeholder delegation source while the owner's input is
+    /// pending content-safety review. The placeholder keeps the same message
+    /// identity, model destination and `group_id()` without persisting
+    /// unreviewed owner text.
+    pub fn capture_pending_safety_review(
+        session: &PersistedAgentSession,
+        source: DelegationSource,
+        original_message: &ChatMessage,
+        original_read_context: Option<ReadContextSelection>,
+        admitted: AcceptedOwnerSource<'_>,
+    ) -> Result<Self, AgentError> {
+        if original_message.role != ChatRole::User
+            || !original_message.tool_calls.is_empty()
+            || original_message.tool_call_id.is_some()
+            || !original_message.image_data_urls.is_empty()
+            || crate::permission_resume::is_resume_control_message(original_message)
+        {
+            return Err(super::invalid(
+                "pending delegation creation requires a plain user message",
+            ));
+        }
+        let destinations = &original_message
+            .data_envelope
+            .as_ref()
+            .ok_or_else(|| super::invalid("owner input has no model destination"))?
+            .allowed_destinations;
+        let [model_destination @ DestinationIdentity::Model { .. }] = destinations.as_slice()
+        else {
+            return Err(super::invalid(
+                "owner input does not bind one model destination",
+            ));
+        };
+        let mut placeholder = crate::model_message_labels::model_bound_user_message(
+            original_message.message_id.clone(),
+            PENDING_SAFETY_REVIEW_OWNER_PLACEHOLDER.to_owned(),
+            model_destination.clone(),
+        )?;
+        placeholder.turn_id = original_message.turn_id.clone();
+        placeholder.owner_input_kind = original_message.owner_input_kind;
+        placeholder.safety_review_status = Some(crate::chat::MessageSafetyReviewStatus::Pending);
+        Self::capture(
+            session,
+            source,
+            placeholder,
+            original_read_context,
+            admitted,
+        )
+    }
+
+    pub fn is_pending_safety_review(&self) -> bool {
+        self.owner_requirement.safety_review_status
+            == Some(crate::chat::MessageSafetyReviewStatus::Pending)
+    }
+
     pub fn validate(&self) -> Result<(), AgentError> {
         self.source.validate().map_err(super::invalid)?;
         crate::dynamic_run::AgentInputTarget::validate_all(&self.targets)
@@ -363,6 +418,11 @@ impl CreationEnvelope {
         &self,
         session: &PersistedAgentSession,
     ) -> Result<Self, AgentError> {
+        if self.is_pending_safety_review() {
+            return Err(super::invalid(
+                "delegation source is still pending safety review",
+            ));
+        }
         let binding = session
             .scheduled_request
             .as_ref()
@@ -484,5 +544,104 @@ impl CreationEnvelope {
         };
         group.validate().map_err(super::invalid)?;
         Ok(group)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        chat::MessageSafetyReviewStatus,
+        model_message_labels::{model_bound_user_message, sources::USER_MESSAGE},
+    };
+    use desk_agent_protocol::AgentScope;
+
+    fn model_destination() -> DestinationIdentity {
+        DestinationIdentity::Model {
+            connection_id: "conn-1".into(),
+            connection_revision: 1,
+            model_id: "model-1".into(),
+            profile_revision: 1,
+        }
+    }
+
+    fn main_session() -> PersistedAgentSession {
+        let mut session = PersistedAgentSession::new(
+            "conv-1",
+            "owner-1",
+            "dev-1",
+            1,
+            AgentScope {
+                granted: vec![],
+                expires_at: None,
+                policy_name: None,
+            },
+            "2026-12-28T00:00:00Z",
+        );
+        session.surface = AgentSessionSurface::AiAgent;
+        session.input_revision = 2;
+        session.control_revision = 3;
+        session
+    }
+
+    #[test]
+    fn pending_safety_review_envelope_validates_hides_text_and_keeps_group_id() {
+        let session = main_session();
+        let source = DelegationSource::UserInput {
+            input_revision: session.input_revision,
+        };
+        let mut original = model_bound_user_message(
+            "msg-1".into(),
+            "sensitive unreviewed owner text".into(),
+            model_destination(),
+        )
+        .unwrap();
+        original.turn_id = Some("turn-9".into());
+        original.image_data_urls.clear();
+        original.reasoning = Some("must not copy".into());
+
+        let pending = CreationEnvelope::capture_pending_safety_review(
+            &session,
+            source.clone(),
+            &original,
+            None,
+            AcceptedOwnerSource::default(),
+        )
+        .unwrap();
+        let real = CreationEnvelope::capture(
+            &session,
+            source,
+            original.clone(),
+            None,
+            AcceptedOwnerSource::default(),
+        )
+        .unwrap();
+
+        pending.validate().unwrap();
+        assert!(pending.is_pending_safety_review());
+        assert!(!real.is_pending_safety_review());
+        assert_eq!(
+            pending.owner_requirement.text,
+            PENDING_SAFETY_REVIEW_OWNER_PLACEHOLDER
+        );
+        assert_eq!(pending.owner_requirement.message_id, original.message_id);
+        assert_eq!(pending.owner_requirement.turn_id, original.turn_id);
+        assert!(pending.owner_requirement.reasoning.is_none());
+        assert_eq!(
+            pending.owner_requirement.safety_review_status,
+            Some(MessageSafetyReviewStatus::Pending)
+        );
+        let label = pending.owner_requirement.data_envelope.as_ref().unwrap();
+        assert_eq!(label.provenance.source_provider_id, "ai-agent-user");
+        assert_eq!(label.provenance.source_tool_name, USER_MESSAGE);
+        assert_eq!(
+            label.content.size_bytes(),
+            PENDING_SAFETY_REVIEW_OWNER_PLACEHOLDER.len() as u64
+        );
+        assert_eq!(pending.group_id().unwrap(), real.group_id().unwrap());
+        let json = serde_json::to_string(&pending).unwrap();
+        assert!(!json.contains("sensitive unreviewed owner text"));
+        assert!(!json.contains("must not copy"));
+        assert!(pending.for_conversation_resume(&session).is_err());
     }
 }

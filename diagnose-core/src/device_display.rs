@@ -379,6 +379,15 @@ impl TurnSink for DisplaySink<'_> {
             .on_context_compacted(turn_id, generation, covered_message_count);
     }
 
+    fn verify_reasoning_projection(&self, final_display_reasoning: Option<&str>) -> bool {
+        self.inner
+            .verify_reasoning_projection(final_display_reasoning)
+    }
+
+    fn on_model_step_committed(&mut self) {
+        self.inner.on_model_step_committed();
+    }
+
     fn on_turn_discarded(&mut self) {
         self.inner.on_turn_discarded();
     }

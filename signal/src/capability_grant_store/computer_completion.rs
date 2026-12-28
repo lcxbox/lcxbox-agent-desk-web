@@ -10,6 +10,7 @@ use desk_diagnose_core::{
     seam::{ExecOutcome, ToolRunOutput, WaitOutcome},
     session::{ActionIdentity, WorkKind},
 };
+use sea_orm::QuerySelect;
 
 mod history;
 mod task_history;
@@ -386,7 +387,19 @@ impl SignalCapabilityGrantStore {
                 .accept_computer_completion_on(&txn, connection, audience, frame, completed)
                 .await;
             let result = match result {
-                Ok(result) => txn.commit().await.map(|_| result),
+                Ok(result) => {
+                    if let Some(ops) = &result.operations
+                        && let Some(conv) = agent_action_item::Entity::find_by_id(ops.work_id)
+                            .select_only()
+                            .column(agent_action_item::Column::ConversationId)
+                            .into_tuple::<String>()
+                            .one(&txn)
+                            .await?
+                    {
+                        desk_agent_data_store::agent_view_clock::bump_on(&txn, &conv).await?;
+                    }
+                    txn.commit().await.map(|_| result)
+                }
                 Err(error) => {
                     txn.rollback().await.ok();
                     Err(error)

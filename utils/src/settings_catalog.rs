@@ -199,7 +199,6 @@ pub const POLICY_FIELDS: &[(&str, &[&str])] = &[
             "model_metrics.compact_row_budget",
             "model_metrics.rollup_row_budget",
             "model_metrics.series_per_bucket",
-            "model_metrics.storage_budget_bytes",
         ],
     ),
     (

@@ -282,6 +282,30 @@ impl ModelEgressPolicy {
         let mut input_exports = Vec::new();
         let mut payloads = Vec::with_capacity(request.messages.len());
         for message in &request.messages {
+            let retracted = match message.safety_review_status {
+                Some(crate::chat::MessageSafetyReviewStatus::Pending) => {
+                    let permitted = request.use_case == crate::model_profile::ModelUseCase::Agent
+                        && request
+                            .speculative_input_permit
+                            .as_ref()
+                            .is_some_and(|permit| permit.message_id == message.message_id);
+                    if !permitted {
+                        return Err(ModelEgressError::PendingSafetyReview {
+                            message_id: message.message_id.clone(),
+                        });
+                    }
+                    false
+                }
+                Some(crate::chat::MessageSafetyReviewStatus::Retracted(_)) => {
+                    if !crate::content_safety::is_safety_retraction_placeholder_message(message) {
+                        return Err(ModelEgressError::InvalidRetractionPlaceholder {
+                            message_id: message.message_id.clone(),
+                        });
+                    }
+                    true
+                }
+                None => false,
+            };
             let bytes = message_content_bytes(message)?;
             let source = match message.data_envelope.clone() {
                 Some(envelope) => envelope,
@@ -327,7 +351,13 @@ impl ModelEgressPolicy {
                 }
             }
 
-            let projected = if source
+            let projected = if retracted {
+                // Keep the persisted placeholder envelope destination-free while
+                // binding the transient egress projection to this exact sink.
+                let mut placeholder = source;
+                placeholder.allowed_destinations = vec![self.destination.clone()];
+                placeholder
+            } else if source
                 .allowed_destinations
                 .iter()
                 .any(|destination| destination == &self.destination)
@@ -671,11 +701,11 @@ pub fn model_export_envelope_id(
     )
 }
 
-fn hex_digest(bytes: &[u8]) -> String {
+pub(crate) fn hex_digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-fn short_digest(bytes: &[u8]) -> String {
+pub(crate) fn short_digest(bytes: &[u8]) -> String {
     hex_digest(bytes)[..32].to_string()
 }
 
@@ -685,6 +715,12 @@ pub enum ModelEgressError {
     MissingEnvelope {
         message_id: String,
         role: ChatRole,
+    },
+    PendingSafetyReview {
+        message_id: String,
+    },
+    InvalidRetractionPlaceholder {
+        message_id: String,
     },
     ExportNotSelected {
         message_id: String,
@@ -714,6 +750,14 @@ impl ModelEgressError {
             Self::ExportNotSelected { .. } => (
                 AgentErrorKind::PermissionDenied,
                 "A context item's model-export authorization could not be established. This does not mean the device operation was denied or did not execute.",
+            ),
+            Self::PendingSafetyReview { .. } => (
+                AgentErrorKind::PermissionDenied,
+                "A message is still awaiting content safety review.",
+            ),
+            Self::InvalidRetractionPlaceholder { .. } => (
+                AgentErrorKind::PermissionDenied,
+                "A retracted message placeholder failed integrity validation.",
             ),
             Self::DerivedDestinationLost
             | Self::Sink(
@@ -748,6 +792,14 @@ impl std::fmt::Display for ModelEgressError {
             Self::MissingEnvelope { message_id, role } => write!(
                 formatter,
                 "message {message_id} with role {role:?} has no DataEnvelope"
+            ),
+            Self::PendingSafetyReview { message_id } => write!(
+                formatter,
+                "message {message_id} is awaiting content safety review"
+            ),
+            Self::InvalidRetractionPlaceholder { message_id } => write!(
+                formatter,
+                "retracted message {message_id} failed placeholder validation"
             ),
             Self::ExportNotSelected {
                 message_id,
@@ -2761,5 +2813,200 @@ mod tests {
         let _ = p.history_export_ids(&long);
         let d_long = t1.elapsed();
         eprintln!("locators+history_export_ids: N=50 {d_short:?}, N=500 {d_long:?}");
+    }
+
+    #[test]
+    fn retraction_placeholder_validates_registers_public_and_crosses_destinations() {
+        use crate::ai_agent::source_registry::{RegisteredSourceContract, source_contract};
+        use crate::chat::{MessageSafetyReviewStatus, SafetyRetractionKind};
+        use crate::content_safety::{
+            build_retracted_placeholder_message, is_safety_retraction_placeholder_envelope,
+            is_safety_retraction_placeholder_message, retract_message_in_place,
+            retraction_placeholder_text,
+        };
+
+        let mut user = ChatMessage::text("u-retract", ChatRole::User, "sensitive prompt");
+        user.reasoning = Some("hidden reasoning".into());
+        user.image_data_urls
+            .push("data:image/png;base64,AA==".into());
+        user.owner_input_kind = Some(crate::chat::OwnerInputKind::GoalFollowUp);
+        user.final_answer = true;
+        user.turn_id = Some("turn-1".into());
+        user.review_feedback = Some("private".into());
+        retract_message_in_place(&mut user, SafetyRetractionKind::SafetyUnavailable);
+        assert_eq!(user.message_id, "u-retract");
+        assert_eq!(user.turn_id.as_deref(), Some("turn-1"));
+        assert_eq!(
+            user.owner_input_kind,
+            Some(crate::chat::OwnerInputKind::GoalFollowUp)
+        );
+        assert!(user.final_answer);
+        assert!(user.reasoning.is_none());
+        assert!(user.image_data_urls.is_empty());
+        assert!(user.review_feedback.is_none());
+        assert_eq!(
+            user.text,
+            retraction_placeholder_text(SafetyRetractionKind::SafetyUnavailable)
+        );
+        assert!(is_safety_retraction_placeholder_message(&user));
+        let env = user.data_envelope.as_ref().unwrap();
+        assert!(env.allowed_destinations.is_empty());
+        assert!(is_safety_retraction_placeholder_envelope(env));
+        assert_eq!(source_contract(env), RegisteredSourceContract::PublicSystem);
+
+        // Allowed across arbitrary model destinations while persisted envelope stays empty.
+        let other_dest = DestinationIdentity::Model {
+            connection_id: "other-gateway:2".into(),
+            connection_revision: 3,
+            model_id: "other-model".into(),
+            profile_revision: 4,
+        };
+        let mut other_policy = policy(&[]);
+        other_policy.destination = other_dest.clone();
+        let authorized = other_policy
+            .authorize_request(ModelRequest::text_only(
+                vec![user.clone()],
+                ResponseFormatSpec::None,
+            ))
+            .unwrap();
+        assert_eq!(
+            authorized.input_envelopes[0].allowed_destinations,
+            vec![other_dest]
+        );
+        assert_eq!(
+            source_contract(&authorized.input_envelopes[0]),
+            RegisteredSourceContract::PublicSystem
+        );
+        let input_snapshot = authorized.input_snapshot().unwrap();
+        let registration =
+            crate::ai_agent::source_registry::NativeInputPolicyRegistration::capture(
+                &input_snapshot,
+                crate::ai_agent::source_registry::SOURCE_CONTRACT_REVISION,
+                1,
+            )
+            .unwrap();
+        assert_eq!(
+            registration.leaves[0].as_ref().unwrap().contract,
+            RegisteredSourceContract::PublicSystem
+        );
+        assert!(
+            authorized.request.messages[0]
+                .data_envelope
+                .as_ref()
+                .unwrap()
+                .allowed_destinations
+                .is_empty()
+        );
+
+        // Tampering fails closed.
+        let mut tampered = build_retracted_placeholder_message(
+            "a-retract".into(),
+            ChatRole::Assistant,
+            SafetyRetractionKind::PolicyBlocked,
+        );
+        tampered.text.push('!');
+        assert!(!is_safety_retraction_placeholder_message(&tampered));
+        assert!(matches!(
+            policy(&[]).authorize_request(ModelRequest::text_only(
+                vec![tampered],
+                ResponseFormatSpec::None,
+            )),
+            Err(ModelEgressError::InvalidRetractionPlaceholder { .. })
+        ));
+
+        let mut env_tampered = build_retracted_placeholder_message(
+            "a-retract-2".into(),
+            ChatRole::Assistant,
+            SafetyRetractionKind::SafeRedirect,
+        );
+        env_tampered
+            .data_envelope
+            .as_mut()
+            .unwrap()
+            .allowed_destinations
+            .push(destination());
+        assert!(is_safety_retraction_placeholder_envelope(
+            env_tampered.data_envelope.as_ref().unwrap()
+        ));
+        assert!(!is_safety_retraction_placeholder_message(&env_tampered));
+        assert!(matches!(
+            policy(&[]).authorize_request(ModelRequest::text_only(
+                vec![env_tampered],
+                ResponseFormatSpec::None,
+            )),
+            Err(ModelEgressError::InvalidRetractionPlaceholder { .. })
+        ));
+
+        // SafetyUnavailable message with wrong kind text is rejected.
+        let mut wrong_kind = user;
+        wrong_kind.safety_review_status = Some(MessageSafetyReviewStatus::Retracted(
+            SafetyRetractionKind::PolicyBlocked,
+        ));
+        assert!(!is_safety_retraction_placeholder_message(&wrong_kind));
+    }
+
+    #[test]
+    fn pending_message_requires_exact_speculative_permit_on_agent_use_case() {
+        use crate::chat::MessageSafetyReviewStatus;
+        use crate::seam::SpeculativeCurrentInputPermit;
+
+        let mut pending = message(
+            "u-pending",
+            ChatRole::User,
+            "hello",
+            Some(envelope(
+                "env-pending",
+                "user_message",
+                b"hello",
+                Sensitivity::UserContent,
+                vec![destination()],
+            )),
+        );
+        pending.safety_review_status = Some(MessageSafetyReviewStatus::Pending);
+
+        // Missing permit fails closed.
+        assert!(matches!(
+            policy(&[]).authorize_request(ModelRequest::text_only(
+                vec![pending.clone()],
+                ResponseFormatSpec::None,
+            )),
+            Err(ModelEgressError::PendingSafetyReview { message_id }) if message_id == "u-pending"
+        ));
+
+        // Wrong message_id permit fails closed.
+        let mut wrong_id = ModelRequest::text_only(vec![pending.clone()], ResponseFormatSpec::None);
+        wrong_id.speculative_input_permit = Some(SpeculativeCurrentInputPermit {
+            message_id: "other-msg".into(),
+            input_revision: 1,
+            lease_token: "lease-1".into(),
+        });
+        assert!(matches!(
+            policy(&[]).authorize_request(wrong_id),
+            Err(ModelEgressError::PendingSafetyReview { .. })
+        ));
+
+        // Exact permit on non-Agent use_case fails closed.
+        let mut wrong_use_case =
+            ModelRequest::text_only(vec![pending.clone()], ResponseFormatSpec::None);
+        wrong_use_case.use_case = crate::model_profile::ModelUseCase::ContextCompression;
+        wrong_use_case.speculative_input_permit = Some(SpeculativeCurrentInputPermit {
+            message_id: "u-pending".into(),
+            input_revision: 1,
+            lease_token: "lease-1".into(),
+        });
+        assert!(matches!(
+            policy(&[]).authorize_request(wrong_use_case),
+            Err(ModelEgressError::PendingSafetyReview { .. })
+        ));
+
+        // Exact permit on Agent use_case passes.
+        let mut allowed = ModelRequest::text_only(vec![pending], ResponseFormatSpec::None);
+        allowed.use_case = crate::model_profile::ModelUseCase::Agent;
+        allowed.speculative_input_permit = Some(SpeculativeCurrentInputPermit {
+            message_id: "u-pending".into(),
+            input_revision: 1,
+            lease_token: "lease-1".into(),
+        });
+        assert!(policy(&[]).authorize_request(allowed).is_ok());
     }
 }

@@ -299,7 +299,7 @@ impl Serialize for CompactChatMessage<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
         let msg = self.0;
-        let mut s = serializer.serialize_struct("ChatMessage", 25)?;
+        let mut s = serializer.serialize_struct("ChatMessage", 26)?;
         if let Some(v) = &msg.review_feedback {
             s.serialize_field("review_feedback", v)?;
         }
@@ -368,6 +368,9 @@ impl Serialize for CompactChatMessage<'_> {
         }
         if msg.final_answer {
             s.serialize_field("final_answer", &msg.final_answer)?;
+        }
+        if let Some(v) = &msg.safety_review_status {
+            s.serialize_field("safety_review_status", v)?;
         }
         s.end()
     }
@@ -2019,5 +2022,51 @@ mod tests {
             session.conversation[1].replay_disposition,
             Some(ReplayDisposition::Present { .. })
         ));
+    }
+
+    #[test]
+    fn safety_review_status_round_trips_hot_and_cold_and_defaults_none() {
+        use crate::chat::{MessageSafetyReviewStatus, SafetyRetractionKind};
+
+        let statuses = [
+            Some(MessageSafetyReviewStatus::Pending),
+            Some(MessageSafetyReviewStatus::Retracted(
+                SafetyRetractionKind::PolicyBlocked,
+            )),
+            Some(MessageSafetyReviewStatus::Retracted(
+                SafetyRetractionKind::SafeRedirect,
+            )),
+            Some(MessageSafetyReviewStatus::Retracted(
+                SafetyRetractionKind::SafetyUnavailable,
+            )),
+            None,
+        ];
+        let mut session = new_session("conv-safety-status");
+        for (idx, status) in statuses.into_iter().enumerate() {
+            let mut msg = ChatMessage::text(format!("m{idx}"), ChatRole::User, "hello");
+            msg.safety_review_status = status;
+            session.conversation.push(msg);
+        }
+
+        let encoded = session.encode_json_for_storage().unwrap();
+        let decoded = PersistedAgentSession::decode_boxed_json(&encoded).unwrap();
+        for (idx, expected) in statuses.into_iter().enumerate() {
+            assert_eq!(decoded.conversation[idx].safety_review_status, expected);
+        }
+
+        let chunk = encode_history_chunk(&session.conversation).unwrap();
+        let chunk_decoded = decode_history_chunk(&chunk).unwrap();
+        for (idx, expected) in statuses.into_iter().enumerate() {
+            assert_eq!(chunk_decoded[idx].safety_review_status, expected);
+        }
+
+        // Legacy JSON missing the field deserializes to None.
+        let mut legacy: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        legacy["conversation"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("safety_review_status");
+        let legacy_decoded = PersistedAgentSession::decode_boxed_json(&legacy.to_string()).unwrap();
+        assert_eq!(legacy_decoded.conversation[0].safety_review_status, None);
     }
 }

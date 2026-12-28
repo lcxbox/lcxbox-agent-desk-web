@@ -228,6 +228,9 @@ async fn reconcile_one(
     row.usage_reconcile_at_ms = Some(now_ms);
     row.updated_at = now_ms;
     crate::approval_attempt::sync_on(&txn, &row).await?;
+    if row.delegation_reservation_id.is_some() {
+        desk_agent_data_store::agent_view_clock::bump_on(&txn, &row.conversation_id).await?;
+    }
     txn.commit().await?;
     Ok(true)
 }

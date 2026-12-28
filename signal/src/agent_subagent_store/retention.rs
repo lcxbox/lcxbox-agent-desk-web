@@ -674,6 +674,8 @@ async fn purge_subagents(db: &DatabaseConnection) -> Result<u64, DbErr> {
             subagent_store::purge_on(&txn, &row.subagent_id)
                 .await
                 .map_err(store_error)?;
+            desk_agent_data_store::agent_view_clock::bump_on(&txn, &row.root_conversation_id)
+                .await?;
             removed += 1;
         }
         txn.commit().await?;

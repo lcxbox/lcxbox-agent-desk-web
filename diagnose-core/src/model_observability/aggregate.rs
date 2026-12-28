@@ -687,14 +687,18 @@ impl Totals {
             next.first_content
                 .change(old.first_content_ms, new.first_content_ms)?;
         } else {
-            next.other_duration
-                .entry(new.kind)
-                .or_default()
-                .change(old.duration_ms, new.duration_ms)?;
-            next.other_first_content
-                .entry(new.kind)
-                .or_default()
-                .change(old.first_content_ms, new.first_content_ms)?;
+            if old.duration_ms.is_some() || new.duration_ms.is_some() {
+                next.other_duration
+                    .entry(new.kind)
+                    .or_default()
+                    .change(old.duration_ms, new.duration_ms)?;
+            }
+            if old.first_content_ms.is_some() || new.first_content_ms.is_some() {
+                next.other_first_content
+                    .entry(new.kind)
+                    .or_default()
+                    .change(old.first_content_ms, new.first_content_ms)?;
+            }
         }
         for stage in old
             .stage_timings

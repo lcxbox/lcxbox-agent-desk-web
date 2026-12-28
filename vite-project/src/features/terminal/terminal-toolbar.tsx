@@ -76,7 +76,7 @@ export function TerminalToolbar({
                         {keysButton}
                         {completionEnabled && (
                             <div className="border-t p-2 empty:hidden">
-                                <ModelSelector role="completion" orgId={orgId} onChange={onModel}
+                                <ModelSelector role="completion" billingScope={orgId != null ? 'org' : 'personal'} onChange={onModel}
                                     label={t('pages.desk.modelSelector.completionLabel')} />
                             </div>
                         )}

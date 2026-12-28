@@ -389,3 +389,48 @@ async fn a_real_sqlite_write_lock_or_page_limit_is_a_bounded_observation_failure
         "failed metric transaction commits no partial events"
     );
 }
+
+#[tokio::test]
+async fn retired_schema_version_with_lease_table_is_rebuilt_cleanly() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("model-metrics.sqlite");
+    let db = crate::config::test_support::Database::connect(format!(
+        "sqlite://{}?mode=rwc",
+        path.to_string_lossy().replace('\\', "/")
+    ))
+    .await
+    .unwrap();
+    for stmt in [
+        "CREATE TABLE model_metric_state (id INTEGER PRIMARY KEY, schema_version INTEGER NOT NULL, storage_used_bytes INTEGER NOT NULL, storage_cleanup_active INTEGER NOT NULL)",
+        "INSERT INTO model_metric_state VALUES (1, 1, 0, 0)",
+        "CREATE TABLE model_metric_lease (id INTEGER PRIMARY KEY, owner TEXT NOT NULL)",
+        "CREATE TABLE model_metric_event (id INTEGER PRIMARY KEY, storage_bytes INTEGER NOT NULL)",
+    ] {
+        db.execute_raw(Statement::from_string(db.get_database_backend(), stmt))
+            .await
+            .unwrap();
+    }
+    let store = open_current_store(
+        &path,
+        &AtomicBool::new(false),
+        crate::config::test_support::context().await,
+    )
+    .await
+    .unwrap();
+    let state = model_metric_state::Entity::find_by_id(1)
+        .one(&store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(state.schema_version, super::super::STORE_SCHEMA_VERSION);
+    let lease = store
+        .db
+        .query_one_raw(Statement::from_string(
+            store.db.get_database_backend(),
+            "SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'model_metric_lease'"
+                .to_string(),
+        ))
+        .await
+        .unwrap();
+    assert!(lease.is_none());
+}

@@ -14,6 +14,7 @@ pub use desk_agent_data_store::entity::agent_schedule_run;
 pub mod agent_session;
 pub use desk_agent_data_store::entity::agent_owner_question;
 pub use desk_agent_data_store::entity::agent_session_history_chunk;
+pub use desk_agent_data_store::entity::agent_view_clock;
 pub mod approval_model_probe_observation;
 pub mod device_code;
 pub mod host_remote_access_state;

@@ -801,10 +801,20 @@ pub fn run_tauri_app(settings: &Settings) -> Result<(), DeskTauriError> {
 
             // Read server port from settings before starting server thread
             let server_port = settings.system.port;
-            let enable_ipv6 = settings.system.enable_ipv6;
+            let local_host = desk_utils::network::resolve_listen_plan(
+                settings.system.enable_ipv6,
+                desk_utils::network::check_ipv6_available(),
+                settings.system.listen_addr_ipv4.as_str(),
+                settings.system.listen_addr_ipv6.as_str(),
+                server_port,
+            )
+            .map(|plan| desk_utils::network::resolve_local_connect_host(&plan))
+            .unwrap_or_else(|err| {
+                log::warn!("Invalid listener config for local URL derivation: {err}");
+                "127.0.0.1".to_string()
+            });
 
-            let host = if enable_ipv6 { "[::1]" } else { "127.0.0.1" };
-            let mut frontend_host_port = format!("{}:{}", host, server_port);
+            let mut frontend_host_port = format!("{}:{}", local_host, server_port);
 
             // Use Vite dev server (5174) automatically when running in debug mode (e.g. IDE Run/Debug)
             // Unless explicitly forced to use production build frontend via args
@@ -897,8 +907,7 @@ pub fn run_tauri_app(settings: &Settings) -> Result<(), DeskTauriError> {
             // ipc_client connects to the embedded server's `/ws/tauri_ipc` over
             // loopback and routes business commands to the GUI managers.
             let ipc_token = settings.system.tauri_ipc_token.clone().unwrap_or_default();
-            let ipc_host = if enable_ipv6 { "[::1]" } else { "127.0.0.1" };
-            let daemon_ws_url = format!("ws://{}:{}/ws/tauri_ipc", ipc_host, server_port);
+            let daemon_ws_url = format!("ws://{}:{}/ws/tauri_ipc", local_host, server_port);
             let token_holder_ipc = Arc::clone(&token_holder);
             std::thread::spawn(move || {
                 let system = actix_rt::System::new();
@@ -1080,7 +1089,7 @@ pub fn run_tauri_app(settings: &Settings) -> Result<(), DeskTauriError> {
             let handle_for_window = handle.clone();
             let token_holder_win = Arc::clone(&token_holder);
             std::thread::spawn(move || {
-                let server_url = format!("http://{}:{}", host, server_port);
+                let server_url = format!("http://{}:{}", local_host, server_port);
                 let check_url = format!("{}/api/server_info", server_url);
 
                 // Poll until server is ready (max 30 seconds)

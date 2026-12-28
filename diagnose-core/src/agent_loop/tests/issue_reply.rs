@@ -285,7 +285,9 @@ async fn publication_uses_original_physical_budget_and_replay_skips_generation()
                     })
                 })
                 .unwrap();
-            let actual = actual.unwrap();
+            let crate::seam::DelegationCallSettlement::Known(actual) = *actual else {
+                panic!("expected known settlement, got {actual:?}");
+            };
             assert_eq!(actual.input_tokens, 7);
             assert_eq!(actual.output_tokens, 3);
             assert_eq!(actual.model_calls, 1);

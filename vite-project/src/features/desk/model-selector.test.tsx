@@ -81,4 +81,27 @@ describe("ModelSelector persistence queue", () => {
         await waitFor(() => expect(container).not.toHaveTextContent("Saving…"))
         expect(onChange).toHaveBeenLastCalledWith(3)
     })
+
+    it("uses /api/my/ai/* and hides personal wallet balance in org billing scope", async () => {
+        const fetchedUrls: string[] = []
+        global.fetch = vi.fn((input: RequestInfo | URL) => {
+            const url = String(input)
+            fetchedUrls.push(url)
+            if (url === "/api/my/ai/models") {
+                return Promise.resolve(jsonResponse({
+                    success: true,
+                    code: 0,
+                    data: [
+                        { model_id: 10, display_name: "Platform", role: "completion", tier: "platform", is_default: true, is_current_preference: true },
+                    ],
+                }))
+            }
+            return Promise.reject(new Error(`unexpected fetch: ${url}`))
+        }) as typeof fetch
+        const onChange = vi.fn()
+        render(<ModelSelector role="completion" billingScope="org" onChange={onChange} />)
+        await waitFor(() => expect(onChange).toHaveBeenCalledWith(10))
+        expect(fetchedUrls).toEqual(["/api/my/ai/models"])
+        expect(fetchedUrls).not.toContain("/api/billing/my/wallet")
+    })
 })

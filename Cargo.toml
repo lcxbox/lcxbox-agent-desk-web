@@ -196,6 +196,7 @@ trash = "5.2.5"
 
 auto-launch = "0.6.0"
 once_cell = "1.21.4"
+socket2 = "0.6"
 
 ureq = { version = "2", features = ["json"] }
 

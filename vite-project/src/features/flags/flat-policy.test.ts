@@ -129,17 +129,18 @@ it('keeps approval trace storage in decimal strings and rejects failed saves', a
     expect(api.updateApprovalTraceSettings).toHaveBeenCalledWith({ ...current, storage_budget_bytes: '33554432' });
 });
 
-it('respects metric cross-field limits and decimal API storage', async () => {
+it('respects metric cross-field limits', async () => {
     const current = { revision: '2', enabled: true, detail_days: 9, hourly_days: 12, five_minute_days: 6, mutable_days: 5,
-        storage_budget_bytes: '67108864', compact_row_budget: 10000, detail_row_budget: 2000 };
+        compact_row_budget: 10000, detail_row_budget: 2000, event_row_budget: 20000, rollup_row_budget: 25000, series_per_bucket: 256 };
     vi.mocked(api.getModelMetricsSettings).mockResolvedValue(ok(current));
     vi.mocked(api.updateModelMetricsSettings).mockResolvedValue(ok({}));
-    const key = 'model_metrics.storage_budget_bytes';
+    const key = 'model_metrics.compact_row_budget';
     const rows = await fields(key);
     expect(rows['model_metrics.detail_days']).toMatchObject({ min: 5, max: 12 });
     expect(rows['model_metrics.hourly_days'].min).toBe(9);
-    await rows[key].save!(17179869184, confirm);
-    expect(api.updateModelMetricsSettings).toHaveBeenCalledWith({ ...current, storage_budget_bytes: '17179869184' });
+    expect(rows['model_metrics.storage_budget_bytes']).toBeUndefined();
+    await rows[key].save!(20000, confirm);
+    expect(api.updateModelMetricsSettings).toHaveBeenCalledWith({ ...current, compact_row_budget: 20000 });
 });
 
 it('retains the other usage window and prompts only for a shorter session lifetime', async () => {

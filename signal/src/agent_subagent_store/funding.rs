@@ -297,10 +297,11 @@ pub(super) async fn reserve_call_for_session_on(
 pub(crate) async fn settle_call_budget_on(
     txn: &DatabaseTransaction,
     reservation: &DelegationCallReservation,
-    actual: Option<Usage>,
+    settlement: desk_agent_data_store::delegation_budget::BudgetSettlement,
     actual_goal: Option<GoalUsage>,
     now_ms: i64,
 ) -> Result<(), DbErr> {
+    use desk_agent_data_store::delegation_budget::BudgetSettlement;
     let old = crate::entity::agent_delegation_reservation::Entity::find()
         .filter(
             crate::entity::agent_delegation_reservation::Column::ReservationId
@@ -309,14 +310,21 @@ pub(crate) async fn settle_call_budget_on(
         .one(txn)
         .await?
         .ok_or_else(|| invalid())?;
+    let speculative_aborted = matches!(settlement, BudgetSettlement::SpeculativeAborted);
+    let actual = match settlement {
+        BudgetSettlement::Known(usage) => Some(usage),
+        BudgetSettlement::Unknown => None,
+        BudgetSettlement::SpeculativeAborted => Some(Usage::default()),
+    };
     if super::decode_reservation(&old)? != *reservation
+        || (speculative_aborted && reservation.kind == DelegationCallKind::Tool)
         || actual.is_none() && actual_goal.is_some()
         || actual.is_some() && (goal_upper_of(reservation).is_some() != actual_goal.is_some())
     {
         return Err(invalid());
     }
     let CallLedger::Source { group_id, .. } = &reservation.ledger else {
-        return settle_budget_on(txn, reservation, actual, now_ms).await;
+        return settle_budget_on(txn, reservation, settlement, now_ms).await;
     };
     let source = group_row::Entity::find()
         .filter(group_row::Column::GroupId.eq(group_id))
@@ -346,7 +354,12 @@ pub(crate) async fn settle_call_budget_on(
         let now = u64::try_from(now_ms)
             .map_err(|_| invalid())?
             .max(goal.updated_at_unix_ms);
-        let changed = if actual == Usage::default()
+        let changed = if speculative_aborted {
+            goal.release_speculative_aborted_independent_model_with_id(
+                &reservation.reservation_id,
+                now,
+            )
+        } else if actual == Usage::default()
             && reservation.kind != DelegationCallKind::Tool
             && old.provider_receipt_id.is_none()
         {
@@ -359,7 +372,7 @@ pub(crate) async fn settle_call_budget_on(
             save_source_goal_on(txn, &old_goal, &goal).await?;
         }
     }
-    settle_budget_on(txn, reservation, actual, now_ms).await
+    settle_budget_on(txn, reservation, settlement, now_ms).await
 }
 
 #[inline(never)]

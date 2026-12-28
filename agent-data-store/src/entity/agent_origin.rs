@@ -23,6 +23,8 @@ pub struct Model {
     pub original_sha256: String,
     #[sea_orm(default_value = false)]
     pub history_admitted: bool,
+    #[sea_orm(default_value = false)]
+    pub safety_pending: bool,
     pub deletion_generation: i64,
     pub deleted_at_ms: Option<i64>,
     #[sea_orm(column_type = "Text")]

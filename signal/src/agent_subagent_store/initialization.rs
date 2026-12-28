@@ -65,6 +65,9 @@ async fn initialize_goal_group_inner(
         .ok_or_else(|| invalid())?;
     let group = current_group_on(db, &row).await?;
     let creation = decode_creation(&row)?;
+    if creation.is_pending_safety_review() {
+        return Err(invalid());
+    }
     let binding =
         desk_diagnose_core::goal::GoalModelBinding::from_destination(&creation.model_destination)
             .map_err(|_| invalid())?;

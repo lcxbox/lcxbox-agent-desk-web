@@ -737,6 +737,7 @@ pub async fn get_ai_agent_session(
                 session_id: session_id.clone(),
 
                 context_usage: snapshot.context_usage.map(Into::into),
+                session_generation: snapshot.session_generation,
                 seq: snapshot.seq,
                 active: snapshot.active,
                 request_id: snapshot.request_id,
@@ -781,6 +782,9 @@ pub async fn get_ai_agent_session(
                     .into_iter()
                     .map(Into::into)
                     .collect(),
+                pending_safety_review: false,
+                pending_safety_message_ids: Vec::new(),
+                safety_retraction_revision: 0,
             };
             // A paged read always carries its whole page.
             let known = if query.message_before.is_none() && query.message_around.is_none() {

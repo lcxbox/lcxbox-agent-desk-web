@@ -13,7 +13,7 @@ pub(super) struct BudgetSessions {
     pub(super) deny: Option<DelegationCallKind>,
     pub(super) deny_publication: bool,
     pub(super) reservations: RefCell<Vec<DelegationCallReservation>>,
-    pub(super) settlements: RefCell<Vec<(String, Option<GoalUsage>)>>,
+    pub(super) settlements: RefCell<Vec<(String, crate::seam::DelegationCallSettlement)>>,
 }
 
 #[async_trait(?Send)]
@@ -100,13 +100,13 @@ impl SessionSeam for BudgetSessions {
     async fn settle_delegation_call(
         &self,
         receipt: &DelegationCallReservation,
-        actual: Option<GoalUsage>,
+        settlement: crate::seam::DelegationCallSettlement,
         _now: &str,
     ) -> Result<(), AgentError> {
         assert!(self.reservations.borrow().contains(receipt));
         self.settlements
             .borrow_mut()
-            .push((receipt.reservation_id.clone(), actual));
+            .push((receipt.reservation_id.clone(), settlement));
         Ok(())
     }
 }
@@ -175,7 +175,7 @@ async fn physical_retry_has_a_new_reservation_and_unknown_usage_remains_unknown(
             .settlements
             .borrow()
             .iter()
-            .all(|(_, actual)| actual.is_none())
+            .all(|(_, settlement)| *settlement == crate::seam::DelegationCallSettlement::Unknown)
     );
     assert!(
         model

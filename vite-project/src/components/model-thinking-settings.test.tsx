@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { updateThinkingOption } from '@/lib/model-protocol-options';
+import { updateThinkingOption, type ReasoningContract } from '@/lib/model-protocol-options';
 import { ModelThinkingSettings } from './model-thinking-settings';
 
 vi.mock('react-i18next', () => import('@/test-utils/i18n-mock').then(m => m.reactI18nextMock()));
@@ -60,4 +60,78 @@ it('sends explicit false and removes the optional OpenAI fields without changing
     fireEvent.click(await screen.findByRole('option', { name: 'Provider default' }));
     fireEvent.change(budget, { target: { value: '' } });
     expect(JSON.parse(screen.getByTestId('options').textContent!)).toEqual({ thinking: { type: 'enabled' } });
+});
+
+describe('openai responses reasoning summary settings', () => {
+    function ResponsesEditor({ initial = '{}', initialContract = 'openai_responses' as ReasoningContract }: {
+        initial?: string; initialContract?: ReasoningContract;
+    }) {
+        const [value, setValue] = useState(initial);
+        const [contract, setContract] = useState<ReasoningContract>(initialContract);
+        return <>
+            <ModelThinkingSettings
+                protocol="open_ai_responses"
+                contract={contract}
+                prefixBinding={false}
+                value={value}
+                onChange={setValue}
+                onContractChange={setContract}
+                onPrefixBindingChange={() => {}}
+            />
+            <output data-testid="options">{value}</output>
+            <output data-testid="contract">{contract}</output>
+        </>;
+    }
+
+    it('manages reasoning.effort and reasoning.summary independently and deletes empty reasoning object', async () => {
+        render(<ResponsesEditor initial='{"reasoning":{"effort":"high"}}' />);
+        const summary = screen.getByRole('combobox', { name: 'Reasoning summary' });
+        fireEvent.click(summary);
+        fireEvent.click(await screen.findByRole('option', { name: 'Detailed (detailed)' }));
+        expect(JSON.parse(screen.getByTestId('options').textContent!)).toEqual({
+            reasoning: { effort: 'high', summary: 'detailed' },
+        });
+
+        // Clearing effort keeps reasoning.summary intact.
+        fireEvent.click(screen.getByRole('combobox', { name: 'Thinking effort' }));
+        fireEvent.click(await screen.findByRole('option', { name: 'Provider default' }));
+        expect(JSON.parse(screen.getByTestId('options').textContent!)).toEqual({
+            reasoning: { summary: 'detailed' },
+        });
+
+        // Set effort again, then clear summary and verify effort stays.
+        fireEvent.click(screen.getByRole('combobox', { name: 'Thinking effort' }));
+        fireEvent.click(await screen.findByRole('option', { name: 'high' }));
+        fireEvent.click(summary);
+        fireEvent.click(await screen.findByRole('option', { name: 'Provider default' }));
+        expect(JSON.parse(screen.getByTestId('options').textContent!)).toEqual({
+            reasoning: { effort: 'high' },
+        });
+
+        // Re-add summary, clear both, and verify reasoning key is completely deleted.
+        fireEvent.click(summary);
+        fireEvent.click(await screen.findByRole('option', { name: 'Detailed (detailed)' }));
+        fireEvent.click(screen.getByRole('combobox', { name: 'Thinking effort' }));
+        fireEvent.click(await screen.findByRole('option', { name: 'Provider default' }));
+        fireEvent.click(summary);
+        fireEvent.click(await screen.findByRole('option', { name: 'Provider default' }));
+        expect(JSON.parse(screen.getByTestId('options').textContent!)).toEqual({});
+    });
+
+    it('sanitizes summary and invalid effort on contract switch and hides summary outside openai_responses', async () => {
+        const { unmount } = render(<ResponsesEditor initial='{"reasoning":{"effort":"high","summary":"detailed"}}' />);
+        fireEvent.click(screen.getByRole('combobox', { name: 'Thinking replay contract' }));
+        fireEvent.click(await screen.findByRole('option', { name: 'DeepSeek Responses (plain-text replay)' }));
+        expect(JSON.parse(screen.getByTestId('options').textContent!)).toEqual({
+            reasoning: { effort: 'high' },
+        });
+        expect(screen.queryByRole('combobox', { name: 'Reasoning summary' })).toBeNull();
+        unmount();
+
+        render(<ResponsesEditor initial='{"reasoning":{"effort":"medium","summary":"detailed"}}' />);
+        fireEvent.click(screen.getByRole('combobox', { name: 'Thinking replay contract' }));
+        fireEvent.click(await screen.findByRole('option', { name: 'Conservative (unknown gateway)' }));
+        expect(JSON.parse(screen.getByTestId('options').textContent!)).toEqual({});
+        expect(screen.queryByRole('combobox', { name: 'Reasoning summary' })).toBeNull();
+    });
 });

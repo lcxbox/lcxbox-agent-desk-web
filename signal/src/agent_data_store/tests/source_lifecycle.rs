@@ -79,6 +79,13 @@ async fn natural_execution_reclamation_and_file_cleanup_do_not_expire_independen
         .unwrap()
     );
     assert!(origin_readable_on(&store.db, "1", &original).await.unwrap());
+    let mut pending_origin = original.clone();
+    pending_origin.safety_pending = true;
+    assert!(
+        !origin_readable_on(&store.db, "1", &pending_origin)
+            .await
+            .unwrap()
+    );
     assert_eq!(runtime_on(&store.db, "1").await.unwrap(), before);
     let policy = AgentDataPolicy::default();
     assert!(

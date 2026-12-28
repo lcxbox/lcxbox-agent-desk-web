@@ -1,6 +1,4 @@
-//! Atomic capacity reservations share the projection transaction.
-
-use desk_diagnose_core::model_observability::capacity::{StorageKind, data_budget};
+//! Lock-free configuration loading and settings counter helpers.
 
 use super::*;
 use crate::config::ConfigConnection;
@@ -11,7 +9,6 @@ pub(super) fn valid(row: &settings::Model) -> bool {
         row.compact_rows,
         row.detail_rows,
         row.rollup_rows,
-        row.storage_used_bytes,
         row.trimmed_details,
         row.dropped_pending_events,
     ]
@@ -19,130 +16,111 @@ pub(super) fn valid(row: &settings::Model) -> bool {
     .all(|value| value >= 0)
 }
 
-pub(super) async fn resize(
-    txn: &DatabaseTransaction,
-    config: &MetricsSettings,
-    kind: StorageKind,
-    rows: i64,
-    bytes: i64,
-) -> Result<bool, DbErr> {
-    let (column, limit) = match kind {
-        StorageKind::Event => (
-            settings::Column::EventRows,
-            i64::from(config.event_row_budget),
-        ),
-        StorageKind::Compact => (
-            settings::Column::CompactRows,
-            i64::from(config.compact_row_budget),
-        ),
-        StorageKind::Detail => (
-            settings::Column::DetailRows,
-            i64::from(config.detail_row_budget),
-        ),
-        StorageKind::Rollup => (
-            settings::Column::RollupRows,
-            i64::from(config.rollup_row_budget),
-        ),
-    };
-    let row_release = rows
-        .min(0)
-        .checked_neg()
-        .ok_or_else(|| DbErr::Custom("metrics row accounting unavailable".into()))?;
-    let byte_release = bytes
-        .min(0)
-        .checked_neg()
-        .ok_or_else(|| DbErr::Custom("metrics byte accounting unavailable".into()))?;
-    let byte_limit = data_budget(&config.storage_budget_bytes)
-        .ok_or_else(|| DbErr::Custom("metrics byte budget unavailable".into()))?;
-    let mut selection = settings::Entity::update_many()
-        .col_expr(column, sea_orm::ExprTrait::add(Expr::col(column), rows))
-        .col_expr(
-            settings::Column::StorageUsedBytes,
-            sea_orm::ExprTrait::add(Expr::col(settings::Column::StorageUsedBytes), bytes),
-        )
-        .filter(settings::Column::Id.eq(1))
-        .filter(column.gte(row_release))
-        .filter(settings::Column::StorageUsedBytes.gte(byte_release));
-    if rows > 0 {
-        selection = selection.filter(column.lte(limit.saturating_sub(rows)));
-    }
-    if bytes > 0 {
-        selection = selection
-            .filter(settings::Column::StorageUsedBytes.lte(byte_limit.saturating_sub(bytes)));
-    }
-    Ok(selection.exec(txn).await?.rows_affected == 1)
-}
-
-pub(super) async fn release(
-    txn: &DatabaseTransaction,
-    config: &MetricsSettings,
-    kind: StorageKind,
-    rows: usize,
-    bytes: i64,
-) -> Result<(), DbErr> {
-    if bytes < 0 {
-        return Err(DbErr::Custom("metrics accounting unavailable".into()));
-    }
-    let rows = i64::try_from(rows)
-        .map_err(|_| DbErr::Custom("metrics row accounting unavailable".into()))?;
-    if !resize(txn, config, kind, -rows, -bytes).await? {
-        return Err(DbErr::Custom("metrics capacity accounting conflict".into()));
-    }
-    Ok(())
-}
-
-pub(super) fn bytes(mut values: impl Iterator<Item = i64>) -> Result<i64, DbErr> {
-    values
-        .try_fold(0i64, |total, value| {
-            if value < 0 {
-                None
-            } else {
-                total.checked_add(value)
-            }
-        })
-        .ok_or_else(|| DbErr::Custom("metrics byte accounting unavailable".into()))
-}
-
-pub(super) fn charge(columns: &[&str]) -> Result<i64, DbErr> {
-    charged_bytes(columns)
-        .ok_or_else(|| DbErr::Custom("metrics byte accounting unavailable".into()))
-}
-
-pub(super) async fn configuration(
-    txn: &DatabaseTransaction,
+pub(super) async fn load_configuration<C: sea_orm::ConnectionTrait>(
+    conn: &C,
+    config_conn: &impl ConfigConnection,
 ) -> Result<(settings::Model, MetricsSettings), DbErr> {
-    // Lock the shared resource row before touching event or projection rows.
-    // A changed budget takes effect for all subsequent reservations.
-    let locked = settings::Entity::update_many()
-        .col_expr(
-            settings::Column::StorageUsedBytes,
-            sea_orm::ExprTrait::add(Expr::col(settings::Column::StorageUsedBytes), 0),
-        )
-        .filter(settings::Column::Id.eq(1))
-        .exec(txn)
-        .await?;
-    if locked.rows_affected != 1 {
-        return Err(DbErr::Custom("metrics settings unavailable".into()));
-    }
     let row = settings::Entity::find_by_id(1)
-        .one(txn)
+        .one(conn)
         .await?
         .ok_or_else(|| DbErr::Custom("metrics settings unavailable".into()))?;
     if row.schema_version != STORE_SCHEMA_VERSION || !valid(&row) {
         return Err(DbErr::Custom("metrics schema unavailable".into()));
     }
-    let config = txn.config_read().await.model_metrics.clone();
+    let config = config_conn.config_read().await.model_metrics.clone();
     config
         .validate()
         .map_err(|_| DbErr::Custom("metrics settings unavailable".into()))?;
     Ok((row, config))
 }
 
-pub(super) async fn partial(txn: &DatabaseTransaction) -> Result<(), DbErr> {
+pub(super) async fn bounded_row_count<C: sea_orm::ConnectionTrait>(
+    conn: &C,
+    table: &str,
+    limit: i64,
+) -> Result<i64, DbErr> {
+    if ![
+        "model_metric_event",
+        "model_metric_compact",
+        "model_metric_record",
+        "model_metric_rollup",
+    ]
+    .contains(&table)
+    {
+        return Err(DbErr::Custom("unsupported metrics table probe".into()));
+    }
+    let cap = limit.max(1);
+    let sql = format!("SELECT COUNT(*) AS cnt FROM (SELECT 1 FROM {table} LIMIT ?) AS t");
+    let row = conn
+        .query_one_raw(sea_orm::Statement::from_sql_and_values(
+            conn.get_database_backend(),
+            sql,
+            [cap.into()],
+        ))
+        .await?
+        .ok_or_else(|| DbErr::Custom("metrics bounded count returned no row".into()))?;
+    row.try_get::<i64>("", "cnt")
+}
+
+pub(super) async fn probe_pressure<C: sea_orm::ConnectionTrait>(
+    conn: &C,
+    table: &str,
+    prev_active: bool,
+    budget: u32,
+) -> Result<(bool, i64, i64), DbErr> {
+    let high = i64::from(budget).saturating_mul(9) / 10;
+    let low = desk_diagnose_core::model_observability::capacity::low_water(i64::from(budget));
+    let observed = bounded_row_count(conn, table, i64::from(budget).max(high).max(1)).await?;
+    if (!prev_active && observed < high) || (prev_active && observed <= low) {
+        return Ok((false, observed, 0));
+    }
+    let trim = observed.saturating_sub(low).max(1);
+    Ok((true, observed, trim))
+}
+
+pub(super) async fn partial<C: sea_orm::ConnectionTrait>(conn: &C) -> Result<(), DbErr> {
     settings::Entity::update_many()
         .col_expr(settings::Column::CoveragePartial, Expr::value(true))
         .filter(settings::Column::Id.eq(1))
-        .exec(txn)
+        .filter(settings::Column::CoveragePartial.eq(false))
+        .exec(conn)
+        .await?;
+    Ok(())
+}
+
+pub(super) async fn add_trimmed_details<C: sea_orm::ConnectionTrait>(
+    conn: &C,
+    delta: i64,
+) -> Result<(), DbErr> {
+    if delta <= 0 {
+        return Ok(());
+    }
+    settings::Entity::update_many()
+        .col_expr(
+            settings::Column::TrimmedDetails,
+            sea_orm::ExprTrait::add(Expr::col(settings::Column::TrimmedDetails), delta),
+        )
+        .filter(settings::Column::Id.eq(1))
+        .exec(conn)
+        .await?;
+    Ok(())
+}
+
+pub(super) async fn add_dropped_pending_events<C: sea_orm::ConnectionTrait>(
+    conn: &C,
+    delta: i64,
+) -> Result<(), DbErr> {
+    if delta <= 0 {
+        return Ok(());
+    }
+    settings::Entity::update_many()
+        .col_expr(
+            settings::Column::DroppedPendingEvents,
+            sea_orm::ExprTrait::add(Expr::col(settings::Column::DroppedPendingEvents), delta),
+        )
+        .col_expr(settings::Column::CoveragePartial, Expr::value(true))
+        .filter(settings::Column::Id.eq(1))
+        .exec(conn)
         .await?;
     Ok(())
 }

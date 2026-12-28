@@ -18,14 +18,13 @@ describe('model metric call filters', () => {
         expect(change).toHaveBeenLastCalledWith({ record_kind: 'tool' });
     });
 
-    it('clears the outcome or explicit kind and disables the runtime outcome trigger', async () => {
+    it('clears the outcome or explicit kind and omits runtime records', async () => {
         const change = vi.fn();
-        const view = render(<CallFilters value={{ record_kind: 'tool', outcome: 'rejected' }} change={change} inferredKind="call"/>);
+        render(<CallFilters value={{ record_kind: 'tool', outcome: 'rejected' }} change={change} inferredKind="call"/>);
         await selectOption(screen.getByRole('combobox', { name: 'Outcome' }), 'All conclusions');
         expect(change).toHaveBeenLastCalledWith({ record_kind: 'tool', outcome: undefined });
         await selectOption(screen.getByRole('combobox', { name: 'Record type' }), 'Automatic from shared filters');
         expect(change).toHaveBeenLastCalledWith({ record_kind: undefined });
-        view.rerender(<CallFilters value={{ record_kind: 'runtime' }} change={change} inferredKind="call"/>);
-        expect(screen.getByRole('combobox', { name: 'Outcome' })).toBeDisabled();
+        expect(screen.getByRole('combobox', { name: 'Record type' })).not.toHaveTextContent('Runtime');
     });
 });

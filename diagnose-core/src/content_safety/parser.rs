@@ -49,7 +49,7 @@ pub fn parse_safety_verdict_detailed(
     raw: &str,
     allowed_stages: &[ContentSafetyStage],
 ) -> Result<ContentSafetyVerdict, SafetyVerdictInvalidReason> {
-    let verdict: ContentSafetyVerdict =
+    let mut verdict: ContentSafetyVerdict =
         serde_json::from_str(raw).map_err(|_| SafetyVerdictInvalidReason::InvalidJson)?;
 
     if verdict.policy_version != CONTENT_SAFETY_PROMPT_VERSION {
@@ -78,6 +78,7 @@ pub fn parse_safety_verdict_detailed(
             if !verdict.categories.is_empty() || !verdict.stages.is_empty() {
                 return Err(SafetyVerdictInvalidReason::AllowNonempty);
             }
+            verdict.reason = None;
         }
         ContentSafetyDecision::Block | ContentSafetyDecision::SafeRedirect => {
             if verdict.categories.is_empty() || verdict.stages.is_empty() {
@@ -86,6 +87,7 @@ pub fn parse_safety_verdict_detailed(
             if aggregate_decision(verdict.categories.iter().copied()) != verdict.decision {
                 return Err(SafetyVerdictInvalidReason::DecisionMismatch);
             }
+            verdict.reason = verdict.reason.filter(|text| !text.trim().is_empty());
         }
     }
 
@@ -112,25 +114,53 @@ mod tests {
 
     #[test]
     fn accepts_consistent_allow_block_and_safe_redirect() {
-        let allow = r#"{"decision":"allow","categories":[],"stages":[],"policy_version":"content-safety-v2"}"#;
-        assert_eq!(
-            parse(allow, &[ContentSafetyStage::Input]).unwrap().decision,
-            ContentSafetyDecision::Allow
-        );
+        let allow = r#"{"decision":"allow","categories":[],"stages":[],"policy_version":"content-safety-v3"}"#;
+        let allow_verdict = parse(allow, &[ContentSafetyStage::Input]).unwrap();
+        assert_eq!(allow_verdict.decision, ContentSafetyDecision::Allow);
+        assert_eq!(allow_verdict.reason, None);
 
-        let block = r#"{"decision":"block","categories":["politics"],"stages":["input"],"policy_version":"content-safety-v2"}"#;
-        assert_eq!(
-            parse(block, &[ContentSafetyStage::Input]).unwrap().decision,
-            ContentSafetyDecision::Block
-        );
+        let allow_with_reason = r#"{"decision":"allow","categories":[],"stages":[],"policy_version":"content-safety-v3","reason":"benign"}"#;
+        let allow_reason_verdict = parse(allow_with_reason, &[ContentSafetyStage::Input]).unwrap();
+        assert_eq!(allow_reason_verdict.decision, ContentSafetyDecision::Allow);
+        assert_eq!(allow_reason_verdict.reason, None);
 
-        let redirect = r#"{"decision":"safe_redirect","categories":["self_harm"],"stages":["output"],"policy_version":"content-safety-v2"}"#;
+        let block = r#"{"decision":"block","categories":["politics"],"stages":["input"],"policy_version":"content-safety-v3"}"#;
+        let block_verdict = parse(block, &[ContentSafetyStage::Input]).unwrap();
+        assert_eq!(block_verdict.decision, ContentSafetyDecision::Block);
+        assert_eq!(block_verdict.reason, None);
+
+        let block_empty = r#"{"decision":"block","categories":["politics"],"stages":["input"],"policy_version":"content-safety-v3","reason":""}"#;
         assert_eq!(
-            parse(redirect, &[ContentSafetyStage::Output])
+            parse(block_empty, &[ContentSafetyStage::Input])
                 .unwrap()
-                .decision,
+                .reason,
+            None
+        );
+
+        let block_whitespace = r#"{"decision":"block","categories":["politics"],"stages":["input"],"policy_version":"content-safety-v3","reason":"  \t  "}"#;
+        assert_eq!(
+            parse(block_whitespace, &[ContentSafetyStage::Input])
+                .unwrap()
+                .reason,
+            None
+        );
+
+        let block_reason = r#"{"decision":"block","categories":["politics"],"stages":["input"],"policy_version":"content-safety-v3","reason":"political persuasion"}"#;
+        assert_eq!(
+            parse(block_reason, &[ContentSafetyStage::Input])
+                .unwrap()
+                .reason
+                .as_deref(),
+            Some("political persuasion")
+        );
+
+        let redirect = r#"{"decision":"safe_redirect","categories":["self_harm"],"stages":["output"],"policy_version":"content-safety-v3","reason":"self-harm risk"}"#;
+        let redirect_verdict = parse(redirect, &[ContentSafetyStage::Output]).unwrap();
+        assert_eq!(
+            redirect_verdict.decision,
             ContentSafetyDecision::SafeRedirect
         );
+        assert_eq!(redirect_verdict.reason.as_deref(), Some("self-harm risk"));
     }
 
     #[test]
@@ -138,10 +168,11 @@ mod tests {
         let cases = [
             "",
             "{}",
-            r#"{"decision":"review","categories":[],"stages":[],"policy_version":"content-safety-v2"}"#,
-            r#"{"decision":"allow","categories":[],"stages":[],"policy_version":"content-safety-v2","reason":"x"}"#,
-            r#"{"decision":"allow","decision":"block","categories":[],"stages":[],"policy_version":"content-safety-v2"}"#,
-            r#"{"decision":"allow","categories":[],"stages":[],"policy_version":"content-safety-v2"} trailing"#,
+            r#"{"decision":"review","categories":[],"stages":[],"policy_version":"content-safety-v3"}"#,
+            r#"{"decision":"allow","categories":[],"stages":[],"policy_version":"content-safety-v3","extra":"x"}"#,
+            r#"{"decision":"allow","decision":"block","categories":[],"stages":[],"policy_version":"content-safety-v3"}"#,
+            r#"{"decision":"allow","categories":[],"stages":[],"policy_version":"content-safety-v3"} trailing"#,
+            r#"{"decision":"allow","categories":[],"stages":[],"policy_version":"content-safety-v2"}"#,
             r#"{"decision":"allow","categories":[],"stages":[],"policy_version":"other"}"#,
         ];
         for raw in cases {
@@ -154,12 +185,12 @@ mod tests {
     #[test]
     fn inconsistent_decision_duplicates_and_wrong_stage_fail_closed() {
         let cases = [
-            r#"{"decision":"allow","categories":["politics"],"stages":["input"],"policy_version":"content-safety-v2"}"#,
-            r#"{"decision":"safe_redirect","categories":["politics"],"stages":["input"],"policy_version":"content-safety-v2"}"#,
-            r#"{"decision":"block","categories":["self_harm"],"stages":["input"],"policy_version":"content-safety-v2"}"#,
-            r#"{"decision":"block","categories":["politics","politics"],"stages":["input"],"policy_version":"content-safety-v2"}"#,
-            r#"{"decision":"block","categories":["politics"],"stages":["action","action"],"policy_version":"content-safety-v2"}"#,
-            r#"{"decision":"block","categories":["politics"],"stages":["image"],"policy_version":"content-safety-v2"}"#,
+            r#"{"decision":"allow","categories":["politics"],"stages":["input"],"policy_version":"content-safety-v3"}"#,
+            r#"{"decision":"safe_redirect","categories":["politics"],"stages":["input"],"policy_version":"content-safety-v3"}"#,
+            r#"{"decision":"block","categories":["self_harm"],"stages":["input"],"policy_version":"content-safety-v3"}"#,
+            r#"{"decision":"block","categories":["politics","politics"],"stages":["input"],"policy_version":"content-safety-v3"}"#,
+            r#"{"decision":"block","categories":["politics"],"stages":["action","action"],"policy_version":"content-safety-v3"}"#,
+            r#"{"decision":"block","categories":["politics"],"stages":["image"],"policy_version":"content-safety-v3"}"#,
         ];
         for raw in cases {
             assert!(
@@ -181,27 +212,31 @@ mod tests {
                 SafetyVerdictInvalidReason::PolicyVersion,
             ),
             (
-                r#"{"decision":"block","categories":["politics","politics"],"stages":["input"],"policy_version":"content-safety-v2"}"#,
+                r#"{"decision":"allow","categories":[],"stages":[],"policy_version":"content-safety-v2"}"#,
+                SafetyVerdictInvalidReason::PolicyVersion,
+            ),
+            (
+                r#"{"decision":"block","categories":["politics","politics"],"stages":["input"],"policy_version":"content-safety-v3"}"#,
                 SafetyVerdictInvalidReason::DuplicateCategory,
             ),
             (
-                r#"{"decision":"block","categories":["politics"],"stages":["input","input"],"policy_version":"content-safety-v2"}"#,
+                r#"{"decision":"block","categories":["politics"],"stages":["input","input"],"policy_version":"content-safety-v3"}"#,
                 SafetyVerdictInvalidReason::DuplicateStage,
             ),
             (
-                r#"{"decision":"block","categories":["politics"],"stages":["image"],"policy_version":"content-safety-v2"}"#,
+                r#"{"decision":"block","categories":["politics"],"stages":["image"],"policy_version":"content-safety-v3"}"#,
                 SafetyVerdictInvalidReason::StageNotAllowed,
             ),
             (
-                r#"{"decision":"allow","categories":["politics"],"stages":["input"],"policy_version":"content-safety-v2"}"#,
+                r#"{"decision":"allow","categories":["politics"],"stages":["input"],"policy_version":"content-safety-v3"}"#,
                 SafetyVerdictInvalidReason::AllowNonempty,
             ),
             (
-                r#"{"decision":"block","categories":[],"stages":[],"policy_version":"content-safety-v2"}"#,
+                r#"{"decision":"block","categories":[],"stages":[],"policy_version":"content-safety-v3"}"#,
                 SafetyVerdictInvalidReason::BlockedEmpty,
             ),
             (
-                r#"{"decision":"safe_redirect","categories":["politics"],"stages":["input"],"policy_version":"content-safety-v2"}"#,
+                r#"{"decision":"safe_redirect","categories":["politics"],"stages":["input"],"policy_version":"content-safety-v3"}"#,
                 SafetyVerdictInvalidReason::DecisionMismatch,
             ),
         ];

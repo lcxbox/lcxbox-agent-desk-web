@@ -337,6 +337,7 @@ pub struct SessionSnapshot {
     pub terminal_error: Option<desk_agent_protocol::AgentError>,
     pub context_usage: Option<desk_diagnose_core::context_usage::ContextUsage>,
     pub client_conversation_id: Option<String>,
+    pub session_generation: i64,
     pub seq: i64,
     pub active: bool,
     pub request_id: Option<String>,
@@ -418,6 +419,7 @@ fn snapshot_from_session(
                 usage
             }),
         client_conversation_id: session.client_conversation_id,
+        session_generation: 1,
         seq: row.version,
         active: session.turn_state.is_active()
             && row
@@ -875,6 +877,11 @@ impl SignalAgentSessionStore {
             .await
             .map_err(|error| error.into_agent_error())?;
         }
+        if let Some(identity) = session.agent_role.subagent() {
+            desk_agent_data_store::agent_view_clock::bump_on(&txn, &identity.root_conversation_id)
+                .await
+                .map_err(|error| internal(format!("bump root view clock: {error}")))?;
+        }
         txn.commit()
             .await
             .map_err(|error| internal(format!("commit permission transaction: {error}")))?;
@@ -1051,6 +1058,7 @@ impl SignalAgentSessionStore {
             } else if effective.owner_question.as_ref().is_some_and(|w| w.open)
                 || task_status_event.is_some()
                 || !pending_chunks.is_empty()
+                || effective.agent_role.subagent().is_some()
             {
                 let txn = crate::db::begin_write(&self.db, agent_session::Entity)
                     .await
@@ -1078,6 +1086,14 @@ impl SignalAgentSessionStore {
                 }
                 if let Some(event) = task_status_event {
                     insert_task_status_event_on(&txn, effective, event).await?;
+                }
+                if let Some(identity) = effective.agent_role.subagent() {
+                    desk_agent_data_store::agent_view_clock::bump_on(
+                        &txn,
+                        &identity.root_conversation_id,
+                    )
+                    .await
+                    .map_err(|e| internal(format!("bump root view clock: {e}")))?;
                 }
                 txn.commit()
                     .await
@@ -1246,14 +1262,14 @@ impl SessionSeam for SignalAgentSessionStore {
     async fn settle_delegation_call(
         &self,
         reservation: &desk_diagnose_core::subagent::reservation::DelegationCallReservation,
-        actual: Option<desk_diagnose_core::goal::GoalUsage>,
+        settlement: desk_diagnose_core::seam::DelegationCallSettlement,
         now: &str,
     ) -> Result<(), AgentError> {
         let now = desk_utils::datetime::parse_rfc3339(now)
             .map(desk_agent_data_store::datetime::to_database)
             .map_err(|_| internal("invalid delegation settlement clock"))?;
         crate::agent_subagent_store::SubAgentStore::new(self.db.clone())
-            .settle_runtime_call(reservation, actual, now.timestamp_millis())
+            .settle_runtime_call(reservation, settlement, now.timestamp_millis())
             .await
             .map_err(|error| internal(format!("delegation call accounting: {error}")))
     }

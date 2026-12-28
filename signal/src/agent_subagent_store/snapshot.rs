@@ -151,6 +151,7 @@ impl SubAgentStore {
         .await
         .map_err(store_error)?;
         let view = subagent_store::task_view(&task).map_err(store_error)?;
+        desk_agent_data_store::agent_view_clock::bump_on(&txn, root).await?;
         txn.commit().await?;
         Ok(view)
     }
@@ -177,6 +178,7 @@ impl SubAgentStore {
         }
         let now_ms = desk_agent_data_store::datetime::utc_now().timestamp_millis();
         let wait_ends = deletion::delete_subagent_on(&txn, &row, now_ms).await?;
+        desk_agent_data_store::agent_view_clock::bump_on(&txn, root).await?;
         txn.commit().await?;
         if !wait_ends.is_empty() {
             wait_ends.submit(now_ms, crate::model_metrics::runtime::submit);
@@ -201,6 +203,7 @@ impl SubAgentStore {
             .await
             .map_err(store_error)?;
         let summary = summary_on(&txn, &row).await?;
+        desk_agent_data_store::agent_view_clock::bump_on(&txn, root).await?;
         txn.commit().await?;
         Ok(summary)
     }

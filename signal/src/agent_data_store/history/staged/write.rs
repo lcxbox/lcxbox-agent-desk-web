@@ -17,6 +17,7 @@ pub(super) async fn write_on(
     existing_conversation: Option<conversation::Model>,
     existing_binding: Option<binding::Model>,
     policy: &AgentDataPolicy,
+    safety_pending: bool,
 ) -> Result<Written, AdmissionFailure> {
     let recorded = signed(capture.recorded_at_unix_ms)?;
     let expires = signed(prepared.proof.expires_at_unix_ms)?;
@@ -208,6 +209,7 @@ pub(super) async fn write_on(
                 .filter(origin::Column::PolicyJson.eq(&current.policy_json))
                 .filter(origin::Column::AcceptedInputSeq.eq(current.accepted_input_seq))
                 .filter(origin::Column::HistoryAdmitted.eq(current.history_admitted))
+                .filter(origin::Column::SafetyPending.eq(current.safety_pending))
                 .filter(origin::Column::DeletionGeneration.eq(current.deletion_generation))
                 .filter(origin::Column::DeletedAtMs.is_null())
                 .filter(origin::Column::CreatedAtMs.eq(current.created_at_ms))
@@ -228,6 +230,7 @@ pub(super) async fn write_on(
             original_sha256: Set(original_sha256.clone()),
             accepted_input_seq: Set(signed(capture.accepted_input_seq)?),
             history_admitted: Set(true),
+            safety_pending: Set(safety_pending),
             deletion_generation: Set(1),
             deleted_at_ms: Set(None),
             policy_json: Set(source_policy),

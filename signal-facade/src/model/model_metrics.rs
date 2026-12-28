@@ -56,7 +56,6 @@ pub enum MetricRecordKind {
     Attempt,
     Tool,
     Operation,
-    Runtime,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -115,7 +114,6 @@ pub struct MetricsSettings {
     pub compact_row_budget: u32,
     pub rollup_row_budget: u32,
     pub series_per_bucket: u32,
-    pub storage_budget_bytes: String,
 }
 
 impl MetricsSettings {
@@ -132,12 +130,6 @@ impl MetricsSettings {
             compact_row_budget: if manager { 1_000_000 } else { 100_000 },
             rollup_row_budget: if manager { 250_000 } else { 25_000 },
             series_per_bucket: 256,
-            storage_budget_bytes: if manager {
-                2_147_483_648u64
-            } else {
-                268_435_456u64
-            }
-            .to_string(),
         }
     }
 
@@ -146,14 +138,9 @@ impl MetricsSettings {
             .revision
             .parse::<i64>()
             .map_err(|_| "invalid revision")?;
-        let bytes = self
-            .storage_budget_bytes
-            .parse::<u64>()
-            .map_err(|_| "invalid storage budget")?;
         if revision <= 0
             || revision == i64::MAX
             || self.revision != revision.to_string()
-            || self.storage_budget_bytes != bytes.to_string()
             || !(1..=90).contains(&self.detail_days)
             || !(1..=30).contains(&self.five_minute_days)
             || !(1..=365).contains(&self.hourly_days)
@@ -168,7 +155,6 @@ impl MetricsSettings {
             || self.compact_row_budget > 5_000_000
             || !(1_000..=1_000_000).contains(&self.rollup_row_budget)
             || !(16..=1_024).contains(&self.series_per_bucket)
-            || !(16_777_216..=17_179_869_184).contains(&bytes)
         {
             return Err("metrics settings are outside the supported bounds");
         }
@@ -246,13 +232,8 @@ impl MetricsStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct MetricsStorage {
-    /// Conservative quota charge, separate from physical database allocation.
-    pub charged_bytes: String,
-    pub budget_bytes: String,
-    pub reserved_bytes: String,
     pub physical_allocated_bytes: Option<String>,
     pub physical_sampled_at: Option<String>,
-    pub cleanup_active: bool,
     pub rows: Vec<MetricsStorageRows>,
     pub trimmed_details: String,
     pub dropped_pending_events: String,
@@ -643,7 +624,7 @@ mod tests {
         settings.mutable_days = 8;
         assert!(settings.validate().is_err());
         settings.mutable_days = 7;
-        settings.storage_budget_bytes = "-1".into();
+        settings.series_per_bucket = 15;
         assert!(settings.validate().is_err());
     }
 }

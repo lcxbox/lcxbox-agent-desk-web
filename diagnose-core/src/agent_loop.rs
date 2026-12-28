@@ -47,8 +47,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
 use crate::content_safety::{
-    ContentSafetyMode, SafetyImage, SafetyModelTurn, SafetyToolCall, content_blocked_error,
-    normalize_safety_error, refusal_placeholder_for,
+    ContentSafetyMode, SafetyImage, SafetyModelTurn, SafetyToolCall,
+    build_retracted_placeholder_message, content_blocked_error, normalize_safety_error,
 };
 use desk_agent_protocol::{AgentError, AgentErrorKind};
 
@@ -793,6 +793,12 @@ async fn drive_claimed_inner(
     // Run the loop. A concurrently appended user follow-up advances the durable
     // input revision and fences this owner even if cancellation of the provider
     // request is best-effort.
+    let claimed_input_seq = session.latest_input_seq;
+    let entry_pending_message_id = if newer_user_inputs_after_request == 0 {
+        phases::active_pending_input_permit(&session).map(|permit| permit.message_id)
+    } else {
+        None
+    };
     let mut last_policy_key: Option<crate::model_context::ContextPolicyKey> = None;
     let result = if newer_user_inputs_after_request > 0 {
         // This request lost the pre-claim race: its durable message is already
@@ -816,9 +822,12 @@ async fn drive_claimed_inner(
         )
         .await
     };
-    let explicit_final_answer_committed = matches!(&result, Ok(LoopOutcome::Answered(_)))
-        && session.has_explicit_final_answer_in_turn(&turn_id);
-    if !explicit_final_answer_committed
+    let committed_answer = matches!(&result, Ok(LoopOutcome::Answered(_)))
+        && (session.has_explicit_final_answer_in_turn(&turn_id)
+            || deps
+                .session_seam
+                .has_staged_output_review_for_turn(&turn_id));
+    if !committed_answer
         && let Some(outcome) =
             settle_if_superseded(deps, &session, sink, &mut pending_wait_ends).await?
     {
@@ -959,6 +968,50 @@ async fn drive_claimed_inner(
             }
         }
     }
+    let mut retracted_pending_input = false;
+    if let Some(pending_id) = entry_pending_message_id.as_deref() {
+        if let Some(permit) = phases::active_pending_input_permit(&session)
+            && permit.message_id == pending_id
+        {
+            if let Err(error) = deps
+                .session_seam
+                .reconcile_pending_input_before_terminal(&mut session, &permit)
+                .await
+            {
+                log::warn!(
+                    "reconcile_pending_input_before_terminal failed for {}: {}",
+                    permit.message_id,
+                    error.message
+                );
+            }
+            if let Some(msg) = session
+                .conversation
+                .iter_mut()
+                .find(|message| message.message_id == permit.message_id)
+                && msg.safety_review_status == Some(crate::chat::MessageSafetyReviewStatus::Pending)
+            {
+                crate::content_safety::retract_message_in_place(
+                    msg,
+                    crate::chat::SafetyRetractionKind::SafetyUnavailable,
+                );
+            }
+        }
+        retracted_pending_input = session
+            .conversation
+            .iter()
+            .find(|message| message.message_id == pending_id)
+            .is_some_and(|message| {
+                matches!(
+                    message.safety_review_status,
+                    Some(crate::chat::MessageSafetyReviewStatus::Retracted(_))
+                )
+            });
+    }
+    let terminal = if retracted_pending_input && terminal == TurnState::Failed {
+        TurnState::Idle
+    } else {
+        terminal
+    };
     session.finish_turn(terminal, settled_at.clone());
 
     session.terminal_permission_request_id = match &result {
@@ -972,7 +1025,11 @@ async fn drive_claimed_inner(
     }
     session.terminal_error = scheduled_error.or_else(|| settled_terminal_error(&result));
     if terminal == TurnState::Idle && !matches!(&result, Ok(LoopOutcome::Superseded { .. })) {
-        session.handled_input_seq = session.latest_input_seq;
+        if retracted_pending_input {
+            session.handled_input_seq = session.handled_input_seq.max(claimed_input_seq);
+        } else {
+            session.handled_input_seq = session.latest_input_seq;
+        }
     }
     crate::image_input::strip_session_images(&mut session.conversation);
     crate::visual_evidence::strip_previews(&mut session.visual_evidence);
@@ -1068,7 +1125,7 @@ async fn drive_claimed_inner(
         flush_pending_wait_ends(deps, &session, &mut pending_wait_ends);
     }
     if save.is_err() {
-        if explicit_final_answer_committed
+        if committed_answer
             && input_revision_advanced(deps, &session).await?.is_some()
             && deps
                 .session_seam
@@ -1078,7 +1135,7 @@ async fn drive_claimed_inner(
             flush_pending_wait_ends(deps, &session, &mut pending_wait_ends);
             return result;
         }
-        if !explicit_final_answer_committed
+        if !committed_answer
             && let Some(outcome) =
                 settle_if_superseded(deps, &session, sink, &mut pending_wait_ends).await?
         {
@@ -1600,12 +1657,14 @@ fn append_refusal_placeholder<F: FnMut() -> String>(
     mint: &mut F,
     decision: ContentSafetyDecision,
 ) {
-    if let Some(text) = refusal_placeholder_for(decision) {
-        session.conversation.push(ChatMessage::text(
-            mint(),
-            crate::chat::ChatRole::Assistant,
-            text,
-        ));
+    if let Some(kind) = crate::chat::SafetyRetractionKind::from_decision(decision) {
+        session
+            .conversation
+            .push(build_retracted_placeholder_message(
+                mint(),
+                crate::chat::ChatRole::Assistant,
+                kind,
+            ));
     }
 }
 
@@ -1892,6 +1951,17 @@ pub(super) struct PreparedContextView {
     pub preparation: Option<crate::model_preparation::ModelRequestPreparation>,
 }
 
+pub(super) enum SpeculativeAbortOutcome {
+    Rejected { decision: ContentSafetyDecision },
+    Unavailable(AgentError),
+}
+
+pub(super) enum PrepareContextResult {
+    Ready(Box<PreparedContextView>),
+    Retry,
+    Aborted(SpeculativeAbortOutcome),
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn prepare_model_context(
     deps: &LoopDeps<'_>,
@@ -1904,7 +1974,7 @@ async fn prepare_model_context(
     template: &ModelRequest,
     unavailable_attachment_ids: &std::collections::BTreeSet<String>,
     sink: &mut dyn TurnSink,
-) -> Result<Option<PreparedContextView>, AgentError> {
+) -> Result<PrepareContextResult, AgentError> {
     let mut planning_policy = pinned_context.clone();
     let options = deps.model.context_planning_options();
     let mut last_over_budget: Option<crate::model_preparation::ModelRequestPreparation> = None;
@@ -1922,7 +1992,7 @@ async fn prepare_model_context(
         .await?;
         // This is an ephemeral exact-result view, not a replacement history
         // checkpoint. The assembled request below still enforces the byte cap.
-        return Ok(Some(PreparedContextView {
+        return Ok(PrepareContextResult::Ready(Box::new(PreparedContextView {
             view: crate::model_context::ModelContextView {
                 tools: Default::default(),
                 notice_kind: None,
@@ -1933,7 +2003,7 @@ async fn prepare_model_context(
             },
             assembled: None,
             preparation: None,
-        }));
+        })));
     }
     if let Some(base) = template
         .timing
@@ -2260,11 +2330,11 @@ async fn prepare_model_context(
                     sink.on_context_adjusted(turn_id, kind);
                 }
                 *pinned_context = planning_policy.clone();
-                return Ok(Some(PreparedContextView {
+                return Ok(PrepareContextResult::Ready(Box::new(PreparedContextView {
                     view: ready.view,
                     assembled: reused_assembled,
                     preparation: reused_preparation,
-                }));
+                })));
             }
             crate::model_context::ContextBuildPlan::NeedsFloorReconciliation(plan) => {
                 let previous_state = session.model_context_state.clone();
@@ -2309,7 +2379,24 @@ async fn prepare_model_context(
                     && release_for_pressure(&mut session.conversation, &protection, floor) > 0
                 {
                     *pressure_release_step = Some(session.current_turn_steps);
-                    return Ok(None);
+                    return Ok(PrepareContextResult::Retry);
+                }
+                if let Some(permit) = phases::active_pending_input_permit(session) {
+                    match deps.model.ensure_pending_input_reviewed(&permit).await? {
+                        crate::content_safety::SpeculativeInputOutcome::Allowed => {
+                            phases::clear_pending_safety_status(session, &permit.message_id);
+                        }
+                        crate::content_safety::SpeculativeInputOutcome::Rejected { decision } => {
+                            return Ok(PrepareContextResult::Aborted(
+                                SpeculativeAbortOutcome::Rejected { decision },
+                            ));
+                        }
+                        crate::content_safety::SpeculativeInputOutcome::Unavailable(err) => {
+                            return Ok(PrepareContextResult::Aborted(
+                                SpeculativeAbortOutcome::Unavailable(err),
+                            ));
+                        }
+                    }
                 }
                 template.timing.step("compression");
                 crate::future::phase(|| {
@@ -2329,10 +2416,10 @@ async fn prepare_model_context(
                     )
                 })
                 .await?;
-                // Return `Ok(None)` so the iteration re-enters cleanly with the
+                // Return `Retry` so the iteration re-enters cleanly with the
                 // committed checkpoint, updated tool exposure (`load_conversation_history`),
                 // fresh `work_state`, and optional `current_memories`.
-                return Ok(None);
+                return Ok(PrepareContextResult::Retry);
             }
         }
     }

@@ -6,7 +6,7 @@ use desk_agent_protocol::content_safety::{
 };
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AiAgentTurnOrigin {
     User,
@@ -15,7 +15,7 @@ pub enum AiAgentTurnOrigin {
     WorkCompletion,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AiAgentTurnOutcome {
     Answered,
@@ -33,7 +33,7 @@ pub enum AiAgentTurnOutcome {
     Failed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AiAgentProviderFamily {
     Browser,
@@ -45,7 +45,7 @@ pub enum AiAgentProviderFamily {
     ApplicationLaunch,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AiAgentProviderCompletion {
     Verified,
@@ -56,7 +56,7 @@ pub enum AiAgentProviderCompletion {
     StaleReceipt,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AiAgentProviderCancel {
     Requested,
@@ -64,7 +64,7 @@ pub enum AiAgentProviderCancel {
     AlreadyTerminal,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AiAgentPermissionDecision {
     Approved,
@@ -77,7 +77,7 @@ pub enum AiAgentPermissionDecision {
     RevokeReplay,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContentSafetyProviderFamily {
     OpenAiCompatible,
@@ -86,7 +86,7 @@ pub enum ContentSafetyProviderFamily {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContentSafetyFailureKind {
     Config,
@@ -103,7 +103,7 @@ pub enum ContentSafetyFailureKind {
     Release,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RuntimeDefinition {
     #[serde(rename = "action_log.persist_failure")]
     ActionLogPersistFailure,
@@ -451,7 +451,7 @@ pub enum RuntimeQuantity {
     SafetyPolitics,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EstimatorClass {
     AsciiDominant,
@@ -460,13 +460,13 @@ pub enum EstimatorClass {
     Other,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EstimatorVersion {
     EstimatedTokensV1,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CompressionFailure {
     InputTooLarge,
@@ -484,7 +484,7 @@ pub enum CompressionFailure {
     AttemptExhausted,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeLabels {
     pub origin: Option<Origin>,

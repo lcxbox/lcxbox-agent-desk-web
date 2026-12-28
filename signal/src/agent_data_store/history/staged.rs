@@ -10,6 +10,7 @@ mod write;
 pub(crate) struct CaptureRequest<'a> {
     pub capture: &'a HistoryCapture<'a>,
     pub omit_policy: bool,
+    pub safety_pending: bool,
 }
 
 struct Inspection {
@@ -35,6 +36,7 @@ enum Unit<'a> {
         capture: &'a HistoryCapture<'a>,
         prepared: Box<PreparedHistoryCapture>,
         inspected: Box<Inspection>,
+        safety_pending: bool,
     },
     Gap {
         capture: &'a HistoryCapture<'a>,
@@ -69,6 +71,7 @@ pub(crate) async fn prepare_many_on<'db, 'source>(
         .map(|capture| CaptureRequest {
             capture,
             omit_policy: false,
+            safety_pending: false,
         })
         .collect::<Vec<_>>();
     prepare_requests_on(db, &requests, policy).await
@@ -183,6 +186,7 @@ pub(crate) async fn prepare_requests_on<'db, 'source>(
             capture,
             prepared,
             inspected,
+            safety_pending: request.safety_pending,
         });
     }
     Ok(Box::new(PendingHistoryBatch {
@@ -205,7 +209,7 @@ impl PendingHistoryBatch<'_, '_> {
         } = *self;
         let mut outcomes = Vec::with_capacity(units.len());
         for unit in units {
-            let (capture, prepared, inspected) = match unit {
+            let (capture, prepared, inspected, safety_pending) = match unit {
                 Unit::Gap {
                     capture,
                     reason,
@@ -223,7 +227,8 @@ impl PendingHistoryBatch<'_, '_> {
                     capture,
                     prepared,
                     inspected,
-                } => (capture, prepared, inspected),
+                    safety_pending,
+                } => (capture, prepared, inspected, safety_pending),
             };
             if inspected.new_parts.is_empty() {
                 let ids = inspected.existing_ids.iter().flatten().copied().collect();
@@ -256,6 +261,7 @@ impl PendingHistoryBatch<'_, '_> {
                     conversation,
                     binding,
                     &policy,
+                    safety_pending,
                 )
             })
             .await;

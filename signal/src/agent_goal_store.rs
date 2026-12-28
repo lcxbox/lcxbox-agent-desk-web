@@ -1345,6 +1345,7 @@ pub async fn defer_start(
     if changed.rows_affected != 1 {
         return Ok(None);
     }
+    desk_agent_data_store::agent_view_clock::bump_on(&txn, &expected.conversation_id).await?;
     txn.commit().await?;
     Ok(Some(goal))
 }
@@ -1818,6 +1819,7 @@ async fn mutate_budget(
     {
         return Err(invalid());
     }
+    desk_agent_data_store::agent_view_clock::bump_on(&txn, &session.conversation_id).await?;
     txn.commit().await?;
     Ok(true)
 }

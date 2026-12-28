@@ -4204,3 +4204,1071 @@ it('keeps conversationKey stable when ensureConversation materializes a new conv
         unmount();
     }
 });
+
+it('updates same-seq dynamic fields by request order and resets atomically on sessionGeneration advance', async () => {
+    localStorage.setItem('ai-agent-conversation:gen-desk', 'conv-gen');
+    let resolveDelayedOld!: (value: unknown) => void;
+    let callIndex = 0;
+    const baseSnapshot = {
+        ...snapshotFields,
+        sessionId: 'session-1',
+        sessionGeneration: 1,
+        seq: 5,
+        active: true,
+        inputRevision: 3,
+        latestInputSeq: 1,
+        handledInputSeq: 1,
+        messages: [{ id: 'm-old', role: 'assistant', text: 'old answer', citationsIncomplete: false }],
+    };
+    const fetchMock = vi.fn((url: string) => {
+        if (url.includes('/ai-agent-session/requests?')) {
+            return Promise.resolve({ ok: true, json: async () => ({ success: true, data: { sessionId: 'session-1', items: [] } }) });
+        }
+        callIndex += 1;
+        if (callIndex === 1) {
+            return Promise.resolve({ ok: true, json: async () => ({ success: true, data: baseSnapshot }) });
+        }
+        if (callIndex === 2) {
+            return new Promise(resolve => { resolveDelayedOld = resolve; });
+        }
+        return Promise.resolve({
+            ok: true,
+            json: async () => ({
+                success: true,
+                data: {
+                    ...baseSnapshot,
+                    active: false,
+                    commandTasks: [{
+                        deviceId: 'dev-1',
+                        taskId: 'cmd-1',
+                        callId: 'call-1',
+                        executionGeneration: 'exec-1',
+                        state: 'done',
+                        updatedAt: '2026-12-27T00:00:00Z',
+                    }],
+                    messages: [{ id: 'm-old', role: 'assistant', text: 'old answer', citationsIncomplete: true }],
+                },
+            }),
+        });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const { result, unmount } = renderHook(() => useAiAgentChat({
+        deskId: 'gen-desk',
+        conversationStorageScope: 'gen-desk',
+        subscribe: () => () => {},
+        sendMessage: () => 'req-gen',
+    }));
+    try {
+        await waitFor(() => expect(result.current.messages.map(m => m.id)).toEqual(['m-old']));
+        expect(result.current.turnRunning).toBe(true);
+
+        let pOld!: Promise<unknown>;
+        let pNew!: Promise<unknown>;
+        await act(async () => {
+            pOld = result.current.refreshSnapshot();
+            pNew = result.current.refreshSnapshot();
+            await pNew;
+        });
+        expect(result.current.turnRunning).toBe(false);
+        expect(result.current.commandTasks).toHaveLength(1);
+        expect(result.current.messages[0]?.citationsIncomplete).toBe(true);
+        // Resolve older same-seq request out of order; it must not overwrite the newer order.
+        await act(async () => {
+            resolveDelayedOld({ ok: true, json: async () => ({ success: true, data: baseSnapshot }) });
+            await pOld;
+        });
+        expect(result.current.turnRunning).toBe(false);
+        expect(result.current.commandTasks).toHaveLength(1);
+        expect(result.current.messages[0]?.citationsIncomplete).toBe(true);
+
+        // Higher sessionGeneration resets history/steering even when inputRevision drops to 0.
+        fetchMock.mockImplementationOnce(() => Promise.resolve({
+            ok: true,
+            json: async () => ({
+                success: true,
+                data: {
+                    ...baseSnapshot,
+                    sessionGeneration: 2,
+                    seq: 6,
+                    active: false,
+                    inputRevision: 0,
+                    messages: [{ id: 'm-new', role: 'assistant', text: 'fresh gen 2' }],
+                    commandTasks: [],
+                },
+            }),
+        })).mockImplementationOnce(() => Promise.resolve({
+            ok: true,
+            json: async () => ({
+                success: true,
+                data: {
+                    ...baseSnapshot,
+                    sessionGeneration: 1,
+                    seq: 99,
+                    messages: [{ id: 'm-stale', role: 'assistant', text: 'stale gen 1' }],
+                },
+            }),
+        }));
+        await act(async () => { await result.current.refreshSnapshot(); });
+        expect(result.current.messages.map(m => m.id)).toEqual(['m-new']);
+        expect(result.current.commandTasks).toHaveLength(0);
+        // Stale lower generation arriving later must be ignored even with a higher seq.
+        await act(async () => { await result.current.refreshSnapshot(); });
+        expect(result.current.messages.map(m => m.id)).toEqual(['m-new']);
+    } finally {
+        unmount();
+    }
+});
+
+describe('reasoning draft state machine and resync guards', () => {
+    function setupDraftTest(deskId = 'desk-draft') {
+        let subscriber: SignalingSubscriber | null = null;
+        const snapshotResolvers: Array<{ url: string; resolve: (value: unknown) => void }> = [];
+        const sendMessage = vi.fn((_type: number, _payload: unknown, _to?: string, id?: string) => id!);
+        vi.stubGlobal('fetch', vi.fn((url: string) => {
+            if (url.includes('/requests?')) {
+                return Promise.resolve({ ok: true, json: async () => ({ data: { sessionId: 's1', items: [] } }) });
+            }
+            return new Promise(resolve => {
+                snapshotResolvers.push({ url, resolve });
+            });
+        }));
+        const rendered = renderHook(() => useAiAgentChat({
+            deskId,
+            subscribe: handler => { subscriber = handler; return () => { subscriber = null; }; },
+            sendMessage,
+        }));
+        const startTurn = (question = 'Diagnose issue') => {
+            act(() => { expect(rendered.result.current.start(question)).toBe(true); });
+            const requestId = sendMessage.mock.calls.at(-1)![3]!;
+            const userId = (sendMessage.mock.calls.at(-1)![1] as { client_message_id: string }).client_message_id;
+            const emit = (seq: number, data: Record<string, unknown>) => act(() => subscriber?.({
+                request_id: requestId,
+                signaling_type: data.status === 'accepted'
+                    ? SIGNALING_TYPE_CODE_AI_AGENT_UPDATED
+                    : SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED,
+                signaling_data: { request_id: requestId, seq, ...data },
+            }));
+            return { requestId, userId, emit };
+        };
+        const resolveSnapshots = async (body: Record<string, unknown>) => {
+            await act(async () => {
+                for (const item of snapshotResolvers.splice(0)) {
+                    item.resolve({ ok: true, json: async () => ({ data: { ...snapshotFields, sessionId: 's1', ...body } }) });
+                }
+            });
+        };
+        const resolveNextSnapshot = async (body: Record<string, unknown>) => {
+            await act(async () => {
+                snapshotResolvers.shift()?.resolve({
+                    ok: true,
+                    json: async () => ({ data: { ...snapshotFields, sessionId: 's1', ...body } }),
+                });
+            });
+        };
+        return { ...rendered, snapshotResolvers, startTurn, resolveSnapshots, resolveNextSnapshot };
+    }
+
+    it('accumulates reasoning and text in the same step and clears atomically on committed snapshot including reasoning-only tool turns', async () => {
+        const { result, unmount, startTurn, resolveSnapshots } = setupDraftTest('desk-draft-commit');
+        try {
+            const { requestId, userId, emit } = startTurn();
+            emit(0, { kind: 'status', status: 'accepted' });
+            emit(1, { kind: 'reasoning_partial', model_step_id: 1, partial_summary: 'Checking ' });
+            emit(2, { kind: 'reasoning_partial', model_step_id: 1, partial_summary: 'logs.' });
+            expect(result.current.reasoningPartial).toBe('Checking logs.');
+            expect(result.current.draftState).toEqual({ kind: 'streaming', stepId: 1 });
+
+            // Text arriving in the same step preserves reasoning.
+            emit(3, { kind: 'partial', model_step_id: 1, partial_summary: 'Found error.' });
+            expect(result.current.reasoningPartial).toBe('Checking logs.');
+            expect(result.current.partial).toBe('Found error.');
+
+            emit(4, { kind: 'partial_committed', model_step_id: 1 });
+            expect(result.current.draftState.kind).toBe('awaiting_snapshot');
+            expect(result.current.reasoningPartial).toBe('Checking logs.');
+            expect(result.current.partial).toBe('Found error.');
+
+            await resolveSnapshots({
+                seq: 1,
+                active: true,
+                requestId,
+                messages: [
+                    { id: userId, role: 'user', text: 'Diagnose issue' },
+                    { id: 'a1', role: 'assistant', text: 'Found error.', reasoning: 'Checking logs.' },
+                ],
+            });
+            await resolveSnapshots({
+                seq: 1,
+                active: true,
+                requestId,
+                messages: [
+                    { id: userId, role: 'user', text: 'Diagnose issue' },
+                    { id: 'a1', role: 'assistant', text: 'Found error.', reasoning: 'Checking logs.' },
+                ],
+            });
+            expect(result.current.partial).toBe('');
+            expect(result.current.reasoningPartial).toBe('');
+            expect(result.current.draftState).toEqual({ kind: 'idle' });
+
+            // Reasoning-only tool turn committed with empty text clears reasoning atomically via exact match even before a newer order completes.
+            emit(5, { kind: 'reasoning_partial', model_step_id: 2, partial_summary: 'Inspecting port list.' });
+            expect(result.current.reasoningPartial).toBe('Inspecting port list.');
+            expect(result.current.partial).toBe('');
+            expect(result.current.draftState).toEqual({ kind: 'streaming', stepId: 2 });
+
+            act(() => { result.current.refreshSnapshot(); });
+            expect(result.current.draftState).toEqual({ kind: 'streaming', stepId: 2 });
+            await resolveSnapshots({
+                seq: 2,
+                active: true,
+                requestId,
+                messages: [
+                    { id: userId, role: 'user', text: 'Diagnose issue' },
+                    { id: 'a1', role: 'assistant', text: 'Found error.', reasoning: 'Checking logs.' },
+                    {
+                        id: 'a2',
+                        role: 'assistant',
+                        text: '',
+                        reasoning: 'Inspecting port list.',
+                        toolCalls: [{ id: 'call-1', name: 'system_list_network_ports', argumentsJson: '{}' }],
+                    },
+                ],
+            });
+            expect(result.current.reasoningPartial).toBe('');
+            expect(result.current.partial).toBe('');
+            expect(result.current.draftState).toEqual({ kind: 'idle' });
+        } finally {
+            unmount();
+        }
+    });
+
+    it('clears only uncommitted drafts on partial_discarded and streams subsequent step cleanly', async () => {
+        const { result, unmount, startTurn, resolveSnapshots } = setupDraftTest('desk-draft-discard');
+        try {
+            const { requestId, userId, emit } = startTurn();
+            emit(0, { kind: 'status', status: 'accepted' });
+            emit(1, { kind: 'reasoning_partial', model_step_id: 1, partial_summary: 'Abandoned thought' });
+            emit(2, { kind: 'partial', model_step_id: 1, partial_summary: 'Abandoned text' });
+            emit(3, { kind: 'partial_discarded', model_step_id: 1 });
+            expect(result.current.partial).toBe('');
+            expect(result.current.reasoningPartial).toBe('');
+            expect(result.current.draftState).toEqual({ kind: 'idle' });
+            expect(result.current.error).toBeNull();
+            expect(result.current.turnRunning).toBe(true);
+
+            // Subsequent step streams cleanly without contaminating history.
+            emit(4, { kind: 'reasoning_partial', model_step_id: 2, partial_summary: 'Fresh thought' });
+            emit(5, { kind: 'partial', model_step_id: 2, partial_summary: 'Fresh answer' });
+            expect(result.current.reasoningPartial).toBe('Fresh thought');
+            expect(result.current.partial).toBe('Fresh answer');
+            expect(result.current.draftState).toEqual({ kind: 'streaming', stepId: 2 });
+
+            emit(6, { kind: 'partial_committed', model_step_id: 2 });
+            await resolveSnapshots({
+                seq: 1,
+                active: false,
+                requestId,
+                messages: [
+                    { id: userId, role: 'user', text: 'Diagnose issue' },
+                    { id: 'a2', role: 'assistant', text: 'Fresh answer', reasoning: 'Fresh thought' },
+                ],
+            });
+            expect(result.current.messages.map(m => m.text)).toEqual(['Diagnose issue', 'Fresh answer']);
+            expect(result.current.partial).toBe('');
+            expect(result.current.reasoningPartial).toBe('');
+        } finally {
+            unmount();
+        }
+    });
+
+    it('enters resyncing and drops drafts on seq gap after lost partial_committed with same or missing model_step_id', async () => {
+        const { result, unmount, snapshotResolvers, startTurn, resolveNextSnapshot } = setupDraftTest('desk-draft-t11-commit');
+        try {
+            const { requestId, userId, emit } = startTurn();
+            emit(0, { kind: 'status', status: 'accepted' });
+            emit(1, { kind: 'reasoning_partial', model_step_id: 1, partial_summary: 'Step 1 thought' });
+            emit(2, { kind: 'partial', model_step_id: 1, partial_summary: 'Step 1 text' });
+
+            // Simulate dropped seq 3 (partial_committed), then seq 4 partial with same model_step_id.
+            emit(4, { kind: 'partial', model_step_id: 1, partial_summary: 'Stale suffix' });
+            expect(result.current.partial).toBe('');
+            expect(result.current.reasoningPartial).toBe('');
+            expect(result.current.draftState).toEqual({ kind: 'resyncing', minStepId: 1 });
+            expect(snapshotResolvers.length).toBeGreaterThanOrEqual(1);
+
+            // Subsequent same-step or step-less deltas must stay suppressed while resyncing.
+            emit(5, { kind: 'reasoning_partial', partial_summary: 'Must not appear' });
+            emit(6, { kind: 'partial', model_step_id: 1, partial_summary: 'Also blocked' });
+            expect(result.current.partial).toBe('');
+            expect(result.current.reasoningPartial).toBe('');
+            expect(result.current.draftState).toEqual({ kind: 'resyncing', minStepId: 1 });
+
+            // Authoritative advancing snapshot exits resyncing.
+            await resolveNextSnapshot({
+                seq: 1,
+                active: true,
+                requestId,
+                messages: [
+                    { id: userId, role: 'user', text: 'Diagnose issue' },
+                    { id: 'a1', role: 'assistant', text: 'Step 1 text', reasoning: 'Step 1 thought' },
+                ],
+            });
+            expect(result.current.draftState).toEqual({ kind: 'idle' });
+            expect(result.current.partial).toBe('');
+            expect(result.current.reasoningPartial).toBe('');
+        } finally {
+            unmount();
+        }
+    });
+
+    it('clears old draft and displays only the newer step when a seq gap follows a lost partial_discarded', async () => {
+        const { result, unmount, snapshotResolvers, startTurn } = setupDraftTest('desk-draft-t11-discard');
+        try {
+            const { emit } = startTurn();
+            emit(0, { kind: 'status', status: 'accepted' });
+            emit(1, { kind: 'reasoning_partial', model_step_id: 1, partial_summary: 'Old thought' });
+            emit(2, { kind: 'partial', model_step_id: 1, partial_summary: 'Old text' });
+
+            // Dropped seq 3 (partial_discarded for step 1), jumped directly to step 2 partial.
+            emit(4, { kind: 'partial', model_step_id: 2, partial_summary: 'New step answer' });
+            expect(result.current.partial).toBe('New step answer');
+            expect(result.current.reasoningPartial).toBe('');
+            expect(result.current.draftState).toEqual({ kind: 'streaming', stepId: 2 });
+            expect(snapshotResolvers.length).toBeGreaterThanOrEqual(1);
+        } finally {
+            unmount();
+        }
+    });
+
+    it('allows terminal retracted frames to bypass seq gap and resyncing guards', async () => {
+        const { result, unmount, startTurn } = setupDraftTest('desk-draft-t11-retracted');
+        try {
+            const { emit } = startTurn();
+            emit(0, { kind: 'status', status: 'accepted' });
+            emit(1, { kind: 'reasoning_partial', model_step_id: 1, partial_summary: 'Secret draft' });
+            emit(2, { kind: 'partial', model_step_id: 1, partial_summary: 'Partial answer' });
+
+            // Force resyncing via seq gap first.
+            emit(4, { kind: 'partial', model_step_id: 1, partial_summary: 'Blocked' });
+            expect(result.current.draftState).toEqual({ kind: 'resyncing', minStepId: 1 });
+
+            // Terminal retracted with another seq gap must bypass both guards.
+            emit(7, { kind: 'retracted', error: { message: 'Turn retracted.' } });
+            expect(result.current.partial).toBe('');
+            expect(result.current.reasoningPartial).toBe('');
+            expect(result.current.draftState).toEqual({ kind: 'idle' });
+            expect(result.current.status).toBe('error');
+            expect(result.current.turnRunning).toBe(false);
+            expect(result.current.error).toBe('Turn retracted.');
+        } finally {
+            unmount();
+        }
+    });
+
+    it('clears text and reasoning drafts when polling observes an inactive snapshot after a lost retracted frame', async () => {
+        vi.useFakeTimers();
+        const { result, unmount, startTurn, resolveSnapshots } = setupDraftTest('desk-draft-t11-lost-retracted');
+        try {
+            const { userId, emit } = startTurn();
+            emit(0, { kind: 'status', status: 'accepted' });
+            emit(1, { kind: 'reasoning_partial', model_step_id: 1, partial_summary: 'Lingering thought' });
+            emit(2, { kind: 'partial', model_step_id: 1, partial_summary: 'Lingering text' });
+            expect(result.current.reasoningPartial).toBe('Lingering thought');
+            expect(result.current.partial).toBe('Lingering text');
+
+            // No terminal retracted event arrives; polling resolves an inactive snapshot matching the request.
+            await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+            await resolveSnapshots({
+                seq: 2,
+                active: false,
+                requestId: null,
+                messages: [{ id: userId, role: 'user', text: 'Diagnose issue' }],
+            });
+            expect(result.current.partial).toBe('');
+            expect(result.current.reasoningPartial).toBe('');
+            expect(result.current.draftState).toEqual({ kind: 'idle' });
+            expect(result.current.turnRunning).toBe(false);
+        } finally {
+            unmount();
+            vi.useRealTimers();
+        }
+    });
+});
+
+describe('safety retraction and pending safety review', () => {
+    const baseDigests = (messagesDigest = 'msg-v1') => ({
+        messages: messagesDigest,
+        commandTasks: 'cmd-v1',
+        permissionRequests: 'perm-v1',
+        capabilityGrants: 'grant-v1',
+        skillProposals: 'skill-v1',
+    });
+
+    function setupSafetyTest(deskId: string) {
+        localStorage.setItem(`ai-agent-conversation:${deskId}`, `conv-${deskId}`);
+        let subscriber: SignalingSubscriber | null = null;
+        const snapshotRequests: Array<{ url: string; resolve: (value: unknown) => void; reject: (reason?: unknown) => void }> = [];
+        const sendMessage = vi.fn((_type: number, _payload: unknown, _to?: string, id?: string) => id!);
+        vi.stubGlobal('fetch', vi.fn((url: string) => {
+            if (url.includes('/requests?')) {
+                return Promise.resolve({ ok: true, json: async () => ({ success: true, data: { sessionId: 's1', items: [] } }) });
+            }
+            return new Promise((resolve, reject) => {
+                snapshotRequests.push({ url, resolve, reject });
+            });
+        }));
+        const rendered = renderHook(() => useAiAgentChat({
+            deskId,
+            subscribe: handler => { subscriber = handler; return () => { subscriber = null; }; },
+            sendMessage,
+        }));
+        const emitFrame = (signaling_type: number, request_id: string, signaling_data: Record<string, unknown>) =>
+            act(() => subscriber?.({ request_id, signaling_type, signaling_data }));
+        const resolveRequest = async (index: number, body: Record<string, unknown>) => {
+            const req = snapshotRequests[index];
+            expect(req).toBeDefined();
+            await act(async () => {
+                req.resolve({ ok: true, json: async () => ({ success: true, data: { ...snapshotFields, sessionId: 's1', ...body } }) });
+            });
+        };
+        const resolveLatest = async (body: Record<string, unknown>) => {
+            const req = snapshotRequests.at(-1);
+            expect(req).toBeDefined();
+            await act(async () => {
+                req!.resolve({ ok: true, json: async () => ({ success: true, data: { ...snapshotFields, sessionId: 's1', ...body } }) });
+            });
+        };
+        const cleanup = () => {
+            rendered.unmount();
+            localStorage.removeItem(`ai-agent-conversation:${deskId}`);
+        };
+        return { ...rendered, snapshotRequests, sendMessage, emitFrame, resolveRequest, resolveLatest, cleanup };
+    }
+
+    it('short-circuits MessageRetracted on a settled request with seq 0, clears the message without touching active drafts, and blocks in-flight stale snapshots', async () => {
+        const chat = setupSafetyTest('safety-short-circuit');
+        try {
+            const citation = { answer_message_id: 'old-msg', answer_revision: 1, source_id: 'src-1', source_revision: 1 };
+            await chat.resolveLatest({
+                seq: 1,
+                active: false,
+                requestId: 'old-req',
+                pendingSafetyReview: true,
+                pendingSafetyMessageIds: ['old-msg'],
+                safetyRetractionRevision: 0,
+                sectionDigests: baseDigests('msg-v1'),
+                messages: [{
+                    id: 'old-msg',
+                    role: 'assistant',
+                    text: 'Unsafe original text',
+                    reasoning: 'Unsafe reasoning',
+                    citations: [citation],
+                    citationsIncomplete: true,
+                }],
+            });
+            expect(chat.result.current.pendingSafetyReview).toBe(true);
+            expect(chat.result.current.messages[0]?.text).toBe('Unsafe original text');
+
+            // Start a newer turn and stream a draft on model_step_id 2.
+            act(() => { expect(chat.result.current.start('Follow-up question')).toBe(true); });
+            const newReq = chat.sendMessage.mock.calls.at(-1)![3]!;
+            const newUserId = (chat.sendMessage.mock.calls.at(-1)![1] as { client_message_id: string }).client_message_id;
+            chat.emitFrame(SIGNALING_TYPE_CODE_AI_AGENT_UPDATED, newReq, { request_id: newReq, seq: 0, kind: 'status', status: 'accepted' });
+            chat.emitFrame(SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED, newReq, { request_id: newReq, seq: 1, kind: 'reasoning_partial', model_step_id: 2, partial_summary: 'New thought' });
+            chat.emitFrame(SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED, newReq, { request_id: newReq, seq: 2, kind: 'partial', model_step_id: 2, partial_summary: 'New draft' });
+            expect(chat.result.current.partial).toBe('New draft');
+            expect(chat.result.current.reasoningPartial).toBe('New thought');
+            expect(chat.result.current.draftState).toEqual({ kind: 'streaming', stepId: 2 });
+
+            // Queue a slow snapshot issued before retraction.
+            const staleIndex = chat.snapshotRequests.length;
+            act(() => { chat.result.current.refreshSnapshot(); });
+            expect(chat.snapshotRequests[staleIndex]).toBeDefined();
+
+            // Deliver MessageRetracted for the already-settled request with seq 0.
+            chat.emitFrame(SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED, 'old-req', {
+                request_id: 'old-req',
+                seq: 0,
+                kind: 'message_retracted',
+                main_request_session_id: 's1',
+                message_id: 'old-msg',
+            });
+
+            // Message content cleared in place; active turn draft untouched.
+            expect(chat.result.current.messages.find(m => m.id === 'old-msg')).toMatchObject({
+                id: 'old-msg',
+                text: '',
+                reasoning: null,
+                citations: undefined,
+                citationsIncomplete: undefined,
+            });
+            expect(chat.result.current.partial).toBe('New draft');
+            expect(chat.result.current.reasoningPartial).toBe('New thought');
+            expect(chat.result.current.draftState).toEqual({ kind: 'streaming', stepId: 2 });
+
+            // Forced full snapshot refresh must omit known_sections.
+            const recoveryIndex = chat.snapshotRequests.length - 1;
+            expect(recoveryIndex).toBeGreaterThan(staleIndex);
+            expect(chat.snapshotRequests[recoveryIndex].url).not.toContain('known_sections=');
+
+            // Late pre-retraction snapshot must be rejected by snapshotAcceptanceFloor.
+            await chat.resolveRequest(staleIndex, {
+                seq: 2,
+                active: true,
+                requestId: newReq,
+                pendingSafetyReview: true,
+                pendingSafetyMessageIds: ['old-msg'],
+                safetyRetractionRevision: 0,
+                messages: [
+                    { id: 'old-msg', role: 'assistant', text: 'Unsafe original text', reasoning: 'Unsafe reasoning', citations: [citation] },
+                    { id: newUserId, role: 'user', text: 'Follow-up question' },
+                ],
+            });
+            expect(chat.result.current.messages.find(m => m.id === 'old-msg')?.text).toBe('');
+
+            // Authoritative post-retraction snapshot updates placeholder without triggering resyncing or clearing active draft.
+            await chat.resolveRequest(recoveryIndex, {
+                seq: 2,
+                active: true,
+                requestId: newReq,
+                pendingSafetyReview: false,
+                pendingSafetyMessageIds: [],
+                safetyRetractionRevision: 1,
+                sectionDigests: baseDigests('msg-v2'),
+                messages: [
+                    { id: 'old-msg', role: 'assistant', text: 'Retracted placeholder', reasoning: null },
+                    { id: newUserId, role: 'user', text: 'Follow-up question' },
+                ],
+            });
+            expect(chat.result.current.pendingSafetyReview).toBe(false);
+            expect(chat.result.current.messages.find(m => m.id === 'old-msg')).toMatchObject({
+                text: 'Retracted placeholder',
+                reasoning: null,
+                citations: undefined,
+            });
+            expect(chat.result.current.partial).toBe('New draft');
+            expect(chat.result.current.reasoningPartial).toBe('New thought');
+            expect(chat.result.current.draftState).toEqual({ kind: 'streaming', stepId: 2 });
+        } finally {
+            chat.cleanup();
+        }
+    });
+
+    it('drops in-flight loadOlderMessages on MessageRetracted and safetyRetractionRevision bumps, and refetches when a page returns a higher revision', async () => {
+        const chat = setupSafetyTest('safety-older-watermark');
+        try {
+            await chat.resolveLatest({
+                seq: 1,
+                active: false,
+                safetyRetractionRevision: 0,
+                messagePage: { hasMore: true, nextBeforeMessageId: 'cursor-1', limit: 100 },
+                messages: [{ id: 'tail-1', role: 'assistant', text: 'Tail message' }],
+            });
+
+            // (a) MessageRetracted invalidates in-flight older page load.
+            let olderPromise!: Promise<boolean>;
+            const olderIndexA = chat.snapshotRequests.length;
+            act(() => { olderPromise = chat.result.current.loadOlderMessages(); });
+            expect(chat.snapshotRequests[olderIndexA].url).toContain('message_before=cursor-1');
+            expect(chat.result.current.loadingOlderMessages).toBe(true);
+
+            chat.emitFrame(SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED, 'old-req', {
+                request_id: 'old-req',
+                seq: 0,
+                kind: 'message_retracted',
+                main_request_session_id: 's1',
+                message_id: 'older-secret',
+            });
+            expect(chat.result.current.loadingOlderMessages).toBe(false);
+
+            await chat.resolveRequest(olderIndexA, {
+                seq: 1,
+                active: false,
+                safetyRetractionRevision: 0,
+                messagePage: { hasMore: false, nextBeforeMessageId: null, limit: 100 },
+                messages: [{ id: 'older-secret', role: 'assistant', text: 'Stale unsafe page' }],
+            });
+            expect(await olderPromise).toBe(false);
+            expect(chat.result.current.messages.some(m => m.id === 'older-secret')).toBe(false);
+
+            // Resolve retraction refresh with rev 1.
+            await chat.resolveLatest({
+                seq: 1,
+                active: false,
+                safetyRetractionRevision: 1,
+                messagePage: { hasMore: true, nextBeforeMessageId: 'cursor-1', limit: 100 },
+                messages: [{ id: 'tail-1', role: 'assistant', text: 'Tail message' }],
+            });
+
+            // (b) Newer snapshot rev 2 invalidates in-flight older page returning rev 1.
+            const olderIndexB = chat.snapshotRequests.length;
+            act(() => { olderPromise = chat.result.current.loadOlderMessages(); });
+            const newerIndexB = chat.snapshotRequests.length;
+            act(() => { chat.result.current.refreshSnapshot(); });
+            await chat.resolveRequest(newerIndexB, {
+                seq: 1,
+                active: false,
+                safetyRetractionRevision: 2,
+                messagePage: { hasMore: true, nextBeforeMessageId: 'cursor-1', limit: 100 },
+                messages: [{ id: 'tail-1', role: 'assistant', text: 'Tail message rev 2' }],
+            });
+            await chat.resolveRequest(olderIndexB, {
+                seq: 1,
+                active: false,
+                safetyRetractionRevision: 1,
+                messagePage: { hasMore: false, nextBeforeMessageId: null, limit: 100 },
+                messages: [{ id: 'older-rev1', role: 'assistant', text: 'Outdated rev 1 page' }],
+            });
+            expect(await olderPromise).toBe(false);
+            expect(chat.result.current.messages.some(m => m.id === 'older-rev1')).toBe(false);
+            expect(chat.result.current.loadingOlderMessages).toBe(false);
+
+            // (c) Older page returning a higher safetyRetractionRevision (3 > 2) triggers invalidation and refetch instead of merging.
+            const olderIndexC = chat.snapshotRequests.length;
+            act(() => { olderPromise = chat.result.current.loadOlderMessages(); });
+            await chat.resolveRequest(olderIndexC, {
+                seq: 1,
+                active: false,
+                safetyRetractionRevision: 3,
+                messagePage: { hasMore: false, nextBeforeMessageId: null, limit: 100 },
+                messages: [{ id: 'older-rev3', role: 'assistant', text: 'Should trigger refetch' }],
+            });
+            expect(await olderPromise).toBe(false);
+            expect(chat.result.current.messages.some(m => m.id === 'older-rev3')).toBe(false);
+            const refetchIndex = chat.snapshotRequests.length - 1;
+            expect(refetchIndex).toBeGreaterThan(olderIndexC);
+            expect(chat.snapshotRequests[refetchIndex].url).not.toContain('known_sections=');
+            expect(chat.snapshotRequests[refetchIndex].url).not.toContain('message_before=');
+        } finally {
+            chat.cleanup();
+        }
+    });
+
+    it('accepts same-seq safety metadata updates and citation unlocks without clearing drafts on metadata-only changes, and rejects lower safetyRetractionRevision', async () => {
+        const chat = setupSafetyTest('safety-same-seq');
+        try {
+            const unlockedCitation = { answer_message_id: 'm1', answer_revision: 1, source_id: 'src-9', source_revision: 1 };
+            await chat.resolveLatest({
+                seq: 3,
+                active: false,
+                pendingSafetyReview: true,
+                pendingSafetyMessageIds: ['m1'],
+                safetyRetractionRevision: 1,
+                sectionDigests: baseDigests('msg-v1'),
+                messages: [{ id: 'm1', role: 'assistant', text: 'Reviewed answer' }],
+            });
+            expect(chat.result.current.pendingSafetyReview).toBe(true);
+            expect(chat.result.current.messages[0]?.citations).toBeUndefined();
+
+            // Put an active turn in awaiting_snapshot to verify metadata-only updates do not clear the draft.
+            act(() => { expect(chat.result.current.start('Next step')).toBe(true); });
+            const reqId = chat.sendMessage.mock.calls.at(-1)![3]!;
+            chat.emitFrame(SIGNALING_TYPE_CODE_AI_AGENT_UPDATED, reqId, { request_id: reqId, seq: 0, kind: 'status', status: 'accepted' });
+            chat.emitFrame(SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED, reqId, { request_id: reqId, seq: 1, kind: 'partial', model_step_id: 1, partial_summary: 'Pending commit' });
+            chat.emitFrame(SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED, reqId, { request_id: reqId, seq: 2, kind: 'partial_committed', model_step_id: 1 });
+            expect(chat.result.current.draftState.kind).toBe('awaiting_snapshot');
+
+            // Metadata-only same-seq snapshot with omitted unchanged sections keeps the draft intact.
+            const metaIndex = chat.snapshotRequests.length;
+            act(() => { chat.result.current.refreshSnapshot(); });
+            await chat.resolveRequest(metaIndex, {
+                seq: 3,
+                active: true,
+                requestId: reqId,
+                pendingSafetyReview: true,
+                pendingSafetyMessageIds: ['m1', 'm2'],
+                safetyRetractionRevision: 1,
+                sectionDigests: baseDigests('msg-v1'),
+                omittedSections: ['messages', 'commandTasks', 'permissionRequests', 'capabilityGrants', 'skillProposals'],
+            });
+            expect(chat.result.current.partial).toBe('Pending commit');
+            expect(chat.result.current.draftState.kind).toBe('awaiting_snapshot');
+
+            // Same-seq snapshot flipping pendingSafetyReview to false and unlocking citations updates messages.
+            const unlockIndex = chat.snapshotRequests.length;
+            act(() => { chat.result.current.refreshSnapshot(); });
+            await chat.resolveRequest(unlockIndex, {
+                seq: 3,
+                active: true,
+                requestId: reqId,
+                pendingSafetyReview: false,
+                pendingSafetyMessageIds: [],
+                safetyRetractionRevision: 1,
+                sectionDigests: baseDigests('msg-v2'),
+                messages: [{
+                    id: 'm1',
+                    role: 'assistant',
+                    text: 'Reviewed answer',
+                    citations: [unlockedCitation],
+                    citationsIncomplete: false,
+                }],
+            });
+            expect(chat.result.current.pendingSafetyReview).toBe(false);
+            expect(chat.result.current.messages[0]?.citations).toEqual([unlockedCitation]);
+            expect(chat.result.current.messages[0]?.citationsIncomplete).toBe(false);
+
+            // A snapshot with a lower safetyRetractionRevision must be ignored even if seq is higher.
+            const staleRevIndex = chat.snapshotRequests.length;
+            act(() => { chat.result.current.refreshSnapshot(); });
+            await chat.resolveRequest(staleRevIndex, {
+                seq: 4,
+                active: false,
+                pendingSafetyReview: true,
+                pendingSafetyMessageIds: ['m1'],
+                safetyRetractionRevision: 0,
+                sectionDigests: baseDigests('msg-old'),
+                messages: [{ id: 'm1', role: 'assistant', text: 'Reverted old text' }],
+            });
+            expect(chat.result.current.pendingSafetyReview).toBe(false);
+            expect(chat.result.current.messages[0]?.text).toBe('Reviewed answer');
+            expect(chat.result.current.messages[0]?.citations).toEqual([unlockedCitation]);
+        } finally {
+            chat.cleanup();
+        }
+    });
+
+    it('refreshes disappeared off-page pendingSafetyMessageIds via message_around without overwriting pagination cursors, and falls back to tail refetch when missing', async () => {
+        const chat = setupSafetyTest('safety-message-around');
+        try {
+            await chat.resolveLatest({
+                seq: 1,
+                active: false,
+                pendingSafetyReview: true,
+                pendingSafetyMessageIds: ['old-1', 'old-2'],
+                safetyRetractionRevision: 0,
+                messagePage: { hasMore: true, nextBeforeMessageId: 'cursor-tail', limit: 100 },
+                messages: [{ id: 'tail-1', role: 'assistant', text: 'Tail message' }],
+            });
+
+            // Expand history so old-1 lives in an older page with cursor-page-2.
+            const olderIndex = chat.snapshotRequests.length;
+            let olderPromise!: Promise<boolean>;
+            act(() => { olderPromise = chat.result.current.loadOlderMessages(); });
+            await chat.resolveRequest(olderIndex, {
+                seq: 1,
+                active: false,
+                pendingSafetyReview: true,
+                pendingSafetyMessageIds: ['old-1', 'old-2'],
+                safetyRetractionRevision: 0,
+                messagePage: { hasMore: true, nextBeforeMessageId: 'cursor-page-2', limit: 100 },
+                messages: [{ id: 'old-1', role: 'assistant', text: 'Old pending text', reasoning: 'Old reasoning' }],
+            });
+            expect(await olderPromise).toBe(true);
+            expect(chat.result.current.hasMoreMessages).toBe(true);
+
+            // Tail poll clears old-1 from pendingSafetyMessageIds while old-1 is not in the tail page.
+            const pollIndex = chat.snapshotRequests.length;
+            act(() => { chat.result.current.refreshSnapshot(); });
+            await chat.resolveRequest(pollIndex, {
+                seq: 1,
+                active: false,
+                pendingSafetyReview: true,
+                pendingSafetyMessageIds: ['old-2'],
+                safetyRetractionRevision: 0,
+                messagePage: { hasMore: true, nextBeforeMessageId: 'cursor-tail', limit: 100 },
+                messages: [{ id: 'tail-1', role: 'assistant', text: 'Tail message' }],
+            });
+
+            const aroundIndex = chat.snapshotRequests.length - 1;
+            expect(aroundIndex).toBeGreaterThan(pollIndex);
+            expect(chat.snapshotRequests[aroundIndex].url).toContain('message_around=old-1');
+            expect(chat.snapshotRequests[aroundIndex].url).toContain('message_limit=100');
+            expect(chat.snapshotRequests[aroundIndex].url).not.toContain('known_sections=');
+
+            const unlockedCitation = { answer_message_id: 'old-1', answer_revision: 1, source_id: 'src-old', source_revision: 1 };
+            await chat.resolveRequest(aroundIndex, {
+                seq: 1,
+                active: false,
+                safetyRetractionRevision: 0,
+                // Deliberately return a different page cursor to prove it is ignored.
+                messagePage: { hasMore: false, nextBeforeMessageId: null, limit: 100 },
+                messages: [{
+                    id: 'old-1',
+                    role: 'assistant',
+                    text: 'Old updated text',
+                    reasoning: null,
+                    citations: [unlockedCitation],
+                    citationsIncomplete: false,
+                }],
+            });
+
+            await waitFor(() => expect(chat.result.current.messages.find(m => m.id === 'old-1')?.text).toBe('Old updated text'));
+            expect(chat.result.current.messages.find(m => m.id === 'old-1')).toMatchObject({
+                text: 'Old updated text',
+                reasoning: null,
+                citations: [unlockedCitation],
+                citationsIncomplete: false,
+            });
+            expect(chat.result.current.messages.find(m => m.id === 'tail-1')?.text).toBe('Tail message');
+            expect(chat.result.current.hasMoreMessages).toBe(true);
+
+            // Next older load must still use cursor-page-2 preserved from the expanded window.
+            const nextOlderIndex = chat.snapshotRequests.length;
+            act(() => { olderPromise = chat.result.current.loadOlderMessages(); });
+            expect(chat.snapshotRequests[nextOlderIndex].url).toContain('message_before=cursor-page-2');
+            await chat.resolveRequest(nextOlderIndex, {
+                seq: 1,
+                active: false,
+                pendingSafetyReview: true,
+                pendingSafetyMessageIds: ['old-2'],
+                safetyRetractionRevision: 0,
+                messagePage: { hasMore: false, nextBeforeMessageId: null, limit: 100 },
+                messages: [{ id: 'old-2', role: 'assistant', text: 'Earlier pending message' }],
+            });
+            expect(await olderPromise).toBe(true);
+
+            // When old-2 disappears and message_around omits it, fall back to collapsed tail refetch.
+            const pollIndex2 = chat.snapshotRequests.length;
+            act(() => { chat.result.current.refreshSnapshot(); });
+            await chat.resolveRequest(pollIndex2, {
+                seq: 1,
+                active: false,
+                pendingSafetyReview: false,
+                pendingSafetyMessageIds: [],
+                safetyRetractionRevision: 0,
+                messagePage: { hasMore: true, nextBeforeMessageId: 'cursor-tail', limit: 100 },
+                messages: [{ id: 'tail-1', role: 'assistant', text: 'Tail message' }],
+            });
+            const missingAroundIndex = chat.snapshotRequests.length - 1;
+            expect(chat.snapshotRequests[missingAroundIndex].url).toContain('message_around=old-2');
+            await chat.resolveRequest(missingAroundIndex, {
+                seq: 1,
+                active: false,
+                safetyRetractionRevision: 0,
+                messagePage: { hasMore: false, nextBeforeMessageId: null, limit: 100 },
+                messages: [{ id: 'unrelated', role: 'assistant', text: 'Target gone' }],
+            });
+            await waitFor(() => expect(chat.snapshotRequests.length).toBeGreaterThan(missingAroundIndex + 1));
+            const fallbackIndex = chat.snapshotRequests.length - 1;
+            expect(chat.snapshotRequests[fallbackIndex].url).not.toContain('message_around=');
+            expect(chat.snapshotRequests[fallbackIndex].url).not.toContain('known_sections=');
+            await chat.resolveRequest(fallbackIndex, {
+                seq: 1,
+                active: false,
+                pendingSafetyReview: false,
+                pendingSafetyMessageIds: [],
+                safetyRetractionRevision: 0,
+                messagePage: { hasMore: true, nextBeforeMessageId: 'cursor-tail', limit: 100 },
+                messages: [{ id: 'tail-1', role: 'assistant', text: 'Tail message' }],
+            });
+            expect(chat.result.current.hasMoreMessages).toBe(true);
+            expect(chat.result.current.messages.map(m => m.id)).toEqual(['tail-1']);
+        } finally {
+            chat.cleanup();
+        }
+    });
+
+    it('converges retraction and pendingSafetyReview=false via 2s polling when inactive with no WS push', async () => {
+        vi.useFakeTimers();
+        const chat = setupSafetyTest('safety-poll-converge');
+        try {
+            await chat.resolveLatest({
+                seq: 1,
+                active: false,
+                pendingSafetyReview: true,
+                pendingSafetyMessageIds: ['m1'],
+                safetyRetractionRevision: 0,
+                messages: [{
+                    id: 'm1',
+                    role: 'assistant',
+                    text: 'Pending review text',
+                    reasoning: 'Pending reasoning',
+                    citations: [{ answer_message_id: 'm1', answer_revision: 1, source_id: 's1', source_revision: 1 }],
+                }],
+            });
+            expect(chat.result.current.turnRunning).toBe(false);
+            expect(chat.result.current.pendingSafetyReview).toBe(true);
+            expect(chat.result.current.messages[0]?.text).toBe('Pending review text');
+
+            const initialCount = chat.snapshotRequests.length;
+            await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+            expect(chat.snapshotRequests.length).toBe(initialCount + 1);
+
+            await chat.resolveLatest({
+                seq: 1,
+                active: false,
+                pendingSafetyReview: false,
+                pendingSafetyMessageIds: [],
+                safetyRetractionRevision: 1,
+                messages: [{
+                    id: 'm1',
+                    role: 'assistant',
+                    text: 'Retracted placeholder',
+                    reasoning: null,
+                }],
+            });
+            expect(chat.result.current.pendingSafetyReview).toBe(false);
+            expect(chat.result.current.messages[0]).toMatchObject({
+                id: 'm1',
+                text: 'Retracted placeholder',
+                reasoning: null,
+                citations: undefined,
+            });
+        } finally {
+            chat.cleanup();
+            vi.useRealTimers();
+        }
+    });
+
+    it('ignores stale or sessionless message_retracted frames while a newly switched conversation initial snapshot is in flight', async () => {
+        const chat = setupSafetyTest('safety-switch-in-flight');
+        try {
+            await chat.resolveLatest({
+                seq: 1,
+                active: false,
+                messages: [{ id: 'old-msg', role: 'assistant', text: 'Old conversation message' }],
+            });
+            expect(chat.result.current.messages[0]?.text).toBe('Old conversation message');
+
+            act(() => { chat.result.current.selectConversation('conv-new'); });
+            const newInitIndex = chat.snapshotRequests.length - 1;
+            expect(chat.snapshotRequests[newInitIndex].url).toContain('conversation=conv-new');
+            const requestsBeforeEvents = chat.snapshotRequests.length;
+
+            // Old session retraction and missing-session retraction arrive before conv-new finishes loading.
+            chat.emitFrame(SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED, 'old-req', {
+                request_id: 'old-req',
+                seq: 0,
+                kind: 'message_retracted',
+                main_request_session_id: 's1',
+                message_id: 'old-msg',
+            });
+            chat.emitFrame(SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED, 'missing-req', {
+                request_id: 'missing-req',
+                seq: 0,
+                kind: 'message_retracted',
+                message_id: 'old-msg',
+            });
+            expect(chat.snapshotRequests.length).toBe(requestsBeforeEvents);
+
+            await act(async () => {
+                chat.snapshotRequests[newInitIndex].resolve({
+                    ok: true,
+                    json: async () => ({
+                        success: true,
+                        data: {
+                            ...snapshotFields,
+                            sessionId: 's-new',
+                            seq: 1,
+                            active: false,
+                            messages: [{ id: 'new-msg', role: 'assistant', text: 'New conversation message' }],
+                        },
+                    }),
+                });
+            });
+            expect(chat.result.current.sessionId).toBe('s-new');
+            expect(chat.result.current.messages).toMatchObject([
+                { id: 'new-msg', text: 'New conversation message' },
+            ]);
+        } finally {
+            chat.cleanup();
+        }
+    });
+
+    it('keeps the expanded history window when active session seq advances before message_around resolves', async () => {
+        const chat = setupSafetyTest('safety-around-seq-advance');
+        try {
+            await chat.resolveLatest({
+                seq: 1,
+                active: true,
+                pendingSafetyReview: true,
+                pendingSafetyMessageIds: ['old-1'],
+                safetyRetractionRevision: 0,
+                messagePage: { hasMore: true, nextBeforeMessageId: 'cursor-tail', limit: 100 },
+                messages: [{ id: 'tail-1', role: 'assistant', text: 'Tail message' }],
+            });
+
+            // Expand history so old-1 lives in an older page with cursor-page-2.
+            const olderIndex = chat.snapshotRequests.length;
+            let olderPromise!: Promise<boolean>;
+            act(() => { olderPromise = chat.result.current.loadOlderMessages(); });
+            await chat.resolveRequest(olderIndex, {
+                seq: 1,
+                active: true,
+                pendingSafetyReview: true,
+                pendingSafetyMessageIds: ['old-1'],
+                safetyRetractionRevision: 0,
+                messagePage: { hasMore: true, nextBeforeMessageId: 'cursor-page-2', limit: 100 },
+                messages: [{ id: 'old-1', role: 'assistant', text: 'Old pending text', reasoning: 'Old reasoning' }],
+            });
+            expect(await olderPromise).toBe(true);
+
+            // Tail poll at seq 2 clears old-1 and starts message_around (expectedMinSeq = 2).
+            const pollIndex = chat.snapshotRequests.length;
+            act(() => { chat.result.current.refreshSnapshot(); });
+            await chat.resolveRequest(pollIndex, {
+                seq: 2,
+                active: true,
+                pendingSafetyReview: false,
+                pendingSafetyMessageIds: [],
+                safetyRetractionRevision: 0,
+                messagePage: { hasMore: true, nextBeforeMessageId: 'cursor-tail', limit: 100 },
+                messages: [{ id: 'tail-1', role: 'assistant', text: 'Tail message' }],
+            });
+            const aroundIndex = chat.snapshotRequests.length - 1;
+            expect(chat.snapshotRequests[aroundIndex].url).toContain('message_around=old-1');
+
+            // Active session advances seq to 5 before message_around responds.
+            const advanceIndex = chat.snapshotRequests.length;
+            act(() => { chat.result.current.refreshSnapshot(); });
+            await chat.resolveRequest(advanceIndex, {
+                seq: 5,
+                active: true,
+                pendingSafetyReview: false,
+                pendingSafetyMessageIds: [],
+                safetyRetractionRevision: 0,
+                messagePage: { hasMore: true, nextBeforeMessageId: 'cursor-tail', limit: 100 },
+                messages: [
+                    { id: 'tail-1', role: 'assistant', text: 'Tail message' },
+                    { id: 'tail-2', role: 'assistant', text: 'Newer tail message' },
+                ],
+            });
+            const requestsBeforeAroundResolve = chat.snapshotRequests.length;
+
+            // message_around resolves at seq 2 (< currentWatermark.seq 5, >= expectedMinSeq 2).
+            const unlockedCitation = { answer_message_id: 'old-1', answer_revision: 1, source_id: 'src-old', source_revision: 1 };
+            await chat.resolveRequest(aroundIndex, {
+                seq: 2,
+                active: true,
+                safetyRetractionRevision: 0,
+                messagePage: { hasMore: false, nextBeforeMessageId: null, limit: 100 },
+                messages: [{
+                    id: 'old-1',
+                    role: 'assistant',
+                    text: 'Old updated text',
+                    reasoning: null,
+                    citations: [unlockedCitation],
+                    citationsIncomplete: false,
+                }],
+            });
+
+            await waitFor(() => expect(chat.result.current.messages.find(m => m.id === 'old-1')?.text).toBe('Old updated text'));
+            expect(chat.snapshotRequests.length).toBe(requestsBeforeAroundResolve);
+            expect(chat.result.current.messages.find(m => m.id === 'old-1')).toMatchObject({
+                text: 'Old updated text',
+                reasoning: null,
+                citations: [unlockedCitation],
+                citationsIncomplete: false,
+            });
+            expect(chat.result.current.messages.find(m => m.id === 'tail-2')?.text).toBe('Newer tail message');
+
+            // Expanded cursor must still be cursor-page-2 (not collapsed to cursor-tail).
+            const nextOlderIndex = chat.snapshotRequests.length;
+            act(() => { olderPromise = chat.result.current.loadOlderMessages(); });
+            expect(chat.snapshotRequests[nextOlderIndex].url).toContain('message_before=cursor-page-2');
+            await chat.resolveRequest(nextOlderIndex, {
+                seq: 5,
+                active: true,
+                pendingSafetyReview: false,
+                pendingSafetyMessageIds: [],
+                safetyRetractionRevision: 0,
+                messagePage: { hasMore: false, nextBeforeMessageId: null, limit: 100 },
+                messages: [{ id: 'old-0', role: 'assistant', text: 'Earliest message' }],
+            });
+            expect(await olderPromise).toBe(true);
+        } finally {
+            chat.cleanup();
+        }
+    });
+});
+

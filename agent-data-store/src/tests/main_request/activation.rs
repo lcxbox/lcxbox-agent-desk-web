@@ -1068,6 +1068,7 @@ fn progress_counts_only_an_uncancelled_attempt_that_neither_waited_nor_was_admit
         steer_target_json: None,
         steering_head_id: None,
         steering_lease: None,
+        deferred_input_review: false,
         id: 1,
         request_id: "r".into(),
         conversation_id: "root".into(),

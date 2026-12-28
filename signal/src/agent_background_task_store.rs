@@ -147,11 +147,13 @@ impl SignalBackgroundTaskStore {
         let payload_json = serde_json::to_string(&create.record)
             .map_err(|error| DbErr::Custom(format!("encode background task: {error}")))?;
         let task_id = create.record.task.task_id.clone();
-        agent_action_item::ActiveModel {
+        let run_id = create.record.task.run_id.clone();
+        let txn = crate::db::begin_write(&self.db, agent_action_item::Entity).await?;
+        let inserted = agent_action_item::ActiveModel {
             kind: Set(BACKGROUND_ACTION_KIND.into()),
             action_request_id: Set(task_id.clone()),
             exec_request_id: Set(None),
-            conversation_id: Set(create.record.task.run_id.clone()),
+            conversation_id: Set(run_id.clone()),
             turn_id: Set(create.record.turn_id.clone()),
             tool_call_id: Set(create.record.task.call_id.clone()),
             actor_id: Set(create.actor_id),
@@ -173,8 +175,11 @@ impl SignalBackgroundTaskStore {
             updated_at: Set(now),
             ..Default::default()
         }
-        .insert(&self.db)
-        .await
+        .insert(&txn)
+        .await?;
+        desk_agent_data_store::agent_view_clock::bump_on(&txn, &run_id).await?;
+        txn.commit().await?;
+        Ok(inserted)
     }
 
     pub async fn load(&self, task_id: &str) -> Result<Option<BackgroundTaskRecord>, DbErr> {
@@ -1244,6 +1249,7 @@ mod tests {
         for statement in [
             schema.entity_table(agent_action_item::Entity),
             schema.entity_table(agent_session::Entity),
+            schema.entity_table(desk_agent_data_store::entity::agent_view_clock::Entity),
             schema.entity_table(crate::entity::agent_goal_run::Entity),
             schema.entity_table(agent_run_event::Entity),
         ] {

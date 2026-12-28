@@ -34,6 +34,7 @@ mod request_timing;
 mod response_commit;
 mod retrieval_accounting;
 mod skills;
+mod speculative_input;
 mod subagents;
 mod thinking_prefix;
 mod tool_input_metrics;
@@ -7610,6 +7611,7 @@ fn safety_verdict(
             categories: Vec::new(),
             stages: Vec::new(),
             policy_version: crate::content_safety::CONTENT_SAFETY_PROMPT_VERSION.into(),
+            reason: None,
         };
     }
     crate::content_safety::SafetyVerdict {
@@ -7619,6 +7621,7 @@ fn safety_verdict(
         ],
         stages: vec![stage],
         policy_version: crate::content_safety::CONTENT_SAFETY_PROMPT_VERSION.into(),
+        reason: None,
     }
 }
 
@@ -7632,6 +7635,7 @@ fn safety_context() -> crate::content_safety::SafetyContext {
         safety_connection_revision: 3,
         safety_model_profile_revision: 4,
         safety_prompt_version: crate::content_safety::CONTENT_SAFETY_PROMPT_VERSION.into(),
+        async_output_review_enabled: false,
     }
 }
 
@@ -12448,4 +12452,724 @@ async fn context_limit_400_retries_once_with_ephemeral_budget_and_fails_closed()
         Some(desk_utils::error::DeskErrorCode::AI_CONTEXT_LIMIT_EXCEEDED.code())
     );
     assert_eq!(req_uncomp.borrow().len(), 1);
+}
+
+#[tokio::test]
+async fn reasoning_projection_conflict_retracts_without_saving_and_retry_discards_without_latch() {
+    use desk_agent_protocol::agent_event::{AgentEvent, AgentEventKind};
+    struct ReasoningScriptModel {
+        steps: RefCell<std::collections::VecDeque<(Option<&'static str>, ModelTurn)>>,
+    }
+    #[async_trait(?Send)]
+    impl ModelSeam for ReasoningScriptModel {
+        fn model_output_token_limit(&self, request: &ModelRequest) -> Result<i64, AgentError> {
+            Ok(request
+                .caller_output_hard_cap
+                .unwrap_or(128_000)
+                .min(128_000))
+        }
+        async fn context_policy(
+            &self,
+            _requirements: crate::model_capability::ModelRequirements,
+        ) -> Result<crate::model_context::PinnedContextPolicy, AgentError> {
+            crate::model_context::PinnedContextPolicy::new(
+                SourceContextKey::derive(
+                    WireProtocol::OpenAiChatCompletions,
+                    "test",
+                    "test",
+                    "test",
+                ),
+                1,
+                TEST_MODEL_CONTEXT_BYTES,
+            )
+            .map_err(model_context_error)
+        }
+        async fn call(
+            &self,
+            request: ModelRequest,
+            sink: &mut dyn TurnSink,
+        ) -> Result<ModelTurn, AgentError> {
+            let (reasoning, mut turn) = self.steps.borrow_mut().pop_front().expect("scripted step");
+            crate::model_input::lenient::normalize_model_turn(&mut turn, &request);
+            if let Some(delta) = reasoning {
+                sink.on_reasoning_delta(delta);
+            }
+            if !turn.text.is_empty() {
+                sink.on_text_delta(&turn.text);
+            }
+            Ok(turn)
+        }
+    }
+
+    let reg = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
+    let clock = || "2026-12-27T00:00:00Z".to_string();
+
+    // 1. Retryable EmptyResponse emits PartialDiscarded(step 1) and does NOT lock out step 2.
+    let sess_retry = MemSession::default();
+    let empty_turn = ModelTurn {
+        stop_reason: StopReason::EndTurn,
+        provider_meta: ProviderResponseMeta {
+            display_reasoning: Some("attempt one".into()),
+            reasoning_observed: true,
+            ..ProviderResponseMeta::without_reasoning(StopReason::EndTurn)
+        },
+        ..Default::default()
+    };
+    let ok_turn = ModelTurn {
+        provider_meta: ProviderResponseMeta {
+            display_reasoning: Some("attempt two".into()),
+            reasoning_observed: true,
+            ..ProviderResponseMeta::without_reasoning(StopReason::EndTurn)
+        },
+        ..answer("recovered")
+    };
+    let retry_model = ReasoningScriptModel {
+        steps: RefCell::new(
+            [
+                (Some("attempt one"), empty_turn),
+                (Some("attempt two"), ok_turn),
+            ]
+            .into(),
+        ),
+    };
+    let tools = RecordingTools {
+        calls: Rc::new(RefCell::new(vec![])),
+        reply: "unused".into(),
+    };
+    let safety = SafetyScript {
+        model_turn_results: RefCell::new(
+            [Ok(safety_verdict(
+                desk_agent_protocol::content_safety::ContentSafetyDecision::Allow,
+                desk_agent_protocol::content_safety::ContentSafetyStage::Output,
+            ))]
+            .into(),
+        ),
+        ..Default::default()
+    };
+    let mut d = deps(&sess_retry, &retry_model, &tools, &reg, &clock);
+    d.content_safety = crate::content_safety::ContentSafetyMode::Enforced {
+        seam: &safety,
+        context: safety_context(),
+    };
+    let retry_events: Rc<RefCell<Vec<AgentEvent>>> = Rc::new(RefCell::new(vec![]));
+    let ev_sink = {
+        let log = retry_events.clone();
+        move |event: AgentEvent| log.borrow_mut().push(event)
+    };
+    let mut bridge = crate::stream::StreamingTurnSink::new(ev_sink, "req-retry");
+    let outcome = run_agent_turn(
+        &d,
+        ClaimTurnParams {
+            conversation_id: "conv-retry-reasoning".into(),
+            ..claim()
+        },
+        ChatMessage::text("u1", ChatRole::User, "hi"),
+        &mut bridge,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(outcome, LoopOutcome::Answered(ref s) if s == "recovered"));
+    {
+        let evs = retry_events.borrow();
+        let discarded = evs
+            .iter()
+            .find(|e| e.kind == AgentEventKind::PartialDiscarded)
+            .expect("PartialDiscarded must be emitted before retry");
+        assert_eq!(discarded.model_step_id, Some(1));
+        assert!(!evs.iter().any(|e| e.kind == AgentEventKind::Retracted));
+        assert!(
+            evs.iter()
+                .any(|e| e.kind == AgentEventKind::ReasoningPartial && e.model_step_id == Some(2))
+        );
+        assert!(evs.iter().any(|e| e.kind == AgentEventKind::Answer));
+    }
+
+    // 2. Projection conflict forces Retracted without persisting the turn or running tools.
+    let sess_conflict = MemSession::default();
+    let conflict_turn = ModelTurn {
+        stop_reason: StopReason::ToolUse,
+        tool_calls: vec![ToolCall {
+            id: "c1".into(),
+            name: "sysinfo".into(),
+            arguments_json: "{}".into(),
+        }],
+        provider_meta: ProviderResponseMeta {
+            display_reasoning: Some("different final".into()),
+            reasoning_observed: true,
+            ..tool_meta()
+        },
+        ..Default::default()
+    };
+    let conflict_model = ReasoningScriptModel {
+        steps: RefCell::new([(Some("streamed prefix"), conflict_turn)].into()),
+    };
+    let calls = Rc::new(RefCell::new(vec![]));
+    let conflict_tools = RecordingTools {
+        calls: calls.clone(),
+        reply: "must not run".into(),
+    };
+    let d_conflict = deps(
+        &sess_conflict,
+        &conflict_model,
+        &conflict_tools,
+        &reg,
+        &clock,
+    );
+    let conflict_events: Rc<RefCell<Vec<AgentEvent>>> = Rc::new(RefCell::new(vec![]));
+    let ev_sink2 = {
+        let log = conflict_events.clone();
+        move |event: AgentEvent| log.borrow_mut().push(event)
+    };
+    let mut bridge2 = crate::stream::StreamingTurnSink::new(ev_sink2, "req-conflict");
+    let err = run_agent_turn(
+        &d_conflict,
+        ClaimTurnParams {
+            conversation_id: "conv-conflict-reasoning".into(),
+            ..claim()
+        },
+        ChatMessage::text("u1", ChatRole::User, "hi"),
+        &mut bridge2,
+    )
+    .await
+    .unwrap_err();
+    assert!(!err.retryable);
+    assert!(calls.borrow().is_empty());
+    assert!(
+        conflict_events
+            .borrow()
+            .iter()
+            .any(|e| e.kind == AgentEventKind::Retracted)
+    );
+    assert!(bridge2.is_terminated());
+    assert!(
+        !sess_conflict
+            .inner
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .conversation
+            .iter()
+            .any(|m| m.role == ChatRole::Assistant)
+    );
+}
+
+struct DeferredSafetyMem {
+    inner: MemSession,
+    staged: RefCell<Vec<Option<crate::content_safety::DeferredOutputReview>>>,
+    active_review_turn: RefCell<Option<String>>,
+    fail_save_response: std::cell::Cell<bool>,
+    inject_n_plus_1_after_save_response: std::cell::Cell<bool>,
+    committed_settles: RefCell<u32>,
+}
+
+impl DeferredSafetyMem {
+    fn new(session: Option<PersistedAgentSession>) -> Self {
+        Self {
+            inner: MemSession {
+                inner: RefCell::new(session),
+                ..Default::default()
+            },
+            staged: RefCell::new(Vec::new()),
+            active_review_turn: RefCell::new(None),
+            fail_save_response: std::cell::Cell::new(false),
+            inject_n_plus_1_after_save_response: std::cell::Cell::new(false),
+            committed_settles: RefCell::new(0),
+        }
+    }
+}
+
+#[async_trait(?Send)]
+impl SessionSeam for DeferredSafetyMem {
+    async fn claim_turn(
+        &self,
+        params: ClaimTurnParams,
+    ) -> Result<PersistedAgentSession, ClaimError> {
+        self.inner.claim_turn(params).await
+    }
+
+    async fn save(&self, session: &mut PersistedAgentSession) -> Result<(), AgentError> {
+        self.inner.save(session).await
+    }
+
+    async fn save_response(
+        &self,
+        session: &mut PersistedAgentSession,
+        seen: &[crate::subagent::seen::SeenTask],
+    ) -> Result<(), AgentError> {
+        if self.fail_save_response.get() {
+            return Err(AgentError {
+                kind: AgentErrorKind::Internal,
+                message: "synthetic save_response failure".into(),
+                retryable: true,
+                safe_for_model: false,
+                error_code: None,
+            });
+        }
+        self.inner.save_response(session, seen).await?;
+        if self.inject_n_plus_1_after_save_response.get() {
+            *self.inner.latest_revision.borrow_mut() = Some(session.input_revision + 1);
+            if let Some(stored) = self.inner.inner.borrow_mut().as_mut() {
+                stored.latest_input_seq = session.latest_input_seq + 1;
+                stored.input_revision = session.input_revision + 1;
+                stored.version = session.version + 1;
+            }
+        }
+        Ok(())
+    }
+
+    fn stage_deferred_output_review(
+        &self,
+        review: Option<crate::content_safety::DeferredOutputReview>,
+    ) {
+        *self.active_review_turn.borrow_mut() = review.as_ref().map(|item| item.turn_id.clone());
+        self.staged.borrow_mut().push(review);
+    }
+
+    fn has_staged_output_review_for_turn(&self, turn_id: &str) -> bool {
+        self.active_review_turn.borrow().as_deref() == Some(turn_id)
+    }
+
+    async fn reserve_delegation_call(
+        &self,
+        session: &PersistedAgentSession,
+        logical_id: &str,
+        kind: crate::subagent::reservation::DelegationCallKind,
+        arguments_sha256: &str,
+        upper: crate::goal::GoalUsage,
+        _now: &str,
+    ) -> Result<crate::subagent::reservation::CallAdmission, AgentError> {
+        let Some(identity) = session.agent_role.subagent() else {
+            return Ok(crate::subagent::reservation::CallAdmission::Untracked);
+        };
+        let receipt = crate::subagent::reservation::DelegationCallReservation {
+            adjustment_budget_group_id: None,
+            reservation_id: "deferred-safety-receipt".into(),
+            logical_call_id: logical_id.into(),
+            root_conversation_id: identity.root_conversation_id.clone(),
+            conversation_id: session.conversation_id.clone(),
+            ledger: crate::subagent::reservation::CallLedger::SubAgent {
+                subagent_id: identity.subagent_id.clone(),
+                activation: 1,
+            },
+            kind,
+            arguments_sha256: arguments_sha256.into(),
+            input_revision: session.input_revision,
+            control_revision: session.control_revision,
+            planning_lease_token: Some(session.lease_token),
+            review_authority: None,
+            upper: crate::subagent::budget::Usage {
+                model_calls: u64::from(upper.model_calls),
+                tool_calls: u64::from(upper.tool_calls),
+                tokens: upper.total_tokens().unwrap(),
+            },
+        };
+        Ok(crate::subagent::reservation::CallAdmission::Reserved(
+            receipt,
+        ))
+    }
+
+    async fn settle_delegation_call(
+        &self,
+        _reservation: &crate::subagent::reservation::DelegationCallReservation,
+        _settlement: crate::seam::DelegationCallSettlement,
+        _now: &str,
+    ) -> Result<(), AgentError> {
+        Ok(())
+    }
+
+    async fn load_claimed_goal(
+        &self,
+        session: &PersistedAgentSession,
+    ) -> Result<crate::goal::GoalRun, AgentError> {
+        self.inner.load_claimed_goal(session).await
+    }
+
+    async fn reserve_goal_budget(
+        &self,
+        session: &PersistedAgentSession,
+        id: &str,
+        upper: crate::goal::GoalUsage,
+        now: &str,
+    ) -> Result<(), AgentError> {
+        self.inner
+            .reserve_goal_budget(session, id, upper, now)
+            .await
+    }
+
+    async fn settle_goal_budget(
+        &self,
+        session: &PersistedAgentSession,
+        id: &str,
+        actual: crate::goal::GoalUsage,
+        now: &str,
+    ) -> Result<(), AgentError> {
+        self.inner
+            .settle_goal_budget(session, id, actual, now)
+            .await
+    }
+
+    async fn settle_goal_slice(
+        &self,
+        session: &mut PersistedAgentSession,
+        end: &crate::goal::GoalSegmentEnd,
+        fingerprints: &[String],
+        now: &str,
+    ) -> Result<(), AgentError> {
+        self.inner
+            .settle_goal_slice(session, end, fingerprints, now)
+            .await
+    }
+
+    async fn latest_input_revision(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Option<u64>, AgentError> {
+        self.inner.latest_input_revision(conversation_id).await
+    }
+
+    async fn settle_superseded(
+        &self,
+        stale_session: &PersistedAgentSession,
+        now: &str,
+    ) -> Result<bool, AgentError> {
+        self.inner.settle_superseded(stale_session, now).await
+    }
+
+    async fn settle_committed_answer(
+        &self,
+        stale_session: &PersistedAgentSession,
+        _now: &str,
+    ) -> Result<bool, AgentError> {
+        *self.committed_settles.borrow_mut() += 1;
+        let mut slot = self.inner.inner.borrow_mut();
+        if let Some(stored) = slot.as_mut()
+            && stored.current_turn_id == stale_session.current_turn_id
+        {
+            stored.turn_state = TurnState::Idle;
+            stored.terminal_error = None;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}
+
+fn async_safety_context(enabled: bool) -> crate::content_safety::SafetyContext {
+    let mut ctx = safety_context();
+    ctx.async_output_review_enabled = enabled;
+    ctx
+}
+
+fn ai_agent_session(now: &str) -> PersistedAgentSession {
+    let mut session = PersistedAgentSession::new("conv", "actor", "device", 1, scope(), now);
+    session.surface = AgentSessionSurface::AiAgent;
+    session
+}
+
+#[tokio::test]
+async fn async_output_review_defers_interactive_main_plain_answer_and_clears_on_save_error() {
+    let now = "2026-06-20T00:00:00Z";
+    let clock = || now.to_string();
+    let tools = RecordingTools {
+        calls: Rc::new(RefCell::new(vec![])),
+        reply: String::new(),
+    };
+    let registry = vec![];
+    let answer_with_reasoning = |text: &str, reasoning: &str| {
+        let mut turn = answer(text);
+        turn.provider_meta.display_reasoning = Some(reasoning.into());
+        turn
+    };
+
+    // 1. Eligible main-agent plain-text answer skips sync review and stages deferred review.
+    let store = DeferredSafetyMem::new(Some(ai_agent_session(now)));
+    let model = ScriptModel {
+        turns: RefCell::new([answer_with_reasoning("final answer", "step-by-step")].into()),
+        requests: Rc::new(RefCell::new(vec![])),
+    };
+    let safety = SafetyScript::default();
+    let mut d = deps(&store.inner, &model, &tools, &registry, &clock);
+    d.session_seam = &store;
+    d.content_safety = crate::content_safety::ContentSafetyMode::Enforced {
+        seam: &safety,
+        context: async_safety_context(true),
+    };
+    let outcome = run_agent_turn(
+        &d,
+        claim(),
+        ChatMessage::text("u1", ChatRole::User, "diagnose"),
+        &mut NullTurnSink,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, LoopOutcome::Answered("final answer".into()));
+    assert!(safety.model_turn_requests.borrow().is_empty());
+    {
+        let staged = store.staged.borrow();
+        assert_eq!(staged.len(), 1);
+        let review = staged[0].as_ref().expect("deferred review must be staged");
+        assert_eq!(review.turn_id, claim().turn_id);
+        assert_eq!(
+            review.surface,
+            desk_agent_protocol::content_safety::ContentSafetySurface::AgentAnswer
+        );
+        assert_eq!(
+            review.review_text,
+            crate::reasoning_display::review_text("final answer", Some("step-by-step"))
+        );
+        assert_eq!(review.original_allowed_intent, "diagnose the device");
+        assert!(
+            store
+                .inner
+                .inner
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .conversation
+                .iter()
+                .any(|msg| msg.message_id == review.message_id && msg.text == "final answer")
+        );
+    }
+
+    // 2. save_response failure clears the staged review before propagating the error.
+    let failing_store = DeferredSafetyMem::new(Some(ai_agent_session(now)));
+    failing_store.fail_save_response.set(true);
+    let failing_model = ScriptModel {
+        turns: RefCell::new([answer_with_reasoning("unsaved", "thinking")].into()),
+        requests: Rc::new(RefCell::new(vec![])),
+    };
+    let failing_safety = SafetyScript::default();
+    let mut d_fail = deps(
+        &failing_store.inner,
+        &failing_model,
+        &tools,
+        &registry,
+        &clock,
+    );
+    d_fail.session_seam = &failing_store;
+    d_fail.content_safety = crate::content_safety::ContentSafetyMode::Enforced {
+        seam: &failing_safety,
+        context: async_safety_context(true),
+    };
+    assert!(
+        run_agent_turn(
+            &d_fail,
+            claim(),
+            ChatMessage::text("u1", ChatRole::User, "diagnose"),
+            &mut NullTurnSink,
+        )
+        .await
+        .is_err()
+    );
+    assert!(failing_safety.model_turn_requests.borrow().is_empty());
+    {
+        let fail_staged = failing_store.staged.borrow();
+        assert_eq!(fail_staged.len(), 2);
+        assert!(fail_staged[0].is_some());
+        assert!(fail_staged[1].is_none());
+    }
+    assert!(!failing_store.has_staged_output_review_for_turn(&claim().turn_id));
+
+    // 3. Concurrent N+1 after save_response settles via settle_committed_answer, not Superseded.
+    let race_store = DeferredSafetyMem::new(Some(ai_agent_session(now)));
+    race_store.inject_n_plus_1_after_save_response.set(true);
+    let race_model = ScriptModel {
+        turns: RefCell::new([answer("committed plain text")].into()),
+        requests: Rc::new(RefCell::new(vec![])),
+    };
+    let race_safety = SafetyScript::default();
+    let mut d_race = deps(&race_store.inner, &race_model, &tools, &registry, &clock);
+    d_race.session_seam = &race_store;
+    d_race.content_safety = crate::content_safety::ContentSafetyMode::Enforced {
+        seam: &race_safety,
+        context: async_safety_context(true),
+    };
+    let race_outcome = run_agent_turn(
+        &d_race,
+        claim(),
+        ChatMessage::text("u1", ChatRole::User, "diagnose"),
+        &mut NullTurnSink,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        race_outcome,
+        LoopOutcome::Answered("committed plain text".into())
+    );
+    assert!(race_safety.model_turn_requests.borrow().is_empty());
+    assert_eq!(*race_store.inner.superseded_settles.borrow(), 0);
+    assert_eq!(*race_store.committed_settles.borrow(), 1);
+}
+
+#[tokio::test]
+async fn async_output_review_keeps_sync_for_non_eligible_turns() {
+    use desk_agent_protocol::content_safety::{ContentSafetyDecision, ContentSafetyStage};
+
+    let now = "2026-06-20T00:00:00Z";
+    let at = desk_utils::datetime::parse_rfc3339(now)
+        .map(desk_utils::datetime::unix_millis)
+        .unwrap() as u64;
+    let clock = || now.to_string();
+    let tools = RecordingTools {
+        calls: Rc::new(RefCell::new(vec![])),
+        reply: String::new(),
+    };
+    let registry = vec![read_tool("sysinfo", Capability::SystemReadInfo)];
+
+    #[derive(Debug)]
+    enum Case {
+        FlagDisabled,
+        Coordinator,
+        SubAgent,
+        InvokeTools,
+        Adjustment,
+        GoalContinuation,
+        ScheduledTask,
+        IssueSubscription,
+    }
+
+    for case in [
+        Case::FlagDisabled,
+        Case::Coordinator,
+        Case::SubAgent,
+        Case::InvokeTools,
+        Case::Adjustment,
+        Case::GoalContinuation,
+        Case::ScheduledTask,
+        Case::IssueSubscription,
+    ] {
+        let mut session = ai_agent_session(now);
+        let mut turn = answer("plain answer");
+        let mut params = claim();
+        let mut enabled = true;
+        let mut goal = None;
+        let mut user_message = ChatMessage::text("u1", ChatRole::User, "diagnose");
+
+        match case {
+            Case::FlagDisabled => {
+                enabled = false;
+            }
+            Case::Coordinator => {
+                session.agent_role = crate::subagent::AgentRole::Coordinator {
+                    workbench_id: "wb".into(),
+                    request_id: Some("req".into()),
+                    issue_source: None,
+                };
+            }
+            Case::SubAgent => {
+                session.agent_role = crate::subagent::AgentRole::subagent_for_test("root");
+            }
+            Case::InvokeTools => {
+                turn = tool_use("call-1", "sysinfo");
+            }
+            Case::Adjustment => {
+                params.trigger_origin = TriggerOrigin::ProposalDecision;
+                let wait = crate::owner_question::OwnerQuestionWait {
+                    view: desk_agent_protocol::ai_agent::owner_question::OwnerQuestionView {
+                        wait_id: "wait-1".into(),
+                        prompt:
+                            desk_agent_protocol::ai_agent::owner_question::OwnerPrompt::FollowUp {
+                                text: "adjust".into(),
+                            },
+                        deadline_unix_ms: None,
+                    },
+                    open: false,
+                    resumed_from: None,
+                    needs_adjustment: true,
+                    issuing_message_id: "u1".into(),
+                    goal: None,
+                };
+                session.owner_question = Some(Box::new(wait));
+            }
+            Case::GoalContinuation => {
+                params.trigger_origin = TriggerOrigin::GoalContinuation;
+                session.input_revision = 1;
+                session.latest_input_seq = 1;
+                session.begin_focus_epoch(1, Vec::<String>::new()).unwrap();
+                let destination = desk_agent_protocol::data_lineage::DestinationIdentity::Model {
+                    connection_id: "gateway".into(),
+                    connection_revision: 1,
+                    model_id: "model".into(),
+                    profile_revision: 1,
+                };
+                user_message = crate::model_message_labels::model_bound_user_message(
+                    "u1".into(),
+                    "Finish report".into(),
+                    destination,
+                )
+                .unwrap();
+                let mut g = crate::goal::GoalRun::new(
+                    "goal".into(),
+                    "conv".into(),
+                    "actor".into(),
+                    crate::dynamic_run::AgentInputTarget::fixed("device".into()),
+                    "device".into(),
+                    "Finish report".into(),
+                    "u1".into(),
+                    crate::goal::GoalOpening::OwnerRequest,
+                    crate::goal::GoalModelBinding {
+                        connection_id: "gateway".into(),
+                        connection_revision: 1,
+                        profile_revision: 1,
+                        model_id: "model".into(),
+                    },
+                    1,
+                    at - 1000,
+                    crate::goal::GoalLimits {
+                        model_tokens: 10_000_000,
+                        ..crate::goal::GoalLimits::default()
+                    },
+                )
+                .unwrap();
+                g.claim_slice(at).unwrap();
+                session.begin_goal_segment("goal", "u1", 1, 1, 1).unwrap();
+                goal = Some(g);
+            }
+            Case::ScheduledTask => {
+                params.trigger_origin = TriggerOrigin::ScheduledTask;
+            }
+            Case::IssueSubscription => {
+                params.trigger_origin = TriggerOrigin::IssueSubscription;
+            }
+        }
+
+        let store = DeferredSafetyMem::new(Some(session));
+        *store.inner.goal.borrow_mut() = goal;
+        let model = ScriptModel {
+            turns: RefCell::new([turn].into()),
+            requests: Rc::new(RefCell::new(vec![])),
+        };
+        let safety = SafetyScript {
+            model_turn_results: RefCell::new(
+                [Ok(safety_verdict(
+                    ContentSafetyDecision::Block,
+                    ContentSafetyStage::Output,
+                ))]
+                .into(),
+            ),
+            ..Default::default()
+        };
+        let mut d = deps(&store.inner, &model, &tools, &registry, &clock);
+        d.session_seam = &store;
+        d.content_safety = crate::content_safety::ContentSafetyMode::Enforced {
+            seam: &safety,
+            context: async_safety_context(enabled),
+        };
+        let outcome = run_agent_turn(&d, params, user_message, &mut NullTurnSink)
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome,
+            LoopOutcome::ContentRejected(ContentSafetyDecision::Block),
+            "case {case:?} must keep synchronous safety review"
+        );
+        assert_eq!(
+            safety.model_turn_requests.borrow().len(),
+            1,
+            "case {case:?} must invoke sync review exactly once"
+        );
+        assert!(
+            store.staged.borrow().is_empty(),
+            "case {case:?} must never stage deferred output review"
+        );
+    }
 }

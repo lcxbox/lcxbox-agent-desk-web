@@ -56,9 +56,10 @@ pub(crate) struct Recorder {
     /// Native delegated effects reported for any group.
     /// Classes of the conversation's action rows, in id order.
     pub(crate) actions: Vec<super::session::ActionClass>,
-    /// The output proof a skill proposal receives.
+    /// Output proof a skill proposal receives.
     /// Whether the recorded session may keep owner data.
     pub(crate) data_eligible: bool,
+    pub(crate) pending_safety_review_job: bool,
     pub(crate) skill_source: Option<(
         desk_agent_protocol::ai_agent::source::SourceUsePolicy,
         desk_diagnose_core::ai_agent::source_registry::NativeDerivedInputPolicy,
@@ -108,6 +109,7 @@ impl Recorder {
             personal: true,
             actions: Vec::new(),
             data_eligible: true,
+            pending_safety_review_job: false,
             skill_source: None,
             written_states: Mutex::default(),
         }
@@ -402,6 +404,13 @@ impl ScheduleHostStores<DatabaseConnection> for Recorder {
     async fn owns_device(&self, _: &DatabaseConnection, _: i32, _: &str) -> Result<bool, DbErr> {
         unreachable!()
     }
+    async fn has_pending_safety_review_job(
+        &self,
+        _: &DatabaseConnection,
+        _: &str,
+    ) -> Result<bool, DbErr> {
+        Ok(self.pending_safety_review_job)
+    }
     async fn has_open_actions(&self, _: &DatabaseConnection, _: &str) -> Result<bool, DbErr> {
         Ok(false)
     }
@@ -459,7 +468,7 @@ impl ScheduleHostStores<DatabaseConnection> for Recorder {
         &self,
         _: &DatabaseConnection,
     ) -> Result<Box<desk_agent_protocol::ai_agent::limits::AgentDataLimits>, DbErr> {
-        unreachable!()
+        Ok(Box::default())
     }
     async fn active_goal_conflict(
         &self,

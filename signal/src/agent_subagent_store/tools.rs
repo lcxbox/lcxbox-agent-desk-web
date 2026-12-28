@@ -99,7 +99,11 @@ async fn source_read_context_on(
         .one(txn)
         .await?
         .ok_or_else(invalid)?;
-    Ok(decode_creation(&row)?.child_read_context())
+    let creation = decode_creation(&row)?;
+    if creation.is_pending_safety_review() {
+        return Err(invalid());
+    }
+    Ok(creation.child_read_context())
 }
 
 /// The issuing model message's label for this call.
@@ -281,6 +285,10 @@ impl SubAgentStore {
             session::write_child_session_on(&txn, &next, now).await
         })
         .await?;
+        if let Some(identity) = next.agent_role.subagent() {
+            desk_agent_data_store::agent_view_clock::bump_on(&txn, &identity.root_conversation_id)
+                .await?;
+        }
         desk_diagnose_core::future::boxed(|| async { txn.commit().await }).await?;
         next.version = version;
         *held = next;
@@ -319,6 +327,17 @@ async fn run_operation(
     let (origin, derived_id) = call_ids(session, call)?;
     Ok(match operation {
         Operation::Create(request) => boxed(|| async move {
+            if let Some(group_id) = &session.delegation_group_id {
+                let row = group_row::Entity::find()
+                    .filter(group_row::Column::GroupId.eq(group_id))
+                    .filter(group_row::Column::RootConversationId.eq(&root))
+                    .one(txn)
+                    .await?
+                    .ok_or_else(invalid)?;
+                if decode_creation(&row)?.is_pending_safety_review() {
+                    return Err(invalid());
+                }
+            }
             let main_targets = session
                 .admitted_agent_request_targets()
                 .map(<[_]>::to_vec)

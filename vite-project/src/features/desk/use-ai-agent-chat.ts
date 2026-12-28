@@ -45,7 +45,7 @@ import {
     completeSnapshot, knownSectionsParam, requireCompleteSnapshot, reuseUnchangedCore, reuseUnchangedSections, sameOrNext,
     sectionBaseOf, type SnapshotSectionBase,
 } from './agent-snapshot-sections';
-import type { AiAgentDocumentPreview, AiAgentDocumentPreviewPageResponse, AiAgentEvent, AiAgentVisualEvidence } from './ai-agent-event';
+import type { AgentDraftState, AiAgentDocumentPreview, AiAgentDocumentPreviewPageResponse, AiAgentEvent, AiAgentVisualEvidence } from './ai-agent-event';
 import {
     SIGNALING_TYPE_CODE_ERROR,
     SIGNALING_TYPE_CODE_ASK_AI_AGENT,
@@ -67,6 +67,10 @@ import {
 } from './session-target-selection';
 
 const PREVIEW_TOOL = 'desktop_preview_action';
+
+function currentDraftStepId(state: AgentDraftState): number {
+    return state.kind === 'streaming' || state.kind === 'awaiting_snapshot' ? state.stepId : 0;
+}
 
 const SNAPSHOT_TIMEOUT_MS = 30_000;
 /** Earlier pages a source jump may load before giving up. */
@@ -428,8 +432,27 @@ export type AiAgentApprovalModelReadiness = {
 
 const EMPTY_DEVICE_ALIASES: Record<string, string> = {};
 
+function retractMessageInList(items: AiAgentMessage[], messageId: string): AiAgentMessage[] {
+    let changed = false;
+    const next = items.map(item => {
+        if (item.id !== messageId) return item;
+        changed = true;
+        return {
+            ...item,
+            text: '',
+            reasoning: null,
+            citations: undefined,
+            citationsIncomplete: undefined,
+        };
+    });
+    return changed ? next : items;
+}
+
 export type PersistedSnapshot = {
     temporaryConversation?: boolean | null;
+    pendingSafetyReview?: boolean;
+    pendingSafetyMessageIds?: string[];
+    safetyRetractionRevision?: number;
     controlRevision: number;
     mainStopped: boolean;
     subagents: AiAgentDelegationSnapshot;
@@ -447,6 +470,7 @@ export type PersistedSnapshot = {
     contextNotices?: ContextNoticeDto[];
     contextUsage?: AgentContextUsage | null;
     sessionId: string;
+    sessionGeneration?: number;
     seq: number;
     active: boolean;
     latestInputSeq?: number;
@@ -639,24 +663,93 @@ export function useAiAgentChat({
     const [messages, setMessages] = useState<AiAgentMessage[]>([]);
     const [tools, setTools] = useState<AiAgentToolActivity[]>([]);
     const [draft, setDraft] = useState<ComputerActionDraftPreview | null>(null);
-    const [partial, setPartial] = useState('');
-    const partialPhase = useRef<'idle' | 'streaming' | 'awaiting_snapshot'>('idle');
-    const partialCommitOrder = useRef<number | null>(null);
-    const clearPartial = useCallback(() => {
-        partialPhase.current = 'idle';
-        partialCommitOrder.current = null;
-        setPartial('');
+    const [partial, setPartialState] = useState('');
+    const partialRef = useRef('');
+    const [reasoningPartial, setReasoningPartialState] = useState('');
+    const reasoningPartialRef = useRef('');
+    const [draftState, setDraftState] = useState<AgentDraftState>({ kind: 'idle' });
+    const draftStateRef = useRef<AgentDraftState>({ kind: 'idle' });
+    const maxSeenStepIdRef = useRef(0);
+    const setPartial = useCallback((next: string | ((current: string) => string)) => {
+        const value = typeof next === 'function' ? next(partialRef.current) : next;
+        partialRef.current = value;
+        setPartialState(value);
     }, []);
-    const holdPartialForSnapshot = useCallback((overrideText?: string | null) => {
+    const setReasoningPartial = useCallback((next: string | ((current: string) => string)) => {
+        const value = typeof next === 'function' ? next(reasoningPartialRef.current) : next;
+        reasoningPartialRef.current = value;
+        setReasoningPartialState(value);
+    }, []);
+    const setDraftPhase = useCallback((next: AgentDraftState) => {
+        draftStateRef.current = next;
+        setDraftState(next);
+    }, []);
+    const clearDraft = useCallback(() => {
+        setPartial('');
+        setReasoningPartial('');
+        setDraftPhase({ kind: 'idle' });
+    }, [setDraftPhase, setPartial, setReasoningPartial]);
+    const resetDraftStream = useCallback(() => {
+        maxSeenStepIdRef.current = 0;
+        clearDraft();
+    }, [clearDraft]);
+    const holdDraftForSnapshot = useCallback((overrideText?: string | null) => {
         const hasOverride = typeof overrideText === 'string' && overrideText.length > 0;
         if (hasOverride) setPartial(overrideText);
-        if (partialPhase.current === 'streaming' || hasOverride) {
-            partialPhase.current = 'awaiting_snapshot';
-            if (partialCommitOrder.current === null || hasOverride) {
-                partialCommitOrder.current = snapshotRequestOrder.current;
+        const current = draftStateRef.current;
+        if (current.kind === 'streaming' || hasOverride) {
+            const stepId = current.kind === 'streaming' || current.kind === 'awaiting_snapshot'
+                ? current.stepId
+                : maxSeenStepIdRef.current;
+            const commitOrder = current.kind === 'awaiting_snapshot' && !hasOverride
+                ? current.commitOrder
+                : snapshotRequestOrder.current;
+            setDraftPhase({ kind: 'awaiting_snapshot', stepId, commitOrder });
+        }
+    }, [setDraftPhase, setPartial]);
+    const applyDraftDelta = useCallback((channel: 'text' | 'reasoning', delta: string, eventStep: number | null) => {
+        const setTarget = channel === 'text' ? setPartial : setReasoningPartial;
+        const setOther = channel === 'text' ? setReasoningPartial : setPartial;
+        const current = draftStateRef.current;
+        switch (current.kind) {
+            case 'resyncing':
+                if (eventStep !== null && eventStep > current.minStepId) {
+                    if (eventStep > maxSeenStepIdRef.current) maxSeenStepIdRef.current = eventStep;
+                    setDraftPhase({ kind: 'streaming', stepId: eventStep });
+                    setTarget(delta);
+                    setOther('');
+                }
+                break;
+            case 'streaming':
+                if (eventStep !== null && eventStep < current.stepId) break;
+                if (eventStep !== null && eventStep > current.stepId) {
+                    if (eventStep > maxSeenStepIdRef.current) maxSeenStepIdRef.current = eventStep;
+                    setDraftPhase({ kind: 'streaming', stepId: eventStep });
+                    setTarget(delta);
+                    setOther('');
+                } else {
+                    setTarget(existing => existing + delta);
+                }
+                break;
+            case 'awaiting_snapshot': {
+                if (eventStep !== null && eventStep < current.stepId) break;
+                const nextStep = eventStep ?? current.stepId;
+                if (nextStep > maxSeenStepIdRef.current) maxSeenStepIdRef.current = nextStep;
+                setDraftPhase({ kind: 'streaming', stepId: nextStep });
+                setTarget(delta);
+                setOther('');
+                break;
+            }
+            case 'idle': {
+                if (eventStep !== null && eventStep < maxSeenStepIdRef.current) break;
+                const nextStep = eventStep ?? maxSeenStepIdRef.current;
+                if (nextStep > maxSeenStepIdRef.current) maxSeenStepIdRef.current = nextStep;
+                setDraftPhase({ kind: 'streaming', stepId: nextStep });
+                setTarget(delta);
+                break;
             }
         }
-    }, []);
+    }, [setDraftPhase, setPartial, setReasoningPartial]);
     const [status, setStatus] = useState('idle');
     const [error, setError] = useState<string | null>(null);
     const [directoryError, setDirectoryError] = useState<string | null>(null);
@@ -742,6 +835,7 @@ export function useAiAgentChat({
     const directorySelectors = useRef<{ conversationId: string; clientRequestId: string } | null>(null);
     const [hydrating, setHydrating] = useState(false);
     const [historyRestoreFailed, setHistoryRestoreFailed] = useState(false);
+    const [pendingSafetyReview, setPendingSafetyReview] = useState(false);
     const [remoteActive, setRemoteActive] = useState(false);
     const [contextUpdating, setContextUpdating] = useState(false);
     const [approvalInitializing, setApprovalInitializing] = useState(false);
@@ -885,17 +979,25 @@ export function useAiAgentChat({
     const snapshotWatermark = useRef<{
         conversationId: string;
         sessionId: string;
+        sessionGeneration: number;
         seq: number;
         requestOrder: number;
         inputRevision?: number;
         controlRevision: number;
         settledRequestIds: Set<string>;
+        pendingSafetyReview?: boolean;
+        pendingSafetyMessageIds?: string[];
+        safetyRetractionRevision?: number;
     } | null>(null);
+    const safetyRetractionWatermarkRef = useRef(0);
+    const observedPendingSafetyIdsRef = useRef<Set<string>>(new Set());
+    const refreshTimelineRef = useRef<(invalidated?: boolean) => void>(() => undefined);
     // Retain only durable snapshots, not optimistic/streaming messages. Once
     // history is expanded, tail polling must not collapse the loaded window.
     const historyWindow = useRef<{
         conversationId: string;
         sessionId: string;
+        sessionGeneration: number;
         expanded: boolean;
         messages: AiAgentMessage[];
         tools: AiAgentToolActivity[];
@@ -918,7 +1020,7 @@ export function useAiAgentChat({
                 activeRequestAck.current = null;
                 snapshotActiveRequest.current = null;
                 answeredTurnRef.current = null;
-                clearPartial();
+                resetDraftStream();
                 setSteerWaiting(true);
                 setRemoteActive(true);
                 setDraft(null);
@@ -933,7 +1035,7 @@ export function useAiAgentChat({
             return receipt?.question ? [...items, { id, conversation, streamId: requestId, requestId, busy: false,
                 inputRevision: revision, question: receipt.question, confirmedOrder: snapshotRequestOrder.current }] : items;
         });
-    }, [clearPartial, rememberQueueStream, updateSentInputs]);
+    }, [rememberQueueStream, resetDraftStream, updateSentInputs]);
 
     const acknowledgeRestoredInput = useCallback((conversation: string, id: string) => {
         const question = submittedDraft(conversationStorageScope, id);
@@ -1001,6 +1103,8 @@ export function useAiAgentChat({
     const loadRequestQueue = useCallback(async (expectedConversation: string) => {
         const order = ++queueReadOrder.current;
         const epoch = snapshotEpoch.current;
+        const expectedGeneration = snapshotWatermark.current?.conversationId === expectedConversation
+            ? snapshotWatermark.current.sessionGeneration : null;
         const saved = queuedSession.current;
         const query = saved?.conversation === expectedConversation
             ? new URLSearchParams({ session: saved.sessionId })
@@ -1014,7 +1118,10 @@ export function useAiAgentChat({
             });
             const body = response.ok ? await response.json() : null;
             if (conversationId.current !== expectedConversation || epoch !== snapshotEpoch.current
-                || order !== queueReadOrder.current) return;
+                || order !== queueReadOrder.current
+                || (expectedGeneration !== null && snapshotWatermark.current
+                    && snapshotWatermark.current.conversationId === expectedConversation
+                    && snapshotWatermark.current.sessionGeneration !== expectedGeneration)) return;
             // An unresolved selector is not an authoritative empty queue.
             if (body?.success === false) return body.code === deskErrorCodeEnum.PERMISSION_ERROR ? null : undefined;
             const queue = body?.data as AiAgentMainRequestsDto | undefined;
@@ -1166,6 +1273,10 @@ export function useAiAgentChat({
             if (
                 typeof snapshot.sessionId !== 'string'
                 || snapshot.sessionId.length === 0
+                || (snapshot.sessionGeneration !== undefined
+                    && (!Number.isSafeInteger(snapshot.sessionGeneration) || snapshot.sessionGeneration < 1))
+                || (snapshot.safetyRetractionRevision !== undefined
+                    && (!Number.isSafeInteger(snapshot.safetyRetractionRevision) || snapshot.safetyRetractionRevision < 0))
                 || !Number.isSafeInteger(snapshot.seq)
                 || snapshot.seq < 0
                 || !Number.isSafeInteger(snapshot.controlRevision) || snapshot.controlRevision < 1
@@ -1174,27 +1285,75 @@ export function useAiAgentChat({
                 || snapshot.subagents.subagent_id != null || snapshot.subagents.parent_session_id != null
                 || (requireApprovalState && typeof snapshot.approvalModelReadiness?.available !== 'boolean')
             ) return failed();
+            const nextGeneration = snapshot.sessionGeneration ?? 1;
+            const nextPendingSafetyReview = Boolean(snapshot.pendingSafetyReview);
+            const nextPendingSafetyMessageIds = Array.isArray(snapshot.pendingSafetyMessageIds)
+                ? snapshot.pendingSafetyMessageIds
+                : [];
+            const nextRetractionRev = snapshot.safetyRetractionRevision ?? 0;
             const watermark = snapshotWatermark.current;
-            if (
-                watermark
-                && (
+            const sameConversationWatermark = watermark && watermark.conversationId === expectedConversationId ? watermark : null;
+            if (sameConversationWatermark && nextGeneration < sameConversationWatermark.sessionGeneration) {
+                return 'ignored';
+            }
+            const generationAdvanced = Boolean(
+                sameConversationWatermark && nextGeneration > sameConversationWatermark.sessionGeneration,
+            );
+            if (!generationAdvanced && watermark) {
+                if (
                     watermark.conversationId !== expectedConversationId
                     || (
                         watermark.sessionId === snapshot.sessionId
-                        && (snapshot.seq < watermark.seq || (snapshot.seq === watermark.seq
-                            && expectedRequestOrder <= watermark.requestOrder))
+                        && (
+                            nextRetractionRev < (watermark.safetyRetractionRevision ?? 0)
+                            || snapshot.seq < watermark.seq
+                            || (snapshot.seq === watermark.seq && expectedRequestOrder <= watermark.requestOrder)
+                        )
                     )
                     || (
                         watermark.sessionId !== snapshot.sessionId
                         && expectedRequestOrder <= watermark.requestOrder
                     )
-                )
-            ) return 'ignored';
-            if (watermark?.sessionId === snapshot.sessionId
-                && (snapshot.inputRevision ?? 0) < Math.max(0, ...appliedSteers.current.values(), stream.current?.revision ?? 0)) {
-                return 'ignored';
+                ) return 'ignored';
+                if (watermark.sessionId === snapshot.sessionId
+                    && (snapshot.inputRevision ?? 0) < Math.max(0, ...appliedSteers.current.values(), stream.current?.revision ?? 0)) {
+                    return 'ignored';
+                }
             }
-            if (watermark && watermark.sessionId !== snapshot.sessionId) resetSteering();
+            const retractionAdvanced = !generationAdvanced
+                && sameConversationWatermark?.sessionId === snapshot.sessionId
+                && nextRetractionRev > (sameConversationWatermark.safetyRetractionRevision ?? 0);
+            if (generationAdvanced) {
+                resetSteering();
+                activeRequest.current = null;
+                activeRequestAck.current = null;
+                snapshotActiveRequest.current = null;
+                answeredTurnRef.current = null;
+                resetDraftStream();
+                setDraft(null);
+                snapshotSections.current = null;
+                appliedSnapshot.current = null;
+                projectionCache.current = null;
+                historyWindow.current = null;
+                olderRequest.current = null;
+                setLoadingOlderMessages(false);
+                safetyRetractionWatermarkRef.current += 1;
+                observedPendingSafetyIdsRef.current.clear();
+                setPendingSafetyReview(false);
+                suppressedTerminalErrorRef.current = null;
+                lastSeq.current = -1;
+                queueReadOrder.current += 1;
+                snapshotAcceptanceFloor.current = expectedRequestOrder;
+                removeSentInputs(item => item.conversation === expectedConversationId);
+            } else if (watermark && watermark.sessionId !== snapshot.sessionId) {
+                resetSteering();
+                safetyRetractionWatermarkRef.current += 1;
+                observedPendingSafetyIdsRef.current.clear();
+            } else if (retractionAdvanced) {
+                safetyRetractionWatermarkRef.current += 1;
+                olderRequest.current = null;
+                setLoadingOlderMessages(false);
+            }
             const pending = pendingDelivery.current;
             if (pending?.conversation === expectedConversationId && pending.payload.intent.kind !== 'steer'
                 && snapshot.messages.some(message => message.id === pending.id && message.role === 'user')) {
@@ -1215,7 +1374,7 @@ export function useAiAgentChat({
                 temporaryConversationRef.current = snapshot.temporaryConversation;
                 setTemporaryConversation(snapshot.temporaryConversation);
             }
-            const settledRequestIds = new Set(watermark?.sessionId === snapshot.sessionId ? watermark.settledRequestIds : []);
+            const settledRequestIds = new Set(!generationAdvanced && watermark?.sessionId === snapshot.sessionId ? watermark.settledRequestIds : []);
             const members = snapshot.steeringMembers ?? [];
             const head = members[0];
             if (head) rememberQueueStream(head.mainRequestId);
@@ -1291,13 +1450,18 @@ export function useAiAgentChat({
             snapshotWatermark.current = {
                 conversationId: expectedConversationId,
                 sessionId: snapshot.sessionId,
+                sessionGeneration: nextGeneration,
                 seq: snapshot.seq,
                 requestOrder: expectedRequestOrder,
                 inputRevision: snapshot.inputRevision,
                 controlRevision: snapshot.controlRevision,
                 settledRequestIds,
+                pendingSafetyReview: nextPendingSafetyReview,
+                pendingSafetyMessageIds: nextPendingSafetyMessageIds,
+                safetyRetractionRevision: nextRetractionRev,
             };
-            if (expectedQueueOrder === queueReadOrder.current && Array.isArray(snapshot.mainRequests)) {
+            setPendingSafetyReview(nextPendingSafetyReview);
+            if ((generationAdvanced || expectedQueueOrder === queueReadOrder.current) && Array.isArray(snapshot.mainRequests)) {
                 queueReadOrder.current += 1;
                 observeQueue(expectedConversationId, { sessionId: snapshot.sessionId, items: snapshot.mainRequests }, expectedRequestOrder);
             }
@@ -1334,7 +1498,7 @@ export function useAiAgentChat({
                 // it: the server's active request, if any, is the current one.
                 activeRequest.current = null;
                 activeRequestAck.current = null;
-                clearPartial();
+                resetDraftStream();
                 if (stoppingRequest.current === local) clearStopping();
             }
             if (!snapshot.active) {
@@ -1361,8 +1525,10 @@ export function useAiAgentChat({
                 };
             }
             const previous = historyWindow.current;
-            const expanded = previous?.conversationId === expectedConversationId
-                && previous.sessionId === snapshot.sessionId && previous.expanded;
+            const expanded = !retractionAdvanced
+                && previous?.conversationId === expectedConversationId
+                && previous.sessionId === snapshot.sessionId
+                && previous.expanded;
             const windowTools = expanded
                 ? (reusedProjection ? previous.tools : projected.tools.reduce((items, tool) => upsertTool(items, tool), previous.tools))
                 : projected.tools;
@@ -1375,8 +1541,121 @@ export function useAiAgentChat({
             };
             historyWindow.current = {
                 conversationId: expectedConversationId, sessionId: snapshot.sessionId,
+                sessionGeneration: nextGeneration,
                 expanded: Boolean(expanded), messages: windowMessages, tools: windowTools, page,
             };
+            const nextPendingSafetyIds = new Set(nextPendingSafetyMessageIds);
+            const disappearedIds: string[] = [];
+            for (const id of observedPendingSafetyIdsRef.current) {
+                if (!nextPendingSafetyIds.has(id)) disappearedIds.push(id);
+            }
+            observedPendingSafetyIdsRef.current = nextPendingSafetyIds;
+            if (expanded && disappearedIds.length > 0) {
+                const tailIds = new Set(projected.messages.map(message => message.id));
+                const staleExpandedIds = disappearedIds.filter(id =>
+                    !tailIds.has(id) && windowMessages.some(message => message.id === id));
+                if (staleExpandedIds.length > 0) {
+                    const expectedRetractionWatermark = safetyRetractionWatermarkRef.current;
+                    const expectedSessionId = snapshot.sessionId;
+                    const expectedMinSeq = snapshot.seq;
+                    const expectedSafetyRev = nextRetractionRev;
+                    const fallbackToTail = () => {
+                        if (
+                            snapshotEpoch.current !== expectedEpoch
+                            || conversationId.current !== expectedConversationId
+                            || safetyRetractionWatermarkRef.current !== expectedRetractionWatermark
+                        ) return;
+                        safetyRetractionWatermarkRef.current += 1;
+                        olderRequest.current = null;
+                        setLoadingOlderMessages(false);
+                        snapshotSections.current = null;
+                        appliedSnapshot.current = null;
+                        projectionCache.current = null;
+                        if (historyWindow.current) {
+                            historyWindow.current = { ...historyWindow.current, expanded: false };
+                        }
+                        snapshotAcceptanceFloor.current = snapshotRequestOrder.current + 1;
+                        refreshTimelineRef.current(true);
+                    };
+                    for (const id of staleExpandedIds) {
+                        void (async () => {
+                            try {
+                                const response = await fetch(
+                                    `${sessionQuery(deskId, expectedConversationId)}&message_around=${encodeURIComponent(id)}&message_limit=100`,
+                                    {
+                                        credentials: 'include',
+                                        cache: 'no-store',
+                                        headers: { Accept: 'application/json' },
+                                        signal: AbortSignal.timeout(SNAPSHOT_TIMEOUT_MS),
+                                    },
+                                );
+                                const body = response.ok ? await response.json() : null;
+                                const around = body?.success === false
+                                    ? null
+                                    : requireCompleteSnapshot(body?.data as PersistedSnapshot | undefined);
+                                const currentWatermark = snapshotWatermark.current;
+                                if (
+                                    snapshotEpoch.current !== expectedEpoch
+                                    || conversationId.current !== expectedConversationId
+                                    || safetyRetractionWatermarkRef.current !== expectedRetractionWatermark
+                                    || !currentWatermark
+                                    || currentWatermark.conversationId !== expectedConversationId
+                                    || currentWatermark.sessionId !== expectedSessionId
+                                    || currentWatermark.sessionGeneration !== nextGeneration
+                                ) return;
+                                if (
+                                    !around
+                                    || around.sessionId !== expectedSessionId
+                                    || (around.sessionGeneration ?? 1) !== nextGeneration
+                                    || !Number.isSafeInteger(around.seq) || around.seq < expectedMinSeq
+                                    || (around.safetyRetractionRevision !== undefined
+                                        && (!Number.isSafeInteger(around.safetyRetractionRevision) || around.safetyRetractionRevision < 0))
+                                    || (around.safetyRetractionRevision ?? 0) < (currentWatermark.safetyRetractionRevision ?? 0)
+                                    || (around.safetyRetractionRevision ?? 0) > expectedSafetyRev
+                                    || !Array.isArray(around.messages)
+                                ) {
+                                    fallbackToTail();
+                                    return;
+                                }
+                                const updated = around.messages.find(message => message.id === id);
+                                if (!updated) {
+                                    fallbackToTail();
+                                    return;
+                                }
+                                const patchMessage = (items: AiAgentMessage[]) => {
+                                    let changed = false;
+                                    const next = items.map(item => {
+                                        if (item.id !== id) return item;
+                                        changed = true;
+                                        return {
+                                            ...item,
+                                            text: updated.text,
+                                            reasoning: item.role === 'assistant' ? (updated.reasoning ?? null) : item.reasoning,
+                                            citations: updated.citations,
+                                            citationsIncomplete: updated.citationsIncomplete,
+                                        };
+                                    });
+                                    return changed ? next : items;
+                                };
+                                if (
+                                    historyWindow.current
+                                    && historyWindow.current.conversationId === expectedConversationId
+                                    && historyWindow.current.sessionId === expectedSessionId
+                                    && historyWindow.current.sessionGeneration === nextGeneration
+                                ) {
+                                    const nextWindowMessages = patchMessage(historyWindow.current.messages);
+                                    if (nextWindowMessages !== historyWindow.current.messages) {
+                                        historyWindow.current = { ...historyWindow.current, messages: nextWindowMessages };
+                                    }
+                                }
+                                setMessages(patchMessage);
+                            } catch {
+                                fallbackToTail();
+                            }
+                        })();
+                    }
+                }
+            }
 
             setAttachments(projected.attachments);
             setFileScope(snapshot.fileScope ?? { revision: 0, directories: [] });
@@ -1402,12 +1681,13 @@ export function useAiAgentChat({
                     (items, next) => upsertVisualEvidence(items, next),
                     [] as AiAgentVisualEvidence[],
                 ).map((next) => {
+                    if (generationAdvanced) return next;
                     const live = current.find((item) => item.evidence_id === next.evidence_id);
                     return live?.preview_data_url && !next.preview_data_url
                         ? { ...next, status: live.status, preview_data_url: live.preview_data_url }
                         : next;
                 });
-                return sameEvidence(current, merged) ? current : merged;
+                return !generationAdvanced && sameEvidence(current, merged) ? current : merged;
             });
             // The stream can preview text, but only the snapshot orders
             // committed reasoning, tool calls, and results.
@@ -1429,37 +1709,36 @@ export function useAiAgentChat({
                     || snapshot.seq > watermark.seq
                     || !reusedProjection;
                 const previousIds = new Set(previous?.messages.map(message => message.id));
-                const committedText = projected.messages.filter(message => message.role === 'assistant'
-                    && message.text && !previousIds.has(message.id));
-                if (partialPhase.current === 'awaiting_snapshot') {
-                    if (partialCommitOrder.current !== null && expectedRequestOrder > partialCommitOrder.current && snapshotAdvanced) {
-                        clearPartial();
-                    } else if (committedText.length > 0) {
-                        setPartial(current => {
-                            const trimmed = current.trim();
-                            if (trimmed && committedText.some(message => message.text.trim() === trimmed)) {
-                                partialPhase.current = 'idle';
-                                partialCommitOrder.current = null;
-                                return '';
-                            }
-                            return current;
-                        });
+                const committedAssistant = projected.messages.filter(message => message.role === 'assistant'
+                    && !previousIds.has(message.id));
+                const currentDraft = draftStateRef.current;
+                const matchesCommitted = () => {
+                    if (committedAssistant.length === 0) return false;
+                    const partialTrimmed = partialRef.current.trim();
+                    if (partialTrimmed) {
+                        return committedAssistant.some(message => message.text.trim() === partialTrimmed);
                     }
-                } else if (partialPhase.current === 'streaming' && committedText.length > 0) {
-                    setPartial(current => {
-                        const trimmed = current.trim();
-                        if (trimmed && committedText.some(message => message.text.trim() === trimmed)) {
-                            partialPhase.current = 'idle';
-                            partialCommitOrder.current = null;
-                            return '';
-                        }
-                        return current;
-                    });
+                    const reasoningTrimmed = reasoningPartialRef.current.trim();
+                    if (reasoningTrimmed) {
+                        return committedAssistant.some(message => (message.reasoning ?? '').trim() === reasoningTrimmed);
+                    }
+                    return false;
+                };
+                if (currentDraft.kind === 'resyncing') {
+                    if (snapshotAdvanced) clearDraft();
+                } else if (currentDraft.kind === 'awaiting_snapshot') {
+                    if (expectedRequestOrder > currentDraft.commitOrder && snapshotAdvanced) {
+                        clearDraft();
+                    } else if (matchesCommitted()) {
+                        clearDraft();
+                    }
+                } else if (currentDraft.kind === 'streaming' && matchesCommitted()) {
+                    clearDraft();
                 }
             }
             setRemoteActive(Boolean((snapshot.active && !answeredTurnLocked) || activeRequest.current || waitingForClaim));
             if (!activeRequest.current) {
-                clearPartial();
+                resetDraftStream();
                 const last = projected.messages.at(-1);
                 const toolCallTailHasFinalAnswer = (() => {
                     if (last?.role !== 'tool_call') return false;
@@ -1551,7 +1830,7 @@ export function useAiAgentChat({
                 setHydrating(false);
             }
         }
-    }, [acknowledgeDelivery, clearPartial, deskId, observeQueue, patchSentInput, queueOnly, rememberQueueStream, removeSentInputs, resetSteering]);
+    }, [acknowledgeDelivery, clearDraft, deskId, observeQueue, patchSentInput, queueOnly, rememberQueueStream, removeSentInputs, resetDraftStream, resetSteering]);
 
     const timelineRead = useRef<{ conversation: string; epoch: number; invalidated: boolean; abortCurrent: (() => void) | null } | null>(null);
     const refreshTimeline = useCallback((invalidated = false) => {
@@ -1590,6 +1869,7 @@ export function useAiAgentChat({
             }
         })();
     }, [loadRequestQueue, loadSnapshot]);
+    refreshTimelineRef.current = refreshTimeline;
 
     const settlePromotion = useCallback((conversation: string, identity: PendingInputIdentity, failed: boolean) => {
         const { requestId, clientMessageId, intent } = identity;
@@ -1787,6 +2067,8 @@ export function useAiAgentChat({
             return false;
         }
         const expectedEpoch = snapshotEpoch.current;
+        const expectedRetractionWatermark = safetyRetractionWatermarkRef.current;
+        const expectedSafetyRev = watermark.safetyRetractionRevision ?? 0;
         const request = {};
         olderRequest.current = request;
         setLoadingOlderMessages(true);
@@ -1801,17 +2083,36 @@ export function useAiAgentChat({
             if (
                 !snapshot
                 || snapshotEpoch.current !== expectedEpoch
+                || safetyRetractionWatermarkRef.current !== expectedRetractionWatermark
                 || olderRequest.current !== request
                 || snapshotWatermark.current?.sessionId !== watermark.sessionId
+                || snapshotWatermark.current?.sessionGeneration !== watermark.sessionGeneration
+                || (snapshot.sessionGeneration ?? 1) !== watermark.sessionGeneration
                 || conversationId.current !== expectedConversationId
                 || snapshot.sessionId !== watermark.sessionId
                 || !Number.isSafeInteger(snapshot.seq) || snapshot.seq < watermark.seq
+                || (snapshot.safetyRetractionRevision !== undefined
+                    && (!Number.isSafeInteger(snapshot.safetyRetractionRevision) || snapshot.safetyRetractionRevision < 0))
+                || (snapshot.safetyRetractionRevision ?? 0) < (snapshotWatermark.current?.safetyRetractionRevision ?? 0)
                 || !Array.isArray(snapshot.messages)
             ) return false;
+            if ((snapshot.safetyRetractionRevision ?? 0) > expectedSafetyRev) {
+                safetyRetractionWatermarkRef.current += 1;
+                snapshotSections.current = null;
+                appliedSnapshot.current = null;
+                projectionCache.current = null;
+                if (historyWindow.current) {
+                    historyWindow.current = { ...historyWindow.current, expanded: false };
+                }
+                snapshotAcceptanceFloor.current = snapshotRequestOrder.current + 1;
+                refreshTimeline(true);
+                return false;
+            }
             const projected = projectPersistedSnapshot(snapshot);
             const current = historyWindow.current;
             if (!current || current.conversationId !== expectedConversationId
-                || current.sessionId !== snapshot.sessionId) return false;
+                || current.sessionId !== snapshot.sessionId
+                || current.sessionGeneration !== watermark.sessionGeneration) return false;
             const page = {
                 hasMore: Boolean(snapshot.messagePage?.hasMore),
                 nextBeforeMessageId: snapshot.messagePage?.nextBeforeMessageId ?? null,
@@ -1832,7 +2133,7 @@ export function useAiAgentChat({
                 setLoadingOlderMessages(false);
             }
         }
-    }, [deskId, setMessagePage]);
+    }, [deskId, refreshTimeline, setMessagePage]);
 
     /** Loads earlier pages until a message is present, within a small page budget. */
     const revealMessage = useCallback(async (id: string): Promise<boolean> => {
@@ -1883,6 +2184,9 @@ export function useAiAgentChat({
         }
         snapshotEpoch.current += 1;
         snapshotWatermark.current = null;
+        safetyRetractionWatermarkRef.current += 1;
+        observedPendingSafetyIdsRef.current.clear();
+        setPendingSafetyReview(false);
         queuedSession.current = null;
         queueStreamIds.current.clear();
         resetSteering();
@@ -1904,7 +2208,7 @@ export function useAiAgentChat({
         setMessages([]);
         setTools([]);
         setDraft(null);
-        clearPartial();
+        resetDraftStream();
         setStatus('idle');
         setError(null);
         setHistoryRestoreFailed(false);
@@ -1962,7 +2266,7 @@ export function useAiAgentChat({
         void loadSnapshot(stored, true).then(outcome => {
             if (outcome === 'missing') return loadRequestQueue(stored);
         });
-    }, [clearPartial, conversationStorageScope, deskId, initialConversationId, loadRequestQueue, loadSnapshot, queueOnly, removeSentInputs, resetSteering, restoreCachedDevice]);
+    }, [conversationStorageScope, deskId, initialConversationId, loadRequestQueue, loadSnapshot, queueOnly, removeSentInputs, resetDraftStream, resetSteering, restoreCachedDevice]);
 
     useEffect(() => {
         restoreInputs();
@@ -2043,6 +2347,9 @@ export function useAiAgentChat({
             setPendingInputCount(0);
             snapshotEpoch.current += 1;
             snapshotWatermark.current = null;
+            safetyRetractionWatermarkRef.current += 1;
+            observedPendingSafetyIdsRef.current.clear();
+            setPendingSafetyReview(false);
             queuedSession.current = null;
             queueStreamIds.current.clear();
             resetSteering();
@@ -2061,7 +2368,7 @@ export function useAiAgentChat({
             setMessages([]);
             setTools([]);
             setDraft(null);
-            clearPartial();
+            resetDraftStream();
             setError(null);
             setHistoryRestoreFailed(false);
             setAttachments([]);
@@ -2087,7 +2394,7 @@ export function useAiAgentChat({
         };
         window.addEventListener('storage', onStorage);
         return () => window.removeEventListener('storage', onStorage);
-    }, [clearDeliveryRetry, clearPartial, conversationStorageScope, loadRequestQueue, loadSnapshot, restoreInputs,
+    }, [clearDeliveryRetry, conversationStorageScope, loadRequestQueue, loadSnapshot, resetDraftStream, restoreInputs,
         removeSentInputs, resetSteering]);
 
     useEffect(() => () => {
@@ -2204,6 +2511,31 @@ export function useAiAgentChat({
         const currentSubmission = !progress && pending?.requestId === event.request_id;
         const currentSession = snapshotWatermark.current?.sessionId ?? queuedSession.current?.sessionId;
         if (event.main_request_session_id && currentSession && event.main_request_session_id !== currentSession) return;
+        if (progress && event.kind === 'message_retracted') {
+            if (!currentSession || !event.main_request_session_id || event.main_request_session_id !== currentSession) return;
+            if (event.message_id) {
+                const targetId = event.message_id;
+                if (historyWindow.current) {
+                    const nextWindowMessages = retractMessageInList(historyWindow.current.messages, targetId);
+                    if (nextWindowMessages !== historyWindow.current.messages) {
+                        historyWindow.current = { ...historyWindow.current, messages: nextWindowMessages };
+                    }
+                }
+                setMessages(current => retractMessageInList(current, targetId));
+            }
+            safetyRetractionWatermarkRef.current += 1;
+            olderRequest.current = null;
+            setLoadingOlderMessages(false);
+            snapshotSections.current = null;
+            appliedSnapshot.current = null;
+            projectionCache.current = null;
+            if (historyWindow.current) {
+                historyWindow.current = { ...historyWindow.current, expanded: false };
+            }
+            snapshotAcceptanceFloor.current = snapshotRequestOrder.current + 1;
+            refreshTimeline(true);
+            return;
+        }
         if (!progress && (!currentSubmission || (event.client_message_id && event.client_message_id !== pending.id)
             || (event.kind !== 'status' && event.kind !== 'error'))) return;
         if (progress && event.status === 'queued') return;
@@ -2342,7 +2674,7 @@ export function useAiAgentChat({
                 && steeredRevision >= (stream.current?.revision ?? 0))))) {
             activeRequest.current = event.request_id;
             lastSeq.current = -1;
-            clearPartial();
+            resetDraftStream();
             setRemoteActive(true);
         }
         if (event.request_id !== activeRequest.current) {
@@ -2362,8 +2694,9 @@ export function useAiAgentChat({
             setSteerWaiting(false);
         }
         if (event.seq <= lastSeq.current) return;
-        if (progress && lastSeq.current >= 0 && event.seq > lastSeq.current + 1) refreshTimeline(false);
+        const hasSeqGap = progress && lastSeq.current >= 0 && event.seq > lastSeq.current + 1;
         lastSeq.current = event.seq;
+        const eventStep = typeof event.model_step_id === 'number' ? event.model_step_id : null;
         // The linked resume starts after the native claim. An ordinary start
         // and its intake acknowledgement can precede the claim.
         if (resumesQueuedStream || (event.kind !== 'turn_started' && event.status !== 'accepting'
@@ -2382,6 +2715,24 @@ export function useAiAgentChat({
         }
         if ((event.kind === 'error' || event.kind === 'retracted') && currentSubmission && pendingDelivery.current) setDeliveryState('unconfirmed');
         setContextCompressing(event.kind === 'status' && event.status === 'context_compressing');
+        if (hasSeqGap && event.kind !== 'retracted') {
+            if (event.kind === 'error' || event.kind === 'permission_required' || event.kind === 'answer') {
+                setReasoningPartial('');
+                refreshTimeline(false);
+            } else {
+                const minStepId = Math.max(maxSeenStepIdRef.current, currentDraftStepId(draftStateRef.current));
+                setPartial('');
+                setReasoningPartial('');
+                setDraftPhase({ kind: 'resyncing', minStepId });
+                refreshTimeline(false);
+                const allowNewStepDelta = (event.kind === 'partial' || event.kind === 'reasoning_partial')
+                    && eventStep !== null && eventStep > minStepId;
+                if (!allowNewStepDelta && (event.kind === 'partial' || event.kind === 'reasoning_partial'
+                    || event.kind === 'partial_committed' || event.kind === 'partial_discarded')) {
+                    return;
+                }
+            }
+        }
         switch (event.kind) {
             case 'status':
                 setStatus(event.status ?? 'running');
@@ -2389,19 +2740,37 @@ export function useAiAgentChat({
             case 'partial': {
                 const delta = event.partial_summary ?? '';
                 if (!delta) break;
-                if (partialPhase.current === 'awaiting_snapshot') {
-                    // A new model turn began before the previous snapshot arrived: replace instead of concatenating.
-                    partialPhase.current = 'streaming';
-                    partialCommitOrder.current = null;
-                    setPartial(delta);
-                } else {
-                    partialPhase.current = 'streaming';
-                    setPartial((current) => current + delta);
+                applyDraftDelta('text', delta, eventStep);
+                break;
+            }
+            case 'reasoning_partial': {
+                const delta = event.partial_summary ?? '';
+                if (!delta) break;
+                applyDraftDelta('reasoning', delta, eventStep);
+                break;
+            }
+            case 'partial_discarded': {
+                if (eventStep !== null && eventStep > maxSeenStepIdRef.current) {
+                    maxSeenStepIdRef.current = eventStep;
+                }
+                const current = draftStateRef.current;
+                if ((current.kind === 'streaming' || current.kind === 'awaiting_snapshot')
+                    && eventStep !== null && eventStep < current.stepId) {
+                    break;
+                }
+                setPartial('');
+                setReasoningPartial('');
+                if (current.kind !== 'resyncing') {
+                    setDraftPhase({ kind: 'idle' });
                 }
                 break;
             }
             case 'partial_committed':
-                holdPartialForSnapshot();
+                if (draftStateRef.current.kind === 'resyncing') break;
+                if (eventStep !== null && eventStep > maxSeenStepIdRef.current) {
+                    maxSeenStepIdRef.current = eventStep;
+                }
+                holdDraftForSnapshot();
                 refreshTimeline(true);
                 break;
             case 'turn_started':
@@ -2409,7 +2778,7 @@ export function useAiAgentChat({
                 break;
             case 'tool_started':
             case 'tool_finished': {
-                holdPartialForSnapshot();
+                holdDraftForSnapshot();
                 const started = event.kind === 'tool_started';
                 if (started) setStatus(event.awaiting_approval ? 'permission_required' : 'using_tool');
                 const callId = event.tool_call_id;
@@ -2483,10 +2852,10 @@ export function useAiAgentChat({
                                 && message.turnId === answerTurnId,
                         ),
                     );
-                    if (alreadyCommitted) clearPartial();
-                    else holdPartialForSnapshot(event.answer);
+                    if (alreadyCommitted) clearDraft();
+                    else holdDraftForSnapshot(event.answer);
                 } else {
-                    holdPartialForSnapshot(null);
+                    holdDraftForSnapshot(null);
                 }
                 snapshotAcceptanceFloor.current = snapshotRequestOrder.current + 1;
                 snapshotActiveRequest.current = null;
@@ -2505,13 +2874,13 @@ export function useAiAgentChat({
                     activeRequest.current = null;
                     activeRequestAck.current = null;
                     snapshotActiveRequest.current = null;
-                    clearPartial();
+                    resetDraftStream();
                     refreshTimeline(true);
                     return;
                 }
                 setError(agentErrorMessage(translate.current, event.error?.error_code,
                     event.error?.message, 'The AI Agent turn could not complete.'));
-                clearPartial();
+                resetDraftStream();
                 setStatus('error');
                 activeRequest.current = null;
                 clearStopping();
@@ -2519,8 +2888,8 @@ export function useAiAgentChat({
                 if (conversationId.current) void loadSnapshot(conversationId.current);
                 break;
         }
-    }, [acknowledgeDelivery, applySteer, clearDeliveryRetry, clearPartial, conversationStorageScope, deskId, holdPartialForSnapshot,
-        loadRequestQueue, loadSnapshot, patchSentInput, refreshTimeline, rememberQueueStream, removeSentInputs]);
+    }, [acknowledgeDelivery, applyDraftDelta, applySteer, clearDeliveryRetry, clearDraft, conversationStorageScope, deskId, holdDraftForSnapshot,
+        loadRequestQueue, loadSnapshot, patchSentInput, refreshTimeline, rememberQueueStream, removeSentInputs, resetDraftStream, setDraftPhase, setPartial, setReasoningPartial]);
     useEffect(() => subscribe(handleFrame), [handleFrame, subscribe]);
     useEffect(() => {
         for (const [id, frames] of earlyProgress.current) {
@@ -2534,6 +2903,9 @@ export function useAiAgentChat({
         if (!conversationId.current) {
             snapshotEpoch.current += 1;
             snapshotWatermark.current = null;
+            safetyRetractionWatermarkRef.current += 1;
+            observedPendingSafetyIdsRef.current.clear();
+            setPendingSafetyReview(false);
             historyWindow.current = null;
             olderRequest.current = null;
             setContextCompressing(false);
@@ -2767,7 +3139,7 @@ export function useAiAgentChat({
         }
         if (nativeTurn) {
             setDraft(null);
-            clearPartial();
+            resetDraftStream();
             answeredTurnRef.current = null;
             setRemoteActive(true);
             documentPreviewPageRequests.current.clear();
@@ -3200,7 +3572,7 @@ export function useAiAgentChat({
             activeRequestAck.current = null;
             setRemoteActive(false);
             setMainStopped(true);
-            clearPartial();
+            resetDraftStream();
             setStatus('cancelled');
             setStopConfirmation(null);
             await loadSnapshot(selection.conversation);
@@ -3217,7 +3589,7 @@ export function useAiAgentChat({
             window.clearTimeout(timer);
             if (isCurrent()) clearStopping(true);
         }
-    }, [deskId, loadSnapshot, clearStopping]);
+    }, [deskId, loadSnapshot, clearStopping, resetDraftStream]);
 
     const stop = useCallback(() => {
         const watermark = snapshotWatermark.current;
@@ -3257,6 +3629,9 @@ export function useAiAgentChat({
         contextTimer.current = null;
         snapshotEpoch.current += 1;
         snapshotWatermark.current = null;
+        safetyRetractionWatermarkRef.current += 1;
+        observedPendingSafetyIdsRef.current.clear();
+        setPendingSafetyReview(false);
         queuedSession.current = null;
         queueStreamIds.current.clear();
         resetSteering();
@@ -3270,7 +3645,7 @@ export function useAiAgentChat({
         setMessages([]);
         setTools([]);
         setDraft(null);
-        clearPartial();
+        resetDraftStream();
         setStatus('idle');
         setError(null);
         setHydrating(false);
@@ -3315,7 +3690,7 @@ export function useAiAgentChat({
         } catch {
             // Nothing else to clear.
         }
-    }, [clearDeliveryRetry, clearPartial, conversationStorageScope, deskId, removeSentInputs, resetSteering, sendMessage]);
+    }, [clearDeliveryRetry, conversationStorageScope, deskId, removeSentInputs, resetDraftStream, resetSteering, sendMessage]);
 
     const forgetConversation = useCallback((id: string | null) => {
         if (id) forgetInputIdentities(conversationStorageScope, id);
@@ -3443,9 +3818,12 @@ export function useAiAgentChat({
         tools,
         draft,
         partial,
+        reasoningPartial,
+        draftState,
         status,
         error: historyRestoreFailed ? 'history_restore_failed' : error ?? directoryError,
         historyRestoreFailed,
+        pendingSafetyReview,
         attachments,
         fileScope,
         deviceAliases,

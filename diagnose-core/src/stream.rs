@@ -49,6 +49,12 @@ pub struct StreamingTurnSink<S> {
     seq: u32,
     terminated: bool,
     uncommitted_partial: bool,
+    uncommitted_reasoning: bool,
+    model_step_id: u32,
+    emitted_reasoning: String,
+    pending_reasoning_ws: String,
+    reasoning_bytes: usize,
+    reasoning_capped: bool,
     context_compacted_generation: Option<u32>,
     context_compressing_generation: Option<u32>,
     /// Machine-readable AI marking stamped onto the terminal `Answer` frame, when
@@ -74,6 +80,12 @@ impl<S: AgentFrameSink> StreamingTurnSink<S> {
             seq: initial_seq,
             terminated: false,
             uncommitted_partial: false,
+            uncommitted_reasoning: false,
+            model_step_id: 1,
+            emitted_reasoning: String::new(),
+            pending_reasoning_ws: String::new(),
+            reasoning_bytes: 0,
+            reasoning_capped: false,
             context_compacted_generation: None,
             context_compressing_generation: None,
             provenance: None,
@@ -114,6 +126,19 @@ impl<S: AgentFrameSink> StreamingTurnSink<S> {
         self.emit_error(error, None);
     }
 
+    fn has_uncommitted_stream(&self) -> bool {
+        self.uncommitted_partial || self.uncommitted_reasoning
+    }
+
+    fn reset_step_draft(&mut self) {
+        self.uncommitted_partial = false;
+        self.uncommitted_reasoning = false;
+        self.emitted_reasoning.clear();
+        self.pending_reasoning_ws.clear();
+        self.reasoning_bytes = 0;
+        self.reasoning_capped = false;
+    }
+
     fn emit_error(&mut self, error: AgentError, reason: Option<StreamRetractionReason>) {
         if self.terminated {
             return;
@@ -126,7 +151,7 @@ impl<S: AgentFrameSink> StreamingTurnSink<S> {
             None => AgentEvent::error(&self.request_id, seq, error),
         };
         self.sink.emit(event);
-        self.uncommitted_partial = false;
+        self.reset_step_draft();
         self.terminated = true;
     }
 
@@ -184,6 +209,51 @@ impl<S: AgentFrameSink> StreamingTurnSink<S> {
 }
 
 impl<S: AgentFrameSink> TurnSink for StreamingTurnSink<S> {
+    fn on_reasoning_delta(&mut self, delta: &str) {
+        if self.terminated || self.reasoning_capped || delta.is_empty() {
+            return;
+        }
+        let remaining = crate::reasoning_display::MAX_BYTES.saturating_sub(self.reasoning_bytes);
+        let mut end = delta.len().min(remaining);
+        while !delta.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end < delta.len() {
+            self.reasoning_capped = true;
+        }
+        let slice = &delta[..end];
+        if slice.is_empty() {
+            return;
+        }
+        self.reasoning_bytes += slice.len();
+        if !self.uncommitted_reasoning && slice.trim().is_empty() {
+            self.pending_reasoning_ws.push_str(slice);
+            return;
+        }
+        let emitted = if self.pending_reasoning_ws.is_empty() {
+            slice.to_owned()
+        } else {
+            let mut combined = std::mem::take(&mut self.pending_reasoning_ws);
+            combined.push_str(slice);
+            combined
+        };
+        self.emitted_reasoning.push_str(&emitted);
+        let seq = self.next_seq();
+        self.sink.emit(
+            AgentEvent::reasoning_partial(&self.request_id, seq, emitted)
+                .with_model_step_id(self.model_step_id),
+        );
+        self.uncommitted_reasoning = true;
+    }
+
+    fn verify_reasoning_projection(&self, final_display_reasoning: Option<&str>) -> bool {
+        if !self.uncommitted_reasoning {
+            return true;
+        }
+        final_display_reasoning
+            .is_some_and(|text| text.starts_with(self.emitted_reasoning.as_str()))
+    }
+
     fn on_text_delta(&mut self, delta: &str) {
         // Provisional streaming text; the committed answer is authoritative. Skip
         // empty deltas to avoid emitting no-op partial frames.
@@ -191,30 +261,45 @@ impl<S: AgentFrameSink> TurnSink for StreamingTurnSink<S> {
             return;
         }
         let seq = self.next_seq();
-        self.sink
-            .emit(AgentEvent::partial(&self.request_id, seq, delta));
+        self.sink.emit(
+            AgentEvent::partial(&self.request_id, seq, delta)
+                .with_model_step_id(self.model_step_id),
+        );
         self.uncommitted_partial = true;
     }
 
     fn on_partial_committed(&mut self) {
-        if self.terminated || !self.uncommitted_partial {
+        if self.terminated || !self.has_uncommitted_stream() {
             return;
         }
         let seq = self.next_seq();
-        self.sink
-            .emit(AgentEvent::partial_committed(&self.request_id, seq));
+        self.sink.emit(
+            AgentEvent::partial_committed(&self.request_id, seq)
+                .with_model_step_id(self.model_step_id),
+        );
         self.uncommitted_partial = false;
+        self.uncommitted_reasoning = false;
+    }
+
+    fn on_model_step_committed(&mut self) {
+        if self.terminated {
+            return;
+        }
+        self.reset_step_draft();
+        self.model_step_id = self.model_step_id.saturating_add(1);
     }
 
     fn on_turn_retracted(&mut self, reason: StreamRetractionReason, error: Option<AgentError>) {
         if self.terminated {
             return;
         }
-        if self.uncommitted_partial {
+        if self.has_uncommitted_stream() {
             let seq = self.next_seq();
-            self.sink
-                .emit(AgentEvent::retracted(&self.request_id, seq, reason, error));
-            self.uncommitted_partial = false;
+            self.sink.emit(
+                AgentEvent::retracted(&self.request_id, seq, reason, error)
+                    .with_model_step_id(self.model_step_id),
+            );
+            self.reset_step_draft();
             self.terminated = true;
         } else if let Some(error) = error {
             self.emit_error(error, Some(reason));
@@ -395,7 +480,7 @@ impl<S: AgentFrameSink> TurnSink for StreamingTurnSink<S> {
             request_id,
             u32::try_from(item_count).unwrap_or(u32::MAX),
         ));
-        self.uncommitted_partial = false;
+        self.reset_step_draft();
         self.terminated = true;
     }
 
@@ -409,7 +494,7 @@ impl<S: AgentFrameSink> TurnSink for StreamingTurnSink<S> {
             frame = frame.with_provenance(provenance.clone());
         }
         self.sink.emit(frame);
-        self.uncommitted_partial = false;
+        self.reset_step_draft();
         self.terminated = true;
     }
 
@@ -458,8 +543,18 @@ impl<S: AgentFrameSink> TurnSink for StreamingTurnSink<S> {
     }
 
     fn on_turn_discarded(&mut self) {
-        // No frame: the provisional text is simply superseded. A truncated turn's
-        // terminal `Error` is emitted by the runtime via `finish_outcome`.
+        if self.terminated {
+            return;
+        }
+        if self.has_uncommitted_stream() {
+            let seq = self.next_seq();
+            self.sink.emit(
+                AgentEvent::partial_discarded(&self.request_id, seq)
+                    .with_model_step_id(self.model_step_id),
+            );
+        }
+        self.reset_step_draft();
+        self.model_step_id = self.model_step_id.saturating_add(1);
     }
 }
 
@@ -877,9 +972,8 @@ mod tests {
         );
     }
 
-    /// A turn that starts then truncates: TurnStarted, then the runtime maps the
-    /// `Truncated` outcome to a terminal error (the loop's `on_turn_discarded`
-    /// emitted no frame).
+    /// A turn that starts then truncates: TurnStarted, provisional Partial,
+    /// PartialDiscarded when the draft is cleared, then the terminal Error.
     #[test]
     fn truncated_turn_emits_start_then_terminal_error() {
         let (store, sink) = recorder();
@@ -895,9 +989,11 @@ mod tests {
             vec![
                 AgentEventKind::TurnStarted,
                 AgentEventKind::Partial,
+                AgentEventKind::PartialDiscarded,
                 AgentEventKind::Error,
             ]
         );
+        assert_eq!(ev[2].model_step_id, Some(1));
         assert!(ev.last().unwrap().is_terminal());
     }
     #[test]
@@ -1039,5 +1135,75 @@ mod tests {
             ]
         );
         assert!(events.last().unwrap().is_terminal());
+    }
+
+    #[test]
+    fn reasoning_stream_enforces_leading_ws_cap_projection_discard_and_step_advance() {
+        use desk_agent_protocol::content_safety::StreamRetractionReason;
+
+        let (store, sink) = recorder();
+        let mut bridge = StreamingTurnSink::new(sink, "r");
+        // Whitespace-only reasoning emits no frames and does not mark uncommitted stream.
+        bridge.on_reasoning_delta("  \n\t");
+        assert!(store.borrow().is_empty());
+        assert!(bridge.verify_reasoning_projection(None));
+
+        // First non-whitespace chunk flushes buffered leading whitespace once.
+        bridge.on_reasoning_delta("step");
+        assert_eq!(store.borrow().len(), 1);
+        assert_eq!(store.borrow()[0].kind, AgentEventKind::ReasoningPartial);
+        assert_eq!(
+            store.borrow()[0].partial_summary.as_deref(),
+            Some("  \n\tstep")
+        );
+        assert_eq!(store.borrow()[0].model_step_id, Some(1));
+        assert!(bridge.verify_reasoning_projection(Some("  \n\tstep two")));
+        assert!(!bridge.verify_reasoning_projection(Some("other text")));
+
+        // Discard clears draft and advances model_step_id without terminating.
+        bridge.on_turn_discarded();
+        assert!(!bridge.is_terminated());
+        assert_eq!(store.borrow()[1].kind, AgentEventKind::PartialDiscarded);
+        assert_eq!(store.borrow()[1].model_step_id, Some(1));
+
+        // Multi-byte cap accounts for leading whitespace and stops at UTF-8 boundary.
+        let lead_ws = " ".repeat(crate::reasoning_display::MAX_BYTES - 5);
+        let multibyte = "中中中"; // 9 bytes; only 1 char (3 bytes) fits
+        bridge.on_reasoning_delta(&lead_ws);
+        bridge.on_reasoning_delta(multibyte);
+        bridge.on_reasoning_delta("ignored");
+        let events = store.borrow();
+        let capped = events.last().unwrap();
+        assert_eq!(capped.kind, AgentEventKind::ReasoningPartial);
+        assert_eq!(capped.model_step_id, Some(2));
+        let payload = capped.partial_summary.as_deref().unwrap();
+        assert_eq!(payload.len(), crate::reasoning_display::MAX_BYTES - 2);
+        assert!(payload.ends_with('中'));
+        assert!(bridge.verify_reasoning_projection(Some(payload)));
+        drop(events);
+
+        // Retraction clears uncommitted reasoning and terminates stream.
+        bridge.on_turn_retracted(StreamRetractionReason::Incomplete, None);
+        assert!(bridge.is_terminated());
+        assert_eq!(
+            store.borrow().last().unwrap().kind,
+            AgentEventKind::Retracted
+        );
+        assert_eq!(store.borrow().last().unwrap().model_step_id, Some(2));
+
+        // Committed step advances model_step_id without terminating.
+        let (store2, sink2) = recorder();
+        let mut b2 = StreamingTurnSink::new(sink2, "r2");
+        b2.on_reasoning_delta("r1");
+        b2.on_partial_committed();
+        b2.on_model_step_committed();
+        b2.on_reasoning_delta("r2");
+        b2.on_answer_committed("ok");
+        let evs = store2.borrow();
+        assert_eq!(evs[0].model_step_id, Some(1));
+        assert_eq!(evs[1].kind, AgentEventKind::PartialCommitted);
+        assert_eq!(evs[1].model_step_id, Some(1));
+        assert_eq!(evs[2].model_step_id, Some(2));
+        assert_eq!(evs[3].kind, AgentEventKind::Answer);
     }
 }

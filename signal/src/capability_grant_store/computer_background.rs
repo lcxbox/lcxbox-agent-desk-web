@@ -305,6 +305,7 @@ impl SignalCapabilityGrantStore {
         .await;
         match result {
             Ok(promoted) => {
+                desk_agent_data_store::agent_view_clock::bump_on(&txn, run).await?;
                 txn.commit().await?;
                 Ok(promoted)
             }

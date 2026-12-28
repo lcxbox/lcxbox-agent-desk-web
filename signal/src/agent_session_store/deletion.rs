@@ -50,6 +50,7 @@ impl SignalAgentSessionStore {
         let now_ms = jiff::Timestamp::now().as_millisecond();
         let current = current_deletion_session(&row)?;
         let mut removed = vec![id.to_owned()];
+        let mut retired = std::collections::BTreeMap::new();
         let mut permission_ends = PendingEnds::default();
         if let Some(root) = current
             .as_deref()
@@ -76,6 +77,7 @@ impl SignalAgentSessionStore {
                         .ok_or_else(|| internal("Invalid workbench work binding"))?;
                     let (ends, _) =
                         delete_live_session_on(&txn, &work, Some(&session), now_ms).await?;
+                    retired.insert(work_id.clone(), work.version);
                     permission_ends.extend(ends);
                     removed.push(work_id);
                 } else if crate::agent_data_store::delete_retained_root_on(
@@ -90,7 +92,17 @@ impl SignalAgentSessionStore {
         }
         let (ends, current_request_id) =
             delete_live_session_on(&txn, &row, current.as_deref(), now_ms).await?;
+        retired.insert(id.to_owned(), row.version);
         permission_ends.extend(ends);
+        for (conversation_id, version) in &retired {
+            desk_agent_data_store::agent_view_clock::retire_session_on(
+                &txn,
+                conversation_id,
+                *version,
+            )
+            .await
+            .map_err(save_backend)?;
+        }
         txn.commit().await.map_err(save_backend)?;
         self.delete_traces_later(removed, actor);
         permission_ends.submit(now_ms, crate::model_metrics::runtime::submit);

@@ -146,8 +146,6 @@ async fn a_trimmed_unassociated_detail_is_not_rebuilt_by_pending_correction_chec
     let gap=detail::Entity::find().filter(detail::Column::Kind.eq("unassociated")).one(&store.db).await.unwrap().unwrap();
     let txn=store.db.begin().await.unwrap();
     detail::Entity::delete_by_id(&gap.object_id).exec(&txn).await.unwrap();
-    let (_,config)=resources::configuration(&txn).await.unwrap();
-    resources::release(&txn,&config,StorageKind::Detail,1,gap.storage_bytes).await.unwrap();
     resources::partial(&txn).await.unwrap(); txn.commit().await.unwrap();
     store.aggregate(NOW+2_000).await.unwrap(); store.aggregate(NOW+40_000).await.unwrap();
     assert_eq!(detail::Entity::find().filter(detail::Column::Kind.eq("unassociated")).count(&store.db).await.unwrap(),0);

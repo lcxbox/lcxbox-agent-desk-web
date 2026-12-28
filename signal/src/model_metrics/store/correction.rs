@@ -159,6 +159,7 @@ impl Store {
         txn: &DatabaseTransaction,
         observed: &ObservationEvent,
         config: &MetricsSettings,
+        budget: &mut BudgetTracker,
         now: i64,
         fact: &CorrectionFact,
     ) -> Result<Option<&'static str>, DbErr> {
@@ -265,7 +266,7 @@ impl Store {
             }
         }
         if let Some(reason) = self
-            .apply_state(txn, &original, config, now, correction)
+            .apply_state(txn, &original, config, budget, now, correction)
             .await?
         {
             return Ok(Some(reason));
@@ -276,6 +277,7 @@ impl Store {
                     txn,
                     &candidate,
                     config,
+                    budget,
                     now,
                     None,
                     inherited_group.map(Some),
@@ -284,9 +286,9 @@ impl Store {
         {
             return Ok(Some(reason));
         }
-        self.sync_correction_conclusion(txn, &original.object_id, config, now)
+        self.sync_correction_conclusion(txn, &original.object_id, config, budget, now)
             .await?;
-        self.sync_correction_groups(txn, &original.object_id, config, now)
+        self.sync_correction_groups(txn, &original.object_id, config, budget, now)
             .await?;
         Ok(None)
     }
@@ -298,6 +300,7 @@ impl Store {
         txn: &DatabaseTransaction,
         object_id: &str,
         config: &MetricsSettings,
+        budget: &mut BudgetTracker,
         now: i64,
     ) -> Result<Option<&'static str>, DbErr> {
         let Some(row) = compact::Entity::find_by_id(object_id).one(txn).await? else {
@@ -357,8 +360,15 @@ impl Store {
         }
         tool.correction_input = Some(candidate.conclusion);
         let isolated = txn.begin().await?;
-        match self.apply_state(&isolated, &event, config, now, None).await {
-            Ok(None) => isolated.commit().await?,
+        let mut next_budget = budget.clone();
+        match self
+            .apply_state(&isolated, &event, config, &mut next_budget, now, None)
+            .await
+        {
+            Ok(None) => {
+                isolated.commit().await?;
+                *budget = next_budget;
+            }
             Ok(Some(_)) | Err(DbErr::Custom(_)) => {
                 isolated.rollback().await?;
                 resources::partial(txn).await?;

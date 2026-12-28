@@ -51,7 +51,7 @@ export function recordFixture(): ObservationRecord {
 
 export function apiFixture(): MetricsApi {
     const status: MetricsStatus = {
-        state: 'ready', enabled: true, schema_version: 1, definition_version: 1,
+        state: 'ready', enabled: true, schema_version: 2, definition_version: 1,
         available_from: '2026-10-07T00:00:00Z', settings_revision: '1', settings_effective: true,
         last_persisted: null, last_aggregated: null, as_of: '2026-10-09T00:00:00Z',
         backlog: '0', oldest_pending: null, dropped_events: '0', discarded_events: '0', unassociated_records: '0',

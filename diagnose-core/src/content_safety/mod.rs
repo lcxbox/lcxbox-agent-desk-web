@@ -19,10 +19,15 @@ pub use prompt::{
     build_model_turn_prompt,
 };
 pub use refusal::{
-    RefusalReasonKey, refusal_placeholder_for, refusal_reason_for, stream_retraction_reason_for,
+    RefusalReasonKey, SAFETY_RETRACTION_SOURCE_PROVIDER_ID, SAFETY_RETRACTION_SOURCE_TOOL_NAME,
+    build_retracted_placeholder_message, build_retraction_placeholder_envelope,
+    is_safety_retraction_placeholder_envelope, is_safety_retraction_placeholder_message,
+    refusal_placeholder_for, refusal_reason_for, retract_message_in_place,
+    retraction_placeholder_text, stream_retraction_reason_for,
 };
 pub use seam::{
-    ContentSafetyMode, ContentSafetySeam, SafetyContext, SafetyImage, SafetyInput, SafetyModelTurn,
-    SafetyToolCall, SafetyVerdict, content_blocked_error, content_safety_image_unsupported,
-    content_safety_not_configured, content_safety_unavailable, normalize_safety_error,
+    ContentSafetyMode, ContentSafetySeam, DeferredOutputReview, SafetyContext, SafetyImage,
+    SafetyInput, SafetyModelTurn, SafetyToolCall, SafetyVerdict, SpeculativeInputOutcome,
+    content_blocked_error, content_safety_image_unsupported, content_safety_not_configured,
+    content_safety_unavailable, normalize_safety_error,
 };

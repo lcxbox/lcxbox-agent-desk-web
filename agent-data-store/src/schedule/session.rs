@@ -418,6 +418,15 @@ pub trait ScheduleHostStores<C: ConnectionTrait>: SessionRows<C> + ScheduleLocks
         )>,
         ScheduleStoreError,
     >;
+    /// Whether the conversation still has a pending asynchronous output safety
+    /// review job. OSS has no such queue and relies on the default `false`.
+    async fn has_pending_safety_review_job(
+        &self,
+        _txn: &C,
+        _conversation_id: &str,
+    ) -> Result<bool, DbErr> {
+        Ok(false)
+    }
     /// Unfinished device actions on the conversation other than background
     /// services, locked for the caller.
     async fn has_open_actions(&self, txn: &C, conversation: &str) -> Result<bool, DbErr>;

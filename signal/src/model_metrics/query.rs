@@ -1060,7 +1060,7 @@ impl Store {
             txn.commit().await?;
             return Ok(None);
         };
-        if !["call", "attempt", "tool", "operation", "runtime"].contains(&row.kind.as_str()) {
+        if !["call", "attempt", "tool", "operation"].contains(&row.kind.as_str()) {
             txn.commit().await?;
             return Ok(None);
         }
@@ -1069,7 +1069,7 @@ impl Store {
         let children = detail::Entity::find()
             .filter(detail::Column::CallId.eq(root))
             .filter(detail::Column::ObjectId.ne(id))
-            .filter(detail::Column::Kind.is_in(["call", "attempt", "tool", "operation", "runtime"]))
+            .filter(detail::Column::Kind.is_in(["call", "attempt", "tool", "operation"]))
             .order_by_asc(detail::Column::StartedAtMs)
             .order_by_asc(detail::Column::ObjectId)
             .limit(201)
@@ -1211,6 +1211,18 @@ impl Store {
                 reason: "node_health_unknown".into(),
             });
         }
+        let event_rows = self
+            .estimated_table_rows(&txn, "model_metric_event", config.event_row_budget)
+            .await?;
+        let compact_rows = self
+            .estimated_table_rows(&txn, "model_metric_compact", config.compact_row_budget)
+            .await?;
+        let detail_rows = self
+            .estimated_table_rows(&txn, "model_metric_record", config.detail_row_budget)
+            .await?;
+        let rollup_rows = self
+            .estimated_table_rows(&txn, "model_metric_rollup", config.rollup_row_budget)
+            .await?;
         let result = MetricsStatus {
             state,
             enabled: Some(config.enabled),
@@ -1239,39 +1251,33 @@ impl Store {
             unsupported_surfaces: vec![],
             gaps,
             storage: Some(MetricsStorage {
-                charged_bytes: row.storage_used_bytes.to_string(),
-                budget_bytes: config.storage_budget_bytes.clone(),
-                reserved_bytes:
-                    desk_diagnose_core::model_observability::capacity::RESOURCE_RESERVE_BYTES
-                        .to_string(),
                 physical_allocated_bytes: row
                     .physical_allocated_bytes
                     .filter(|value| *value >= 0)
                     .map(|value| value.to_string()),
                 physical_sampled_at: row.physical_sampled_at_ms.map(timestamp),
-                cleanup_active: row.storage_cleanup_active,
                 rows: vec![
                     MetricsStorageRows {
                         kind: MetricsStorageKind::Event,
-                        rows: row.event_rows.to_string(),
+                        rows: event_rows.to_string(),
                         budget: config.event_row_budget.to_string(),
                         cleanup_active: row.event_cleanup_active,
                     },
                     MetricsStorageRows {
                         kind: MetricsStorageKind::Compact,
-                        rows: row.compact_rows.to_string(),
+                        rows: compact_rows.to_string(),
                         budget: config.compact_row_budget.to_string(),
                         cleanup_active: row.compact_cleanup_active,
                     },
                     MetricsStorageRows {
                         kind: MetricsStorageKind::Detail,
-                        rows: row.detail_rows.to_string(),
+                        rows: detail_rows.to_string(),
                         budget: config.detail_row_budget.to_string(),
                         cleanup_active: row.detail_cleanup_active,
                     },
                     MetricsStorageRows {
                         kind: MetricsStorageKind::Rollup,
-                        rows: row.rollup_rows.to_string(),
+                        rows: rollup_rows.to_string(),
                         budget: config.rollup_row_budget.to_string(),
                         cleanup_active: row.rollup_cleanup_active,
                     },

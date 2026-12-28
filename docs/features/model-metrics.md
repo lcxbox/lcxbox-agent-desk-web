@@ -62,9 +62,8 @@ Open **Settings → Signaling server → Model call statistics settings**, or us
 | Records awaiting statistics | 20,000 | 1,000–1,000,000 |
 | Summary records | 25,000 | 1,000–1,000,000 |
 | Groups per time interval | 256 | 16–1,024 |
-| Statistics storage limit | 256 MiB | 16 MiB–16 GiB |
 
-Capacity limits can remove records before their retention time expires. Shorter retention removes older records; longer retention or a higher limit cannot restore deleted data. Actual disk usage also includes indexes and database working files and can exceed the statistics storage limit.
+Capacity limits can remove records before their retention time expires. Shorter retention removes older records; longer retention or a higher limit cannot restore deleted data. Actual disk usage also includes indexes and database working files and is sampled and displayed separately.
 
 If another administrator changes settings, load and review the latest settings before saving to avoid overwriting their changes. TURN, conversation and billing retention remain in their respective retention settings.
 

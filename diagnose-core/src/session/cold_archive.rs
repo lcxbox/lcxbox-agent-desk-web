@@ -274,9 +274,11 @@ impl PersistedAgentSession {
             *cur = (*cur).min(group_start_of(&bounds, idx));
         };
 
-        // Anchor 1: pending_delivery_format.is_some().
+        // Anchor 1: pending_delivery_format.is_some() or deferred safety review.
         for (idx, msg) in self.conversation.iter().enumerate() {
-            if msg.pending_delivery_format.is_some() {
+            if msg.pending_delivery_format.is_some()
+                || msg.safety_review_status == Some(crate::chat::MessageSafetyReviewStatus::Pending)
+            {
                 clamp_idx(&mut limit, idx);
             }
         }
@@ -1004,6 +1006,12 @@ mod tests {
             arguments_json: "{}".into(),
         });
         assert!(session.safe_cold_archive_watermark() <= 1);
+        session.conversation[1].tool_calls.clear();
+
+        // Anchor 1: deferred safety review pins m3+.
+        session.conversation[3].safety_review_status =
+            Some(crate::chat::MessageSafetyReviewStatus::Pending);
+        assert!(session.safe_cold_archive_watermark() <= 3);
     }
 
     #[test]

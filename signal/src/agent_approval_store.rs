@@ -628,19 +628,24 @@ pub async fn claim_permission_review(
                 reason: reason.into(),
                 candidate_id: None,
             };
-            desk_diagnose_core::future::send_phase(|| {
-                save_directory_decision_on(
-                    &txn,
-                    &session_row,
-                    &session,
-                    request_id,
-                    false,
-                    decision,
-                    None,
-                    now_unix_ms,
-                )
-            })
+            save_directory_decision_on(
+                &txn,
+                &session_row,
+                &session,
+                request_id,
+                false,
+                decision,
+                None,
+                now_unix_ms,
+            )
             .await?;
+            if let Some(identity) = session.agent_role.subagent() {
+                desk_agent_data_store::agent_view_clock::bump_on(
+                    &txn,
+                    &identity.root_conversation_id,
+                )
+                .await?;
+            }
             txn.commit().await?;
             return Ok(None);
         }
@@ -1200,6 +1205,9 @@ pub async fn settle_permission_review(
         .await
         .map_err(schedule_error)?;
     }
+    if row.delegation_reservation_id.is_some() {
+        desk_agent_data_store::agent_view_clock::bump_on(&txn, &row.conversation_id).await?;
+    }
     txn.commit().await?;
     crate::agent_skills::assets::unlink_asset_keys(db, None, &unlink_skill_asset_keys).await;
     crate::approval_metrics::committed(db, &candidate.candidate_id);
@@ -1482,6 +1490,9 @@ pub async fn expire_review_leases(
         )
         .await?;
         commit_goal_on(&txn, &row, status, None, directory_failure, now_unix_ms).await?;
+        if row.delegation_reservation_id.is_some() {
+            desk_agent_data_store::agent_view_clock::bump_on(&txn, &row.conversation_id).await?;
+        }
         txn.commit().await?;
         crate::approval_metrics::committed(db, &row.candidate_id);
         settled += 1;
@@ -2905,6 +2916,10 @@ pub async fn deny_directory_unavailable(
         now,
     )
     .await?;
+    if let Some(identity) = session.agent_role.subagent() {
+        desk_agent_data_store::agent_view_clock::bump_on(&txn, &identity.root_conversation_id)
+            .await?;
+    }
     txn.commit().await?;
     let tracking = desk_diagnose_core::approval_observation::ReviewTracking::queued(
         owner,

@@ -129,6 +129,15 @@ pub enum AgentEventKind {
     PermissionRequired,
     /// Terminal: the agentic turn committed a final natural-language answer.
     Answer,
+    /// Incremental readable model reasoning for the current step.
+    /// Reuses `partial_summary` and is non-terminal.
+    ReasoningPartial,
+    /// Discards uncommitted reasoning/prose draft for the current model step
+    /// before a retry without terminating the request stream.
+    PartialDiscarded,
+    /// Retracts a previously persisted assistant message after safety review.
+    /// Carries only `turn_id` and `message_id` and is non-terminal.
+    MessageRetracted,
 }
 
 /// One streamed frame of a AI Agent turn (server → control end).
@@ -246,6 +255,10 @@ pub struct AgentEvent {
     /// that; consumers mark such frames AI regardless (fail-closed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance: Option<AiProvenance>,
+    /// Monotonic identifier of the model attempt step within one request.
+    /// Distinguishes drafts across retries and multi-step tool loops.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_step_id: Option<u32>,
 }
 
 impl AgentEvent {
@@ -287,7 +300,14 @@ impl AgentEvent {
             permission_item_count: None,
             answer: None,
             provenance: None,
+            model_step_id: None,
         }
+    }
+
+    /// Attach the request-local model step identifier to a draft/step frame.
+    pub fn with_model_step_id(mut self, model_step_id: u32) -> Self {
+        self.model_step_id = Some(model_step_id);
+        self
     }
 
     /// Attach machine-readable AI provenance to an answer content frame. Emitters
@@ -541,6 +561,38 @@ impl AgentEvent {
         }
     }
 
+    /// A non-terminal `ReasoningPartial` frame carrying incremental readable reasoning.
+    pub fn reasoning_partial(
+        request_id: impl Into<String>,
+        seq: u32,
+        delta: impl Into<String>,
+    ) -> Self {
+        Self {
+            partial_summary: Some(delta.into()),
+            ..Self::base(request_id, seq, AgentEventKind::ReasoningPartial)
+        }
+    }
+
+    /// A non-terminal `PartialDiscarded` frame clearing the current step's draft before a retry.
+    pub fn partial_discarded(request_id: impl Into<String>, seq: u32) -> Self {
+        Self::base(request_id, seq, AgentEventKind::PartialDiscarded)
+    }
+
+    /// A non-terminal retraction removing a previously persisted assistant message.
+    /// Carries only `turn_id` and `message_id`; never original text or rationale.
+    pub fn message_retracted(
+        request_id: String,
+        seq: u32,
+        turn_id: String,
+        message_id: String,
+    ) -> Self {
+        Self {
+            turn_id: Some(turn_id),
+            message_id: Some(message_id),
+            ..Self::base(request_id, seq, AgentEventKind::MessageRetracted)
+        }
+    }
+
     /// Whether this is a terminal frame. `PartialCommitted` is deliberately
     /// non-terminal; `Retracted` participates in the exactly-one terminal latch.
     pub fn is_terminal(&self) -> bool {
@@ -572,6 +624,26 @@ mod tests {
             )
             .is_terminal()
         );
+    }
+
+    #[test]
+    fn message_retracted_is_non_terminal_and_carries_only_ids() {
+        let event =
+            AgentEvent::message_retracted("req-1".into(), 7, "turn-1".into(), "msg-1".into());
+        assert_eq!(event.kind, AgentEventKind::MessageRetracted);
+        assert!(!event.is_terminal());
+        assert_eq!(event.turn_id.as_deref(), Some("turn-1"));
+        assert_eq!(event.message_id.as_deref(), Some("msg-1"));
+        assert!(event.retraction_reason.is_none());
+        assert!(event.answer.is_none());
+        assert!(event.partial_summary.is_none());
+
+        let json = serde_json::to_string(&event).unwrap();
+        let decoded: AgentEvent = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, event);
+        let wire = wincode::serialize(&event).unwrap();
+        let decoded_wire: AgentEvent = wincode::deserialize(&wire).unwrap();
+        assert_eq!(decoded_wire, event);
     }
 
     #[test]

@@ -164,6 +164,7 @@ impl Store {
         txn: &DatabaseTransaction,
         observed: &ObservationEvent,
         config: &MetricsSettings,
+        budget: &mut BudgetTracker,
         now: i64,
         fact: &ProtocolCorrectionFact,
     ) -> Result<Option<&'static str>, DbErr> {
@@ -280,6 +281,7 @@ impl Store {
                 txn,
                 &event,
                 config,
+                budget,
                 now,
                 None,
                 Some(Some(metadata)),
@@ -297,11 +299,22 @@ impl Store {
         ) && let Some(next) = next
         {
             let isolated = txn.begin().await?;
+            let mut next_budget = budget.clone();
             match self
-                .link_protocol_member(&isolated, &next, &event.object_id, config, now)
+                .link_protocol_member(
+                    &isolated,
+                    &next,
+                    &event.object_id,
+                    config,
+                    &mut next_budget,
+                    now,
+                )
                 .await
             {
-                Ok(()) => isolated.commit().await?,
+                Ok(()) => {
+                    isolated.commit().await?;
+                    *budget = next_budget;
+                }
                 Err(DbErr::Custom(_)) => {
                     isolated.rollback().await?;
                     resources::partial(txn).await?;
@@ -321,6 +334,7 @@ impl Store {
         id: &str,
         root: &str,
         config: &MetricsSettings,
+        budget: &mut BudgetTracker,
         now: i64,
     ) -> Result<(), DbErr> {
         let Some(row) = compact::Entity::find_by_id(id).one(txn).await? else {
@@ -352,7 +366,7 @@ impl Store {
         event.relation = None;
         event.phase = ObservationPhase::Stage;
         if let Some(reason) = self
-            .apply_state_with_group(txn, &event, config, now, None, Some(Some(metadata)))
+            .apply_state_with_group(txn, &event, config, budget, now, None, Some(Some(metadata)))
             .await?
         {
             return Err(DbErr::Custom(reason.into()));

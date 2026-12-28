@@ -554,3 +554,75 @@ mod receipt_trials {
     use super::*;
     include!("responses_trial_tests.rs");
 }
+
+#[test]
+fn responses_summary_streams_backfills_done_suffix_and_flags_out_of_order_conflict() {
+    struct ReasoningCollector(String);
+    impl TurnSink for ReasoningCollector {
+        fn on_text_delta(&mut self, _delta: &str) {}
+        fn on_reasoning_delta(&mut self, delta: &str) {
+            self.0.push_str(delta);
+        }
+    }
+
+    let mut scan = Scan::new(
+        source(),
+        ReasoningContract::OpenaiResponses,
+        false,
+        &json!({}),
+    );
+    let mut sink = ReasoningCollector(String::new());
+    for event in [
+        json!({"type":"response.reasoning_summary_part.added","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":""}}),
+        json!({"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":"first "}),
+        json!({"type":"response.reasoning_summary_text.done","output_index":0,"summary_index":0,"text":"first tail"}),
+        json!({"type":"response.reasoning_summary_part.added","output_index":0,"summary_index":1,"part":{"type":"summary_text","text":""}}),
+        json!({"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":1,"delta":"second"}),
+        json!({"type":"response.completed","response":{"status":"completed","output":[
+            {"type":"reasoning","id":"r1","encrypted_content":"enc","summary":[
+                {"type":"summary_text","text":"first tail"},
+                {"type":"summary_text","text":"second"}
+            ]},
+            message("done")
+        ],"usage":{"input_tokens":5,"output_tokens":3}}}),
+    ] {
+        scan.apply(&event.to_string(), &mut sink);
+    }
+    assert!(scan.observed);
+    let turn = scan.finish().unwrap();
+    assert!(!turn.provider_meta.reasoning_projection_conflict);
+    assert_eq!(sink.0, "first tail\nsecond");
+    assert_eq!(
+        turn.provider_meta.display_reasoning.as_deref(),
+        Some("first tail\nsecond")
+    );
+    assert!(has_content(&json!({
+        "type":"reasoning",
+        "summary":[{"type":"summary_text","text":"ok"}]
+    })));
+
+    // Out-of-order summary segments set reasoning_projection_conflict.
+    let mut ooo = Scan::new(
+        source(),
+        ReasoningContract::OpenaiResponses,
+        false,
+        &json!({}),
+    );
+    let mut ooo_sink = ReasoningCollector(String::new());
+    for event in [
+        json!({"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":1,"delta":"later"}),
+        json!({"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":"earlier"}),
+        json!({"type":"response.completed","response":{"status":"completed","output":[
+            {"type":"reasoning","id":"r2","encrypted_content":"enc","summary":[
+                {"type":"summary_text","text":"earlier"},
+                {"type":"summary_text","text":"later"}
+            ]},
+            message("done")
+        ],"usage":{"input_tokens":5,"output_tokens":3}}}),
+    ] {
+        ooo.apply(&event.to_string(), &mut ooo_sink);
+    }
+    let ooo_turn = ooo.finish().unwrap();
+    assert!(ooo_turn.provider_meta.reasoning_projection_conflict);
+    assert_eq!(ooo_sink.0, "later");
+}

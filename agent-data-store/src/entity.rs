@@ -51,6 +51,7 @@ pub mod agent_subagent_mailbox;
 pub mod agent_subagent_task;
 pub mod agent_task_budget_reservation;
 pub mod agent_upload;
+pub mod agent_view_clock;
 
 /// Add agent tables to the host schema transaction.
 #[cfg(any(feature = "schema-sync", test))]
@@ -107,4 +108,5 @@ pub fn register_schema(schema: sea_orm::SchemaBuilder) -> sea_orm::SchemaBuilder
         .register(agent_secret::Entity)
         .register(agent_session_history_chunk::Entity)
         .register(agent_upload::Entity)
+        .register(agent_view_clock::Entity)
 }

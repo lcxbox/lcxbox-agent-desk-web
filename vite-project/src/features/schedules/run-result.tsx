@@ -22,7 +22,7 @@ export function RunResult({ scheduleId, runId, connected, onBack, client, connec
 
     const epoch = useRef(0);
     const abort = useRef<AbortController | null>(null);
-    const watermark = useRef<{ session: string; seq: number } | null>(null);
+    const watermark = useRef<{ session: string; generation: number; seq: number } | null>(null);
     const load = useCallback(async (before: string | null = null) => {
         const current = ++epoch.current;
         abort.current?.abort();
@@ -36,10 +36,13 @@ export function RunResult({ scheduleId, runId, connected, onBack, client, connec
             const body = await response.json();
             if (current !== epoch.current) return;
             const snapshot = requireCompleteSnapshot(body?.data as AiAgentSessionSnapshotDto | undefined);
-            if (body?.code !== deskErrorCodeEnum.SUCCESS || !snapshot || !Array.isArray(snapshot.messages)
-                || (before && (watermark.current?.session !== snapshot.sessionId || watermark.current?.seq !== snapshot.seq))) throw new Error('snapshot unavailable');
+            if (body?.code !== deskErrorCodeEnum.SUCCESS || !snapshot || !Array.isArray(snapshot.messages)) throw new Error('snapshot unavailable');
+            const nextGeneration = snapshot.sessionGeneration ?? 1;
+            if (before && (watermark.current?.session !== snapshot.sessionId
+                || watermark.current?.generation !== nextGeneration
+                || watermark.current?.seq !== snapshot.seq)) throw new Error('snapshot unavailable');
             setSnapshot(snapshot);
-            watermark.current = { session: snapshot.sessionId, seq: snapshot.seq };
+            watermark.current = { session: snapshot.sessionId, generation: nextGeneration, seq: snapshot.seq };
             setMessages(previous => before ? [...snapshot.messages, ...previous.filter(item => !snapshot.messages.some(older => older.id === item.id))] : snapshot.messages);
             setCursor(snapshot.messagePage.hasMore ? snapshot.messagePage.nextBeforeMessageId ?? null : null);
         } catch {

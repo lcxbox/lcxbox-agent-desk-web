@@ -2,7 +2,6 @@
 
 use super::{InputConclusion, ObservationPayload, OperationOutcome, OutputOutcome, RequestOutcome};
 
-pub const RESOURCE_RESERVE_BYTES: i64 = 1_048_576;
 pub const CLEANUP_BATCH_ROWS: u64 = 1_000;
 
 #[derive(Debug, Clone, Copy)]
@@ -11,22 +10,6 @@ pub enum StorageKind {
     Compact,
     Detail,
     Rollup,
-}
-
-/// Charges owned UTF-8 bytes plus room for row headers, indexes and page overhead.
-/// This conservative charge is not a measurement of allocated database pages.
-pub fn charged_bytes(columns: &[&str]) -> Option<i64> {
-    columns.iter().try_fold(4_096i64, |total, column| {
-        total.checked_add(i64::try_from(column.len()).ok()?.checked_mul(2)?)
-    })
-}
-
-pub fn data_budget(bytes: &str) -> Option<i64> {
-    bytes
-        .parse::<i64>()
-        .ok()?
-        .checked_sub(RESOURCE_RESERVE_BYTES)
-        .filter(|value| *value > 0)
 }
 
 pub fn low_water(limit: i64) -> i64 {

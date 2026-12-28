@@ -331,7 +331,11 @@ impl TurnSink for ApprovalTraceSink {
         self.event("non_stream_response");
         self.partial.store(true, Ordering::Relaxed);
         if let Some(message) = body.pointer("/choices/0/message") {
-            if let Some(text) = message["reasoning_content"].as_str() {
+            let reasoning = message["reasoning_content"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| message["reasoning"].as_str().filter(|s| !s.is_empty()));
+            if let Some(text) = reasoning {
                 self.on_reasoning_delta(text);
             }
             if let Some(text) = message["content"].as_str() {
@@ -353,6 +357,16 @@ impl TurnSink for ApprovalTraceSink {
             }
         }
         for item in body["output"].as_array().into_iter().flatten() {
+            if item["type"] == "reasoning" {
+                for part in item["summary"].as_array().into_iter().flatten() {
+                    if part["type"] == "summary_text"
+                        && let Some(text) = part["text"].as_str()
+                        && !text.is_empty()
+                    {
+                        self.on_reasoning_delta(text);
+                    }
+                }
+            }
             for part in item["content"].as_array().into_iter().flatten() {
                 let Some(text) = part["text"].as_str() else {
                     continue;

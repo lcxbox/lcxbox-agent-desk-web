@@ -12,6 +12,14 @@ use desk_diagnose_core::subagent::{
 };
 use sea_orm::{ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter, Set};
 
+/// Explicit settlement outcome for a delegated budget reservation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BudgetSettlement {
+    Known(Usage),
+    Unknown,
+    SpeculativeAborted,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BudgetAdmission {
     Rejected(CallRejection),
@@ -126,7 +134,7 @@ pub async fn replace_group_on<C: ConnectionTrait>(
 pub async fn settle_budget_on<C: ConnectionTrait + sea_orm::TransactionSession>(
     txn: &C,
     reservation: &DelegationCallReservation,
-    actual: Option<Usage>,
+    settlement: BudgetSettlement,
     now_ms: i64,
 ) -> Result<(), DbErr> {
     reservation.validate().map_err(|_| invalid())?;
@@ -138,24 +146,35 @@ pub async fn settle_budget_on<C: ConnectionTrait + sea_orm::TransactionSession>(
     if decode_reservation(&row)? != *reservation {
         return Err(invalid());
     }
+    let speculative_aborted = matches!(settlement, BudgetSettlement::SpeculativeAborted);
+    if speculative_aborted && reservation.kind == DelegationCallKind::Tool {
+        return Err(invalid());
+    }
+    let actual = match settlement {
+        BudgetSettlement::Known(usage) => Some(usage),
+        BudgetSettlement::Unknown => None,
+        BudgetSettlement::SpeculativeAborted => Some(Usage::default()),
+    };
     if row.state == "settled" {
         let settled: Usage =
             serde_json::from_str(row.actual_json.as_deref().ok_or_else(|| invalid())?)
                 .map_err(|_| invalid())?;
-        return if Some(settled) == actual {
+        return if actual == Some(settled) {
             Ok(())
         } else {
             Err(invalid())
         };
     }
-    if actual.is_none() && row.state == "usage_unknown" {
+    if matches!(settlement, BudgetSettlement::Unknown) && row.state == "usage_unknown" {
         return Ok(());
     }
     if let Some(actual) = actual {
-        let unstarted_model = actual == Usage::default()
+        let unstarted_model = !speculative_aborted
+            && actual == Usage::default()
             && reservation.kind != DelegationCallKind::Tool
             && row.provider_receipt_id.is_none();
-        if (!unstarted_model
+        if (!speculative_aborted
+            && !unstarted_model
             && (actual.model_calls != reservation.upper.model_calls
                 || actual.tool_calls != reservation.upper.tool_calls))
             || (reservation.kind == DelegationCallKind::Tool && actual.tokens != 0)
@@ -270,5 +289,167 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn speculative_aborted_releases_with_provider_receipt_and_known_zero_still_fails() {
+        use desk_diagnose_core::subagent::{
+            DelegationSource,
+            budget::{Allowance, BudgetLedger, DelegationLimits},
+            group::{DelegationGroup, SourceAdmission},
+        };
+        use sea_orm::TransactionTrait;
+
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        let schema = Schema::new(db.get_database_backend());
+        db.execute(&schema.entity_table(group_row::Entity))
+            .await
+            .unwrap();
+        db.execute(&schema.entity_table(reservation_row::Entity))
+            .await
+            .unwrap();
+
+        let upper = Usage {
+            model_calls: 1,
+            tool_calls: 0,
+            tokens: 500,
+        };
+        let limits = DelegationLimits {
+            total: Allowance {
+                model_calls: 4,
+                tool_calls: 4,
+                tokens: Some(2_000),
+            },
+            max_context_tokens: desk_diagnose_core::MIN_MODEL_CONTEXT_TOKENS as u64,
+        };
+        let mut group = DelegationGroup {
+            group_id: "group-1".into(),
+            root_conversation_id: "root-1".into(),
+            actor_id: "actor".into(),
+            device_id: "device".into(),
+            source: DelegationSource::UserInput { input_revision: 1 },
+            source_admission: SourceAdmission::Open,
+            source_epoch: 1,
+            parent_input_revision: 1,
+            parent_control_revision: 1,
+            parent_active: true,
+            limits,
+            budget: BudgetLedger::default(),
+            version: 1,
+        };
+        group.budget.reserve(limits, upper).unwrap();
+        group_row::ActiveModel {
+            group_id: Set(group.group_id.clone()),
+            root_conversation_id: Set(group.root_conversation_id.clone()),
+            actor_id: Set("actor".into()),
+            device_id: Set("device".into()),
+            source_admission: Set(admission_label(group.source_admission).into()),
+            source_epoch: Set(1),
+            parent_input_revision: Set(1),
+            parent_control_revision: Set(1),
+            parent_active: Set(true),
+            state_json: Set(serde_json::to_string(&group).unwrap()),
+            creation_envelope_json: Set("{}".into()),
+            model_binding_json: Set("{}".into()),
+            version: Set(1),
+            created_at: Set(10),
+            updated_at: Set(10),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        let reservation = DelegationCallReservation {
+            reservation_id: "res-spec-1".into(),
+            logical_call_id: "model:turn-1:1".into(),
+            root_conversation_id: "root-1".into(),
+            conversation_id: "root-1".into(),
+            adjustment_budget_group_id: None,
+            ledger: CallLedger::Source {
+                group_id: "group-1".into(),
+                source_epoch: 1,
+                source_goal_upper: None,
+            },
+            kind: DelegationCallKind::Model,
+            arguments_sha256: "a".repeat(64),
+            input_revision: 1,
+            control_revision: 1,
+            planning_lease_token: Some(1),
+            review_authority: None,
+            upper,
+        };
+        reservation_row::ActiveModel {
+            reservation_id: Set(reservation.reservation_id.clone()),
+            root_conversation_id: Set(reservation.root_conversation_id.clone()),
+            group_id: Set("group-1".into()),
+            conversation_id: Set(reservation.conversation_id.clone()),
+            operation_kind: Set("model".into()),
+            arguments_sha256: Set(reservation.arguments_sha256.clone()),
+            source_epoch: Set(1),
+            input_revision: Set(1),
+            control_revision: Set(1),
+            planning_lease_token: Set(Some(1)),
+            reservation_json: Set(serde_json::to_string(&reservation).unwrap()),
+            state: Set("reserved".into()),
+            provider_receipt_id: Set(Some("receipt-1".into())),
+            provider_receipt_kind: Set(Some("oss_model_egress".into())),
+            provider_started_at_ms: Set(Some(20)),
+            version: Set(1),
+            created_at: Set(10),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        // Known(Usage::default()) with a provider receipt still fails.
+        let txn = db.begin().await.unwrap();
+        assert!(
+            settle_budget_on(
+                &txn,
+                &reservation,
+                BudgetSettlement::Known(Usage::default()),
+                30
+            )
+            .await
+            .is_err()
+        );
+        txn.rollback().await.unwrap();
+
+        // SpeculativeAborted releases full reservation and preserves receipt metadata.
+        let txn = db.begin().await.unwrap();
+        settle_budget_on(&txn, &reservation, BudgetSettlement::SpeculativeAborted, 30)
+            .await
+            .unwrap();
+        // Idempotent replay succeeds.
+        settle_budget_on(&txn, &reservation, BudgetSettlement::SpeculativeAborted, 31)
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+
+        let saved_row = reservation_row::Entity::find()
+            .filter(reservation_row::Column::ReservationId.eq("res-spec-1"))
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved_row.state, "settled");
+        assert_eq!(saved_row.provider_receipt_id.as_deref(), Some("receipt-1"));
+        assert_eq!(
+            saved_row.provider_receipt_kind.as_deref(),
+            Some("oss_model_egress")
+        );
+        assert_eq!(saved_row.provider_started_at_ms, Some(20));
+
+        let saved_group = group_row::Entity::find()
+            .filter(group_row::Column::GroupId.eq("group-1"))
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        let decoded_group = decode_group(&saved_group).unwrap();
+        assert_eq!(decoded_group.budget.outstanding, Usage::default());
+        assert_eq!(decoded_group.budget.charged, Usage::default());
     }
 }

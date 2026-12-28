@@ -158,6 +158,9 @@ fn source_binding(
     message: &ChatMessage,
 ) -> Result<ContextSummarySourceV1, ModelContextError> {
     let canonical = canonical_stored_message(message).map_err(|_| lineage_error())?;
+    if canonical.safety_review_status == Some(crate::chat::MessageSafetyReviewStatus::Pending) {
+        return Err(lineage_error());
+    }
     // An unlabeled body could change without changing its binding.
     let envelope_id = canonical
         .data_envelope
@@ -760,6 +763,31 @@ fn lineage_error() -> ModelContextError {
     ModelContextError::InvalidCheckpoint(
         "context source authorization is unavailable or stale".into(),
     )
+}
+
+#[cfg(test)]
+mod safety_status_tests {
+    use super::*;
+    use crate::chat::{ChatRole, MessageSafetyReviewStatus, SafetyRetractionKind};
+    use crate::content_safety::build_retracted_placeholder_message;
+
+    #[test]
+    fn source_binding_rejects_pending_and_accepts_retracted_placeholder() {
+        let retracted = build_retracted_placeholder_message(
+            "m-retracted".into(),
+            ChatRole::Assistant,
+            SafetyRetractionKind::SafetyUnavailable,
+        );
+        let binding = source_binding("m-retracted", &retracted).unwrap();
+        assert_eq!(
+            binding.envelope_id,
+            retracted.data_envelope.as_ref().unwrap().envelope_id
+        );
+
+        let mut pending = retracted;
+        pending.safety_review_status = Some(MessageSafetyReviewStatus::Pending);
+        assert!(source_binding("m-retracted", &pending).is_err());
+    }
 }
 
 #[cfg(test)]

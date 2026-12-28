@@ -1726,6 +1726,16 @@ impl GoalRun {
         self.settle_independent_fact(id, GoalUsage::default(), now_unix_ms, true)
     }
 
+    /// Releases an independent model reservation aborted by the deferred input
+    /// safety gate, even if a provider-start boundary was already recorded.
+    pub fn release_speculative_aborted_independent_model_with_id(
+        &mut self,
+        id: &str,
+        now_unix_ms: u64,
+    ) -> Result<bool, GoalError> {
+        self.settle_independent_fact(id, GoalUsage::default(), now_unix_ms, true)
+    }
+
     fn settle_independent_fact(
         &mut self,
         id: &str,

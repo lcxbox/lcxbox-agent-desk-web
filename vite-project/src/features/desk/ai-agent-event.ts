@@ -4,8 +4,11 @@ import type { AiProvenance } from '@/components/ai-generated-mark';
 export type AiAgentEventKind =
     | 'status'
     | 'partial'
+    | 'reasoning_partial'
     | 'partial_committed'
+    | 'partial_discarded'
     | 'retracted'
+    | 'message_retracted'
     | 'error'
     | 'turn_started'
     | 'tool_started'
@@ -16,11 +19,18 @@ export type AiAgentEventKind =
     | 'permission_required'
     | 'answer';
 
+export type AgentDraftState =
+    | { kind: 'idle' }
+    | { kind: 'streaming'; stepId: number }
+    | { kind: 'awaiting_snapshot'; stepId: number; commitOrder: number }
+    | { kind: 'resyncing'; minStepId: number };
+
 export type AiAgentEvent = {
     request_id: string;
     seq: number;
     kind: AiAgentEventKind;
     turn_id?: string | null;
+    model_step_id?: number | null;
     status?: string | null;
     main_request_id?: string | null;
     main_request_session_id?: string | null;

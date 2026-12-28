@@ -16,6 +16,7 @@ impl Store {
         &self,
         txn: &DatabaseTransaction,
         config: &MetricsSettings,
+        budget: &mut BudgetTracker,
         alias: &ObservationAlias,
         source: &ObservationEvent,
         now: i64,
@@ -36,19 +37,11 @@ impl Store {
         }
         let snapshot = encode(&source)?;
         let contribution = encode(&Contribution::default())?;
-        let bytes = resources::charge(&[
-            &id,
-            source.call_id.as_deref().unwrap_or(""),
-            "binding",
-            &snapshot,
-            &contribution,
-        ])?;
-        if !resources::resize(txn, config, StorageKind::Compact, 1, bytes).await? {
+        if !budget.try_add_compact(1, config.compact_row_budget) {
             resources::partial(txn).await?;
             return Ok(());
         }
         compact::Entity::insert(compact::ActiveModel {
-            storage_bytes: Set(bytes),
             object_id: Set(id),
             call_id: Set(source.call_id.clone()),
             kind: Set("binding".into()),

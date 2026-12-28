@@ -1,4 +1,10 @@
-import { outputLimitFields, reasoningContracts, responseEfforts } from '@/lib/model-protocol-options';
+import {
+    outputLimitFields,
+    patchNestedObjectOption,
+    reasoningContracts,
+    responseEfforts,
+    sanitizeReasoningOptionsForContract,
+} from '@/lib/model-protocol-options';
 import type { TFunction } from 'i18next';
 import type { Fields, Item, Value } from './flat-types';
 
@@ -87,11 +93,13 @@ export function profileFields(t: TFunction, protocol: string | null | undefined,
             confirm: v => profile.anthropic_prefix_binding && v !== 'anthropic_messages'
                 ? t('pages.aiModel.thinking.prefix') + ' → ' + t('settings.choice.off') : undefined,
             save: async v => {
-                const effort = (options.reasoning as { effort?: string })?.effort;
-                const next = { ...options };
-                if (responses && effort && !responseEfforts(String(v)).includes(effort)) delete next.reasoning;
-                return save({ reasoning_contract: String(v), anthropic_prefix_binding: v === 'anthropic_messages' && profile.anthropic_prefix_binding,
-                    ...(next.reasoning !== options.reasoning && { request_options: next }) });
+                const next = sanitizeReasoningOptionsForContract(options, protocol, String(v));
+                const changed = next.reasoning !== options.reasoning || JSON.stringify(next.reasoning) !== JSON.stringify(options.reasoning);
+                return save({
+                    reasoning_contract: String(v),
+                    anthropic_prefix_binding: v === 'anthropic_messages' && profile.anthropic_prefix_binding,
+                    ...(changed && { request_options: next }),
+                });
             } },
         anthropic_prefix_binding: { kind: 'select', value: profile.anthropic_prefix_binding, disabled: profile.reasoning_contract !== 'anthropic_messages',
             save: async v => save({ anthropic_prefix_binding: v === true }) },
@@ -106,7 +114,9 @@ export function profileFields(t: TFunction, protocol: string | null | undefined,
         'request_options.reasoning': { kind: 'select', disabled: !responses, defaultLabel: fallback,
             choices: choices(...responseEfforts(profile.reasoning_contract)),
             value: (options.reasoning as { effort?: string })?.effort ?? null,
-            save: async v => writeOption('reasoning', v == null ? null : { effort: v }) },
+            save: async v => save({
+                request_options: patchNestedObjectOption(options, 'reasoning', { effort: v == null ? null : v }),
+            }) },
         'request_options.reasoning_effort': { kind: 'select', disabled: anthropic || responses, defaultLabel: fallback,
             choices: profile.reasoning_contract === 'deepseek_chat' ? choices('low','high','max') : choices('none','minimal','low','medium','high','xhigh'),
             value: typeof options.reasoning_effort === 'string' ? options.reasoning_effort : null,

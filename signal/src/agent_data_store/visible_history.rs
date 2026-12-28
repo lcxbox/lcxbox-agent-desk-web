@@ -137,6 +137,7 @@ impl PreparedVisibleHistory<'_> {
                     .drafts
                     .get(index)
                     .is_some_and(|draft| draft.omit_policy),
+                safety_pending: false,
             })
             .collect())
     }

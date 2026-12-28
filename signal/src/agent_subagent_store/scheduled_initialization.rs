@@ -115,6 +115,9 @@ impl SubAgentStore {
                 .await?
                 .ok_or_else(|| invalid())?;
                 let creation = decode_creation(&source)?;
+                if creation.is_pending_safety_review() {
+                    return Err(invalid());
+                }
                 if !desk_diagnose_core::model_egress::same_recipient(
                     &creation.model_destination,
                     destination,

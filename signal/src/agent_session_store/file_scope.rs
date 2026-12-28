@@ -412,6 +412,14 @@ impl SignalAgentSessionStore {
             .insert(&txn)
             .await
             .map_err(storage)?;
+            if let Some(identity) = session.agent_role.subagent() {
+                desk_agent_data_store::agent_view_clock::bump_on(
+                    &txn,
+                    &identity.root_conversation_id,
+                )
+                .await
+                .map_err(storage)?;
+            }
             txn.commit().await.map_err(storage)?;
             if let Some(turn) = held.as_deref_mut()
                 && let Some((version, last_event_seq)) = audited

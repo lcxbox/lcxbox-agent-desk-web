@@ -719,6 +719,18 @@ async fn delete_expired_session_candidates(
             .filter(agent_session::Column::Id.is_in(rows.iter().map(|row| row.id)))
             .exec(&txn)
             .await?;
+        let mut retired = std::collections::BTreeMap::new();
+        for row in &rows {
+            retired.insert(row.conversation_id.as_str(), row.version);
+        }
+        for (conversation_id, version) in retired {
+            desk_agent_data_store::agent_view_clock::retire_session_on(
+                &txn,
+                conversation_id,
+                version,
+            )
+            .await?;
+        }
         desk_diagnose_core::future::boxed(|| {
             crate::agent_data_store::ReclaimObservation::capture_many_on(&history, &txn)
         })
@@ -1622,5 +1634,71 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn expired_session_retirement_advances_generation_and_monotonic_seq() {
+        let db = cleanup_db().await;
+        crate::db::ensure_lifecycle_tables(&db).await;
+        seed_session(&db, "retired-conv", days_ago(40), false, None).await;
+        agent_session::Entity::update_many()
+            .col_expr(
+                agent_session::Column::Version,
+                sea_orm::sea_query::Expr::value(7_i64),
+            )
+            .filter(agent_session::Column::ConversationId.eq("retired-conv"))
+            .exec(&db)
+            .await
+            .unwrap();
+        desk_agent_data_store::agent_view_clock::bump_on(&db, "retired-conv")
+            .await
+            .unwrap();
+        let before = desk_agent_data_store::agent_view_clock::read_on(&db, "retired-conv")
+            .await
+            .unwrap();
+        let old_seq = desk_agent_data_store::agent_view_clock::compose_seq(7, before.seq).unwrap();
+
+        let (_, deleted) = cleanup_agent_sessions(&db, days_ago(30), now())
+            .await
+            .unwrap();
+        assert_eq!(deleted, 1);
+
+        // Recreate the same conversation_id at version 0 and verify snapshot generation/seq.
+        let mut recreated = desk_diagnose_core::session::PersistedAgentSession::new(
+            "retired-conv",
+            "actor",
+            "device-1",
+            0,
+            desk_agent_protocol::AgentScope {
+                granted: vec![],
+                expires_at: None,
+                policy_name: None,
+            },
+            "2026-01-01T00:00:00Z",
+        );
+        recreated.surface = desk_diagnose_core::session::AgentSessionSurface::AiAgent;
+        agent_session::ActiveModel {
+            conversation_id: Set("retired-conv".into()),
+            actor_id: Set("actor".into()),
+            device_id: Set("device-1".into()),
+            state_json: Set(recreated.encode_json_for_storage().unwrap()),
+            version: Set(0),
+            lease_token: Set(0),
+            lease_deadline: Set(None),
+            created_at: Set(now()),
+            updated_at: Set(now()),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let snapshot_store = crate::agent_session_store::SignalAgentSessionStore::new(db);
+        let snap = snapshot_store
+            .read_agent_snapshot_for_subject("retired-conv", "actor", "device-1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(snap.session.session_generation, 2);
+        assert!(snap.session.seq > old_seq);
     }
 }

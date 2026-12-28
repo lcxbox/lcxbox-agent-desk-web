@@ -4469,6 +4469,7 @@ pub(crate) mod tests {
             BudgetAdmission, SubAgentStore, reserve_call_budget_on, settle_budget_on,
         };
         use crate::entity::agent_delegation_group as groups;
+        use desk_agent_data_store::delegation_budget::BudgetSettlement;
         use desk_diagnose_core::subagent::{budget::Usage, reservation::DelegationCallKind};
         use sea_orm::sea_query::Expr;
         for kind in [
@@ -4534,9 +4535,14 @@ pub(crate) mod tests {
                 };
                 if let Some(old) = &previous {
                     assert!(
-                        settle_budget_on(&txn, old, Some(Usage::default()), now)
-                            .await
-                            .is_err(),
+                        settle_budget_on(
+                            &txn,
+                            old,
+                            BudgetSettlement::Known(Usage::default()),
+                            now,
+                        )
+                        .await
+                        .is_err(),
                         "a late release must not cancel the new lease's reservation"
                     );
                     assert!(
@@ -4547,13 +4553,18 @@ pub(crate) mod tests {
                     SubAgentStore::link_model_receipt_on(&txn, &reservation, "new", now)
                         .await
                         .unwrap();
-                    settle_budget_on(&txn, &reservation, Some(upper), now)
+                    settle_budget_on(&txn, &reservation, BudgetSettlement::Known(upper), now)
                         .await
                         .unwrap();
                 } else if kind == DelegationCallKind::ContextSummary {
-                    settle_budget_on(&txn, &reservation, Some(Usage::default()), now)
-                        .await
-                        .unwrap();
+                    settle_budget_on(
+                        &txn,
+                        &reservation,
+                        BudgetSettlement::Known(Usage::default()),
+                        now,
+                    )
+                    .await
+                    .unwrap();
                 }
                 previous = Some(reservation);
             }

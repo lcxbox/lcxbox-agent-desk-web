@@ -122,11 +122,11 @@ impl SessionSeam for SubAgentSessions {
     async fn settle_delegation_call(
         &self,
         receipt: &DelegationCallReservation,
-        actual: Option<GoalUsage>,
+        settlement: crate::seam::DelegationCallSettlement,
         now: &str,
     ) -> Result<(), AgentError> {
         self.budget
-            .settle_delegation_call(receipt, actual, now)
+            .settle_delegation_call(receipt, settlement, now)
             .await
     }
 }

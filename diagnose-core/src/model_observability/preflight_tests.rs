@@ -26,7 +26,7 @@ fn resolved(recorder: Arc<dyn ObservabilitySeam>) -> ObservationContext {
     context.attribution.model_id = "actual_model".into();
     context.attribution.model_name = "Actual model".into();
     context.attribution.configuration_revision = "3.4".into();
-    context.attribution.configuration_scope = ConfigurationScope::Personal;
+    context.attribution.configuration_scope = ConfigurationScope::Platform;
     context.attribution.protocol = Protocol::AnthropicMessages;
     context
 }

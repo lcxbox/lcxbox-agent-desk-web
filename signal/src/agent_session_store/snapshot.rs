@@ -71,6 +71,7 @@ impl SignalAgentSessionStore {
                     usage
                 }),
             client_conversation_id: session.client_conversation_id,
+            session_generation: 1,
             seq: row.version,
             active: session.turn_state.is_active()
                 && row

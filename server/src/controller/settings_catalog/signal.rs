@@ -51,7 +51,6 @@ pub(super) fn append(config: &GlobalConfig, mut add: impl FnMut(&str, &str, Sett
                     model_metrics.compact_row_budget,
                     model_metrics.rollup_row_budget,
                     model_metrics.series_per_bucket,
-                    model_metrics.storage_budget_bytes,
                     context_management.summary_max_output_tokens,
                     context_management.compression_history_target_percent,
                     context_management.compression_trigger_percent,

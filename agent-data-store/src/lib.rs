@@ -2,6 +2,7 @@
 //! Callers own transactions, native authorization, configuration and billing.
 //! A stored snapshot establishes content identity, never permission to use it.
 
+pub mod agent_view_clock;
 pub mod citations;
 pub mod datetime;
 pub mod decision_resume;

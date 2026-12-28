@@ -237,6 +237,9 @@ fn classify(envelope: &DataEnvelope) -> RegisteredSourceContract {
     if crate::model_egress::is_public_system_prompt(envelope) {
         return RegisteredSourceContract::PublicSystem;
     }
+    if crate::content_safety::is_safety_retraction_placeholder_envelope(envelope) {
+        return RegisteredSourceContract::PublicSystem;
+    }
     if canonical_interactive_home(envelope) {
         return RegisteredSourceContract::InteractiveUserHome;
     }

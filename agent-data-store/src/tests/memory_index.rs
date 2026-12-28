@@ -31,7 +31,7 @@ async fn complete_memory_index_replacement_and_removal_preserve_all_terms_and_re
         "id":1, "origin_id":"origin", "actor_id":"owner", "device_ref":"device",
         "conversation_id":"conversation", "root_conversation_id":"conversation", "native_id":"message",
         "accepted_input_seq":1, "kind":"input", "original_sha256":"a".repeat(64),
-        "history_admitted":true, "deletion_generation":1, "deleted_at_ms":null,
+        "history_admitted":true, "safety_pending":false, "deletion_generation":1, "deleted_at_ms":null,
         "policy_json":"{}", "created_at_ms":1, "statement_timezone":"UTC"
     })).unwrap();
     let policy = AgentDataPolicy::default();

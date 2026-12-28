@@ -157,6 +157,9 @@ async fn candidate(
     now_ms: i64,
     known: &desk_diagnose_core::redaction::KnownSecrets,
 ) -> Result<Option<Candidate>, AgentStoreError> {
+    if row.deferred_input_review {
+        return Ok(None);
+    }
     let frozen = FrozenRequestInput::decode(&row)?;
     if !desk_diagnose_core::model_egress::same_recipient(&frozen.destination, destination)
         || frozen.device_id != device
@@ -261,7 +264,7 @@ pub async fn reserve(
     let mut secrets = BTreeMap::new();
     let mut bytes = 0;
     for row in std::iter::once(first).chain(rows) {
-        if has_route(&row) || exhausted(&row) {
+        if has_route(&row) || exhausted(&row) || row.deferred_input_review {
             break;
         }
         let is_head = row.id == head.id;

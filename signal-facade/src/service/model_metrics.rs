@@ -3,6 +3,7 @@
 pub mod cache;
 pub mod collector;
 pub mod projection;
+pub mod runtime_accumulator;
 pub mod unassociated;
 
 use desk_diagnose_core::model_observability::{
@@ -310,7 +311,6 @@ impl ResolvedQuery {
                     outcome == "blocked" || parse_tag::<InputConclusion>(outcome).is_ok()
                 }
                 MetricRecordKind::Operation => parse_tag::<OperationOutcome>(outcome).is_ok(),
-                MetricRecordKind::Runtime => false,
             };
             if !valid {
                 return Err("unsupported observation outcome");
@@ -1039,7 +1039,6 @@ mod tests {
             (MetricRecordKind::Call, "rejected"),
             (MetricRecordKind::Tool, "http_error"),
             (MetricRecordKind::Operation, "transport_error"),
-            (MetricRecordKind::Runtime, "request_error"),
         ] {
             input.record_kind = Some(kind);
             input.outcome = Some(outcome.into());

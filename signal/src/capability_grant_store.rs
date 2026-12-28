@@ -3,6 +3,7 @@
 use crate::config::connection::DatabaseConnection;
 #[cfg(test)]
 use desk_agent_data_store::entity_table::EntityTableExt;
+use sea_orm::QuerySelect;
 mod concrete_review;
 use desk_diagnose_core::file_model_input::CallAuthority;
 pub(crate) mod exemption_grant;
@@ -577,6 +578,7 @@ impl SignalCapabilityGrantStore {
             resolution,
         )
         .await?;
+        desk_agent_data_store::agent_view_clock::bump_on(&txn, &work.conversation_id).await?;
         txn.commit().await?;
         Ok(())
     }
@@ -714,6 +716,7 @@ impl SignalCapabilityGrantStore {
                 .await?;
             }
         }
+        desk_agent_data_store::agent_view_clock::bump_on(&txn, &grant.run_id).await?;
         txn.commit().await?;
         Ok(grant)
     }
@@ -956,6 +959,7 @@ impl SignalCapabilityGrantStore {
         .await?;
         #[cfg(test)]
         pause_crash_fixture_before_commit("prepare_before_commit");
+        desk_agent_data_store::agent_view_clock::bump_on(&txn, request.call.run_id).await?;
         desk_diagnose_core::future::boxed(|| async { txn.commit().await }).await?;
         Ok(CapabilityPreparation::Ready(PreparedCapabilityCall {
             work_id: work.id,
@@ -1097,6 +1101,7 @@ impl SignalCapabilityGrantStore {
                 .await
             })
             .await?;
+            desk_agent_data_store::agent_view_clock::bump_on(&txn, &work.conversation_id).await?;
             desk_diagnose_core::future::boxed(|| async { txn.commit().await }).await?;
             return Ok(DispatchIntentResult::SupersededBeforeIntent {
                 work_id: work.id,
@@ -1115,6 +1120,8 @@ impl SignalCapabilityGrantStore {
                     "directory_revoked_before_intent",
                 )
                 .await?;
+                desk_agent_data_store::agent_view_clock::bump_on(&txn, &work.conversation_id)
+                    .await?;
                 txn.commit().await?;
                 return Err(err);
             }
@@ -1142,6 +1149,8 @@ impl SignalCapabilityGrantStore {
                     .await
                 })
                 .await?;
+                desk_agent_data_store::agent_view_clock::bump_on(&txn, &work.conversation_id)
+                    .await?;
                 desk_diagnose_core::future::boxed(|| async { txn.commit().await }).await?;
                 return Ok(DispatchIntentResult::RevokedBeforeIntent {
                     work_id: work.id,
@@ -1920,6 +1929,7 @@ impl SignalCapabilityGrantStore {
                 "capability unknown outcome transition conflicted".into(),
             ));
         }
+        desk_agent_data_store::agent_view_clock::bump_on(&txn, &work.conversation_id).await?;
         txn.commit().await?;
         Ok(DispatchUnknownResult {
             work_id: work.id,
@@ -1981,6 +1991,16 @@ impl SignalCapabilityGrantStore {
         let result = Self::record_dispatch_completion_on(&txn, completion, now_unix_ms).await;
         match result {
             Ok(result) => {
+                if !result.idempotent_replay
+                    && let Some(conv) = agent_action_item::Entity::find_by_id(result.work_id)
+                        .select_only()
+                        .column(agent_action_item::Column::ConversationId)
+                        .into_tuple::<String>()
+                        .one(&txn)
+                        .await?
+                {
+                    desk_agent_data_store::agent_view_clock::bump_on(&txn, &conv).await?;
+                }
                 txn.commit().await?;
                 Ok(result)
             }
@@ -2127,6 +2147,7 @@ impl SignalCapabilityGrantStore {
             .await?;
         let now = timestamp(now_unix_ms)?;
         let mut recovered = 0_u64;
+        let mut bumps = desk_agent_data_store::agent_view_clock::ClockBumps::new();
         for outbox in rows {
             let outbox_update = agent_capability_dispatch_outbox::Entity::update_many()
                 .col_expr(
@@ -2167,8 +2188,18 @@ impl SignalCapabilityGrantStore {
                     "capability restart recovery conflicted".into(),
                 ));
             }
+            if let Some(conv) = agent_action_item::Entity::find_by_id(outbox.work_id)
+                .select_only()
+                .column(agent_action_item::Column::ConversationId)
+                .into_tuple::<String>()
+                .one(&txn)
+                .await?
+            {
+                bumps.record(conv);
+            }
             recovered += 1;
         }
+        bumps.flush_on(&txn).await?;
         txn.commit().await?;
         Ok(recovered)
     }

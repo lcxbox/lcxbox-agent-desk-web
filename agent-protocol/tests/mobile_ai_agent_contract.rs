@@ -40,7 +40,7 @@ fn canonical_mobile_contract_decodes_with_the_shared_protocol() {
 
     let events: Vec<AgentEvent> =
         serde_json::from_value(root["events"].clone()).expect("agent events");
-    assert_eq!(events.len(), 10);
+    assert_eq!(events.len(), 13);
     assert!(
         events
             .iter()
@@ -51,6 +51,27 @@ fn canonical_mobile_contract_decodes_with_the_shared_protocol() {
             .iter()
             .any(|event| event.kind == AgentEventKind::PermissionRequired)
     );
+    let reasoning = events
+        .iter()
+        .find(|event| event.kind == AgentEventKind::ReasoningPartial)
+        .expect("reasoning_partial event");
+    assert!(!reasoning.is_terminal());
+    assert_eq!(reasoning.model_step_id, Some(1));
+    let discarded = events
+        .iter()
+        .find(|event| event.kind == AgentEventKind::PartialDiscarded)
+        .expect("partial_discarded event");
+    assert!(!discarded.is_terminal());
+    assert_eq!(discarded.model_step_id, Some(1));
+    let message_retracted = events
+        .iter()
+        .find(|event| event.kind == AgentEventKind::MessageRetracted)
+        .expect("message_retracted event");
+    assert!(!message_retracted.is_terminal());
+    assert_eq!(message_retracted.turn_id.as_deref(), Some("turn-1"));
+    assert_eq!(message_retracted.message_id.as_deref(), Some("message-1"));
+    assert!(message_retracted.retraction_reason.is_none());
+    assert!(message_retracted.answer.is_none());
 
     let inventory: CapabilityInventorySnapshot =
         serde_json::from_value(root["inventory"].clone()).expect("inventory");
@@ -124,6 +145,12 @@ fn canonical_feature_profile_and_mutations_keep_fail_closed_fields_explicit() {
         ]
     );
     assert_eq!(root["snapshot"]["omittedSections"], serde_json::json!([]));
+    assert_eq!(root["snapshot"]["pendingSafetyReview"], false);
+    assert_eq!(
+        root["snapshot"]["pendingSafetyMessageIds"],
+        serde_json::json!([])
+    );
+    assert_eq!(root["snapshot"]["safetyRetractionRevision"], 0);
     assert_eq!(
         root["snapshot"]["permissionRequests"][0]["items"][0].get("browserActionConfirmation"),
         Some(&Value::Null),

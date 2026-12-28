@@ -107,8 +107,6 @@ async fn scheduled_result_rest_owner_guard_and_original_subject() {
         version: Set(session.version),
         lease_token: Set(0),
         lease_deadline: Set(None),
-        snapshot_seq: Set(None),
-        snapshot_fingerprint: Set(None),
         created_at: Set(desk_agent_data_store::datetime::to_database(now)),
         updated_at: Set(desk_agent_data_store::datetime::to_database(now)),
         ..Default::default()

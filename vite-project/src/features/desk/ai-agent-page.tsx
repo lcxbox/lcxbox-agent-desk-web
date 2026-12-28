@@ -34,6 +34,7 @@ import {
 } from './use-agent-device-uploads';
 import { supportsFileTransfer } from './file-transfer-support';
 import { AgentObservationResult } from './agent-observation-result';
+import { StreamingReasoningPreview } from './agent-reasoning';
 import { useFollowLatest } from '@/hooks/use-follow-latest';
 import './agent-responsive.css';
 import { AgentSchedules } from './agent-schedules';
@@ -1093,6 +1094,15 @@ export function AiAgentWorkspace({
                             <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                             {t('pages.aiAgent.contextCompressing')}
                         </p>}
+                        {chat.reasoningPartial && (
+                            <div className="w-full max-w-full text-sm sm:max-w-[90%]">
+                                <StreamingReasoningPreview
+                                    key={`${chat.conversationKey}:${chat.draftState.kind === 'streaming' || chat.draftState.kind === 'awaiting_snapshot' ? chat.draftState.stepId : 0}`}
+                                    text={chat.reasoningPartial}
+                                    streaming={chat.draftState.kind === 'streaming' && !chat.partial}
+                                />
+                            </div>
+                        )}
                         {chat.partial && <StreamingPartialPreview text={chat.partial} />}
                     </AgentConversationMessages>
                     <div data-agent-pending={chat.pendingGoalOpenRequest ? '' : undefined} tabIndex={-1}>

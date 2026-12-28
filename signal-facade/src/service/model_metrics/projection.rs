@@ -11,14 +11,10 @@ pub fn cleanup_active(previous: bool, used: i64, limit: i64) -> bool {
     used >= limit.saturating_mul(9) / 10 || (previous && used > low_water(limit))
 }
 
-pub fn cleanup_batch(rows: i64, limit: u32, storage: bool) -> u64 {
-    if storage {
-        CLEANUP_BATCH_ROWS
-    } else {
-        u64::try_from(rows.saturating_sub(low_water(i64::from(limit))).max(1))
-            .unwrap_or(CLEANUP_BATCH_ROWS)
-            .min(CLEANUP_BATCH_ROWS)
-    }
+pub fn cleanup_batch(rows: i64, limit: u32) -> u64 {
+    u64::try_from(rows.saturating_sub(low_water(i64::from(limit))).max(1))
+        .unwrap_or(CLEANUP_BATCH_ROWS)
+        .min(CLEANUP_BATCH_ROWS)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,9 +141,8 @@ mod tests {
         assert!(cleanup_active(false, 90, 100));
         assert!(cleanup_active(true, 81, 100));
         assert!(!cleanup_active(true, 80, 100));
-        assert_eq!(cleanup_batch(90, 100, false), 10);
-        assert_eq!(cleanup_batch(80, 100, false), 1);
-        assert_eq!(cleanup_batch(80, 100, true), CLEANUP_BATCH_ROWS);
-        assert_eq!(cleanup_batch(i64::MAX, 100, false), CLEANUP_BATCH_ROWS);
+        assert_eq!(cleanup_batch(90, 100), 10);
+        assert_eq!(cleanup_batch(80, 100), 1);
+        assert_eq!(cleanup_batch(i64::MAX, 100), CLEANUP_BATCH_ROWS);
     }
 }

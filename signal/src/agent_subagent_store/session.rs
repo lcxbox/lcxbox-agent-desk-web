@@ -42,6 +42,10 @@ pub(crate) async fn save_child_session_with_event(
         desk_agent_data_store::snapshot_input::close(&txn, session)
     })
     .await?;
+    if let Some(identity) = session.agent_role.subagent() {
+        desk_agent_data_store::agent_view_clock::bump_on(&txn, &identity.root_conversation_id)
+            .await?;
+    }
     desk_diagnose_core::future::boxed(|| async { txn.commit().await }).await?;
     session.version = version;
     Ok(())

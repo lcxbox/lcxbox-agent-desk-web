@@ -90,6 +90,9 @@ impl SubAgentStore {
             }
             Err(error) => return Err(error),
         };
+        if goal_upper.is_some() {
+            desk_agent_data_store::agent_view_clock::bump_on(&txn, root).await?;
+        }
         txn.commit().await?;
         Ok(receipt)
     }
@@ -143,9 +146,12 @@ impl SubAgentStore {
     pub async fn settle_runtime_call(
         &self,
         reservation: &DelegationCallReservation,
-        actual: Option<GoalUsage>,
+        settlement: desk_diagnose_core::seam::DelegationCallSettlement,
         now_ms: i64,
     ) -> Result<(), DbErr> {
+        use desk_agent_data_store::delegation_budget::BudgetSettlement;
+        use desk_diagnose_core::seam::DelegationCallSettlement;
+
         let txn = crate::db::begin_write(&self.db, session_row::Entity).await?;
 
         let row = crate::entity::agent_delegation_reservation::Entity::find()
@@ -159,51 +165,82 @@ impl SubAgentStore {
         if super::decode_reservation(&row)? != *reservation {
             return Err(invalid());
         }
-        let actual = if row.provider_receipt_id.is_some() {
-            let recorded = model_receipt::provider_usage_on(&txn, &row).await?;
-            if let (Some(claimed), Some(recorded)) = (actual, recorded)
-                && (claimed.input_tokens != recorded.input_tokens
-                    || claimed.output_tokens != recorded.output_tokens
-                    || claimed.cache_read_tokens != recorded.cache_read_tokens
-                    || claimed.cache_write_tokens != recorded.cache_write_tokens
-                    || claimed.model_calls != recorded.model_calls
-                    || claimed.tool_calls != recorded.tool_calls)
-            {
-                return Err(invalid());
-            }
-            // Both regular completion and crash reconciliation use the same
-            // immutable timestamp/usage fact, so settlement replays agree.
-            recorded
-        } else if reservation.kind != DelegationCallKind::Tool {
-            // Linkage and provider-start now commit together. Under the same
-            // source/control lock, no link proves no physical call was admitted.
-            if actual.is_some_and(|usage| usage != GoalUsage::default()) {
-                return Err(invalid());
-            }
-            Some(GoalUsage::default())
-        } else {
-            actual
-        };
-        let actual_allocation = actual
-            .map(|actual| -> Result<Usage, DbErr> {
-                if actual.slices != 0 {
+        let (budget_settlement, actual_goal) = match settlement {
+            DelegationCallSettlement::SpeculativeAborted => {
+                if reservation.kind == DelegationCallKind::Tool {
                     return Err(invalid());
                 }
-                Ok(Usage {
-                    model_calls: u64::from(actual.model_calls),
-                    tool_calls: u64::from(actual.tool_calls),
-                    tokens: actual.total_tokens().ok_or_else(|| invalid())?,
-                })
-            })
-            .transpose()?;
-        let actual_goal = match &reservation.ledger {
-            desk_diagnose_core::subagent::reservation::CallLedger::Source {
-                source_goal_upper,
-                ..
-            } => source_goal_upper.and(actual),
-            desk_diagnose_core::subagent::reservation::CallLedger::SubAgent { .. } => None,
+                let goal_actual = match &reservation.ledger {
+                    desk_diagnose_core::subagent::reservation::CallLedger::Source {
+                        source_goal_upper,
+                        ..
+                    } => source_goal_upper.map(|_| GoalUsage::default()),
+                    desk_diagnose_core::subagent::reservation::CallLedger::SubAgent { .. } => None,
+                };
+                (BudgetSettlement::SpeculativeAborted, goal_actual)
+            }
+            DelegationCallSettlement::Known(_) | DelegationCallSettlement::Unknown => {
+                let actual = match settlement {
+                    DelegationCallSettlement::Known(usage) => Some(usage),
+                    DelegationCallSettlement::Unknown => None,
+                    DelegationCallSettlement::SpeculativeAborted => unreachable!(),
+                };
+                let actual = if row.provider_receipt_id.is_some() {
+                    let recorded = model_receipt::provider_usage_on(&txn, &row).await?;
+                    if let (Some(claimed), Some(recorded)) = (actual, recorded)
+                        && (claimed.input_tokens != recorded.input_tokens
+                            || claimed.output_tokens != recorded.output_tokens
+                            || claimed.cache_read_tokens != recorded.cache_read_tokens
+                            || claimed.cache_write_tokens != recorded.cache_write_tokens
+                            || claimed.model_calls != recorded.model_calls
+                            || claimed.tool_calls != recorded.tool_calls)
+                    {
+                        return Err(invalid());
+                    }
+                    // Both regular completion and crash reconciliation use the same
+                    // immutable timestamp/usage fact, so settlement replays agree.
+                    recorded
+                } else if reservation.kind != DelegationCallKind::Tool {
+                    // Linkage and provider-start now commit together. Under the same
+                    // source/control lock, no link proves no physical call was admitted.
+                    if actual.is_some_and(|usage| usage != GoalUsage::default()) {
+                        return Err(invalid());
+                    }
+                    Some(GoalUsage::default())
+                } else {
+                    actual
+                };
+                let budget_settlement = actual
+                    .map(|actual| -> Result<BudgetSettlement, DbErr> {
+                        if actual.slices != 0 {
+                            return Err(invalid());
+                        }
+                        Ok(BudgetSettlement::Known(Usage {
+                            model_calls: u64::from(actual.model_calls),
+                            tool_calls: u64::from(actual.tool_calls),
+                            tokens: actual.total_tokens().ok_or_else(|| invalid())?,
+                        }))
+                    })
+                    .transpose()?
+                    .unwrap_or(BudgetSettlement::Unknown);
+                let actual_goal = match &reservation.ledger {
+                    desk_diagnose_core::subagent::reservation::CallLedger::Source {
+                        source_goal_upper,
+                        ..
+                    } => source_goal_upper.and(actual),
+                    desk_diagnose_core::subagent::reservation::CallLedger::SubAgent { .. } => None,
+                };
+                (budget_settlement, actual_goal)
+            }
         };
-        settle_call_budget_on(&txn, reservation, actual_allocation, actual_goal, now_ms).await?;
+        settle_call_budget_on(&txn, reservation, budget_settlement, actual_goal, now_ms).await?;
+        if actual_goal.is_some() {
+            desk_agent_data_store::agent_view_clock::bump_on(
+                &txn,
+                &reservation.root_conversation_id,
+            )
+            .await?;
+        }
         txn.commit().await?;
         Ok(())
     }

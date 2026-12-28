@@ -69,7 +69,7 @@ export function useAiAgentSubagents({ connection, conversation, session, snapsho
     const [error, setError] = useState<string | null>(null);
     const operation = useRef<object | null>(null);
     const readThrough = useRef(new Map<string, number>());
-    const childSeqWatermark = useRef(new Map<string, number>());
+    const childSeqWatermark = useRef(new Map<string, { generation: number; seq: number; retractionRev: number }>());
 
     const subagents = snapshot.subagents;
     const selected = useMemo(() => subagents.find(item => item.subagent_id === selectedId) ?? null, [subagents, selectedId]);
@@ -121,9 +121,27 @@ export function useAiAgentSubagents({ connection, conversation, session, snapsho
                 || child.subagents.subagent_id !== subagent.subagent_id || !Array.isArray(child.messages)) {
                 throw new Error(t('pages.aiAgent.subagents.readFailed'));
             }
+            const nextGeneration = child.sessionGeneration ?? 1;
+            const nextRetractionRev = child.safetyRetractionRevision ?? 0;
             const watermark = childSeqWatermark.current.get(subagent.child_session_id);
-            if (watermark !== undefined && child.seq < watermark) return;
-            childSeqWatermark.current.set(subagent.child_session_id, child.seq);
+            if (watermark !== undefined && (
+                nextGeneration < watermark.generation
+                || (nextGeneration === watermark.generation && (
+                    child.seq < watermark.seq
+                    || nextRetractionRev < watermark.retractionRev
+                ))
+            )) return;
+            if (watermark !== undefined && (
+                nextGeneration > watermark.generation
+                || nextRetractionRev > watermark.retractionRev
+            )) {
+                historyRef.current = null;
+            }
+            childSeqWatermark.current.set(subagent.child_session_id, {
+                generation: nextGeneration,
+                seq: child.seq,
+                retractionRev: nextRetractionRev,
+            });
             historyRef.current = refreshSubagentHistory(historyRef.current, child);
             setHistory(historyRef.current); setDetail(child);
             setTasks(prior => mergeTasks(prior, page.items));

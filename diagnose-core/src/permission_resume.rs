@@ -61,6 +61,10 @@ pub fn is_real_owner_input(message: &ChatMessage) -> bool {
     if message.role != ChatRole::User
         || message.owner_input_kind == Some(crate::chat::OwnerInputKind::GoalFollowUp)
         || is_resume_control_message(message)
+        || matches!(
+            message.safety_review_status,
+            Some(crate::chat::MessageSafetyReviewStatus::Retracted(_))
+        )
     {
         return false;
     }
@@ -86,10 +90,14 @@ pub fn is_anchor_candidate(message: &ChatMessage) -> bool {
 
 /// Recover the latest actual user requirement without promoting a protocol bridge.
 pub fn latest_user_requirement(messages: &[ChatMessage]) -> Option<&ChatMessage> {
-    messages
-        .iter()
-        .rev()
-        .find(|message| message.role == ChatRole::User && !is_resume_control_message(message))
+    messages.iter().rev().find(|message| {
+        message.role == ChatRole::User
+            && !is_resume_control_message(message)
+            && !matches!(
+                message.safety_review_status,
+                Some(crate::chat::MessageSafetyReviewStatus::Retracted(_))
+            )
+    })
 }
 
 pub fn model_bound_permission_resume_message(

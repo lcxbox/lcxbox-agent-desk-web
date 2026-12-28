@@ -17,6 +17,7 @@ wincode = { workspace = true }
 rand = { workspace = true }
 url = { workspace = true }
 serde_json = { workspace = true }
+socket2 = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

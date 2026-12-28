@@ -1,4 +1,4 @@
-//! Coherent owner presentation; snapshot reads never invalidate execution CAS.
+//! Coherent owner presentation; snapshot reads never take write locks or invalidate execution CAS.
 
 use super::*;
 use crate::{
@@ -8,19 +8,6 @@ use crate::{
 };
 use desk_agent_protocol::capability_grant::CapabilityGrant;
 use desk_diagnose_core::dynamic_run::BackgroundTaskRecord;
-
-struct DigestWriter<'a>(&'a mut Sha256);
-
-impl std::io::Write for DigestWriter<'_> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.update(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
 
 pub(crate) struct AgentSnapshot {
     pub session: SessionSnapshot,
@@ -61,9 +48,7 @@ impl SignalAgentSessionStore {
         Ok(Some(session.device_id))
     }
 
-    /// Clients poll this, so an unchanged conversation must not take the SQLite
-    /// writer. One WAL read transaction already sees a single consistent snapshot;
-    /// the writer is only needed to persist a changed sequence and fingerprint.
+    /// Reads one coherent WAL snapshot without taking the SQLite writer.
     pub(crate) async fn read_agent_snapshot_for_subject(
         &self,
         run: &str,
@@ -75,76 +60,18 @@ impl SignalAgentSessionStore {
             internal("begin Agent snapshot failed")
         })?;
         let loaded =
-            desk_diagnose_core::future::boxed(|| load_snapshot_on(&txn, run, actor, device, None))
-                .await;
+            desk_diagnose_core::future::boxed(|| load_snapshot_on(&txn, run, actor, device)).await;
         // Nothing was written, so ending the read transaction cannot lose data.
         txn.rollback().await.ok();
         let loaded = loaded.map_err(|error| {
             log::warn!("[agent-snapshot] storage failed: phase=read, error={error}");
             internal("read Agent snapshot failed")
         })?;
-        let reuse = match loaded {
-            None => return Ok(None),
-            Some(loaded) if loaded.is_current() => return Ok(Some(loaded.finish())),
-            Some(loaded) => (
-                loaded.row.version,
-                loaded.row.lease_token,
-                loaded.row.turn_state,
-                loaded.session,
-            ),
-        };
-
-        let txn = crate::db::begin_write(&self.db, crate::entity::agent_session::Entity)
-            .await
-            .map_err(|error| {
-                log::warn!("[agent-snapshot] storage failed: phase=begin_write, error={error}");
-                internal("begin Agent snapshot failed")
-            })?;
-        let result = desk_diagnose_core::future::boxed(|| async {
-            let Some(loaded) = load_snapshot_on(
-                &txn,
-                run,
-                actor,
-                device,
-                Some((reuse.0, reuse.1, reuse.2.as_str(), reuse.3)),
-            )
-            .await?
-            else {
-                return Ok(None);
-            };
-            if !loaded.is_current() {
-                agent_session::Entity::update_many()
-                    .filter(agent_session::Column::Id.eq(loaded.row.id))
-                    .col_expr(agent_session::Column::SnapshotSeq, Expr::value(loaded.seq))
-                    .col_expr(
-                        agent_session::Column::SnapshotFingerprint,
-                        Expr::value(loaded.fingerprint.clone()),
-                    )
-                    .exec(&txn)
-                    .await?;
-            }
-            Ok::<_, sea_orm::DbErr>(Some(loaded.finish()))
-        })
-        .await;
-        match result {
-            Ok(snapshot) => {
-                txn.commit()
-                    .await
-                    .map_err(|_| internal("commit Agent snapshot failed"))?;
-                Ok(snapshot)
-            }
-            Err(error) => {
-                log::warn!("[agent-snapshot] storage failed: phase=write, error={error}");
-                txn.rollback()
-                    .await
-                    .map_err(|_| internal("rollback Agent snapshot failed"))?;
-                Err(internal("read Agent snapshot failed"))
-            }
-        }
+        Ok(loaded.map(LoadedSnapshot::finish))
     }
 }
 
-/// One snapshot read inside a caller-owned transaction, before any write-back.
+/// One snapshot read inside a caller-owned read-only transaction.
 struct LoadedSnapshot {
     input_reports: Vec<desk_agent_protocol::exec::InputFileReport>,
     row: agent_session::Model,
@@ -154,16 +81,11 @@ struct LoadedSnapshot {
     subagents: desk_agent_protocol::ai_agent::subagent::AiAgentDelegationSnapshot,
     goal: Option<desk_diagnose_core::goal::GoalRun>,
     pending_goal_open_request: Option<desk_diagnose_core::goal::GoalOpenRequest>,
-    fingerprint: String,
     seq: i64,
+    session_generation: i64,
 }
 
 impl LoadedSnapshot {
-    fn is_current(&self) -> bool {
-        self.row.snapshot_seq == Some(self.seq)
-            && self.row.snapshot_fingerprint.as_deref() == Some(self.fingerprint.as_str())
-    }
-
     fn finish(self) -> AgentSnapshot {
         let conversation_schema_version = self.row.conversation_schema_version;
         let citation_source_device_ref = self
@@ -174,6 +96,7 @@ impl LoadedSnapshot {
             .map(|data| data.source_device_ref.clone());
         let mut snapshot = snapshot_from_session(self.row, self.session);
         snapshot.seq = self.seq;
+        snapshot.session_generation = self.session_generation;
         snapshot.subagents = self.subagents;
         snapshot.input_reports = self.input_reports;
         AgentSnapshot {
@@ -193,7 +116,6 @@ async fn load_snapshot_on(
     run: &str,
     actor: &str,
     device: &str,
-    reuse_session: Option<(i64, i64, &str, PersistedAgentSession)>,
 ) -> Result<Option<LoadedSnapshot>, sea_orm::DbErr> {
     let Some(row) = agent_session::Entity::find()
         .filter(agent_session::Column::ConversationId.eq(run))
@@ -204,17 +126,8 @@ async fn load_snapshot_on(
     else {
         return Ok(None);
     };
-    let session = match reuse_session {
-        Some((version, lease_token, turn_state, session))
-            if row.version == version
-                && row.lease_token == lease_token
-                && row.turn_state == turn_state =>
-        {
-            session
-        }
-        _ => PersistedAgentSession::decode_json(&row.state_json)
-            .map_err(|_| sea_orm::DbErr::Custom("invalid Agent snapshot".into()))?,
-    };
+    let session = PersistedAgentSession::decode_json(&row.state_json)
+        .map_err(|_| sea_orm::DbErr::Custom("invalid Agent snapshot".into()))?;
     if session.surface != AgentSessionSurface::AiAgent
         || session.actor_id != actor
         || session.device_id != device
@@ -254,38 +167,8 @@ async fn load_snapshot_on(
         crate::agent_goal_open_store::pending_for_subject(txn, run, actor, device).await?;
     let input_reports =
         desk_agent_data_store::snapshot_input::reports::visible(txn, &session, now).await?;
-    // Every production write mutating `state_json` strictly advances `version`.
-    let mut hasher = Sha256::new();
-    hasher.update(row.version.to_le_bytes());
-    hasher.update(row.lease_token.to_le_bytes());
-    hasher.update((row.turn_state.len() as u64).to_le_bytes());
-    hasher.update(row.turn_state.as_bytes());
-    serde_json::to_writer(
-        DigestWriter(&mut hasher),
-        &(
-            &tasks,
-            &input_reports,
-            &grants,
-            &subagents,
-            &goal,
-            &pending_goal_open_request,
-        ),
-    )
-    .map_err(|_| sea_orm::DbErr::Custom("encode Agent snapshot failed".into()))?;
-    let fingerprint = format!("{:x}", hasher.finalize());
-    let previous = row.snapshot_seq.unwrap_or(row.version).max(row.version);
-    if previous < 0 {
-        return Err(sea_orm::DbErr::Custom(
-            "invalid Agent snapshot sequence".into(),
-        ));
-    }
-    let seq = if row.snapshot_fingerprint.as_deref() == Some(&fingerprint) {
-        previous
-    } else {
-        previous
-            .checked_add(1)
-            .ok_or_else(|| sea_orm::DbErr::Custom("Agent snapshot sequence exhausted".into()))?
-    };
+    let clock = desk_agent_data_store::agent_view_clock::read_on(txn, run).await?;
+    let seq = desk_agent_data_store::agent_view_clock::compose_seq(row.version, clock.seq)?;
     Ok(Some(LoadedSnapshot {
         input_reports,
         row,
@@ -295,7 +178,7 @@ async fn load_snapshot_on(
         subagents,
         goal,
         pending_goal_open_request,
-        fingerprint,
         seq,
+        session_generation: clock.generation,
     }))
 }

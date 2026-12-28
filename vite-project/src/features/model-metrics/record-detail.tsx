@@ -52,7 +52,6 @@ export function ObservationDetails({ record, expanded, select }: { record: Obser
                         : field === 'ordinal' && (record.kind === 'operation' || record.kind === 'tool') ? String(Number(value) + 1)
                         : String(value);
                     if ((parent || field === 'id') && typeof value === 'string') shown = observationText(value);
-                    if (record.kind === 'runtime' && field === 'outcome') shown = t(`modelMetrics.runtimeDefinition.${record.outcome}`);
                     return <div key={field}>
                         <dt className="text-muted-foreground">{t(`modelMetrics.field.${field}`)}</dt>
                         <dd className="break-all">{parent && typeof value === 'string' && value !== record.id

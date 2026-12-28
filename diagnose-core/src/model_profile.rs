@@ -259,6 +259,9 @@ impl ReasoningContract {
         }
         if protocol == WireProtocol::OpenAiResponses {
             let effort = options.pointer("/reasoning/effort").and_then(Value::as_str);
+            let summary = options
+                .pointer("/reasoning/summary")
+                .and_then(Value::as_str);
             if self == Self::Conservative && effort.is_some_and(|effort| effort != "none")
                 || self == Self::DeepseekResponses
                     && effort
@@ -266,6 +269,18 @@ impl ReasoningContract {
             {
                 return Err(ProfileError::InvalidRequestOption(
                     "reasoning.effort is not supported by the selected Responses contract".into(),
+                ));
+            }
+            if summary.is_some() && self != Self::OpenaiResponses {
+                return Err(ProfileError::InvalidRequestOption(
+                    "reasoning.summary is only supported by the openai_responses contract".into(),
+                ));
+            }
+            if let Some(reasoning) = options.get("reasoning").and_then(Value::as_object)
+                && reasoning.is_empty()
+            {
+                return Err(ProfileError::InvalidRequestOption(
+                    "reasoning must specify at least effort or summary".into(),
                 ));
             }
         }
@@ -465,7 +480,18 @@ struct ResponsesRequestOptions {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ResponsesReasoning {
-    effort: OpenAiReasoningEffort,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effort: Option<OpenAiReasoningEffort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    summary: Option<OpenAiReasoningSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum OpenAiReasoningSummary {
+    Auto,
+    Concise,
+    Detailed,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1142,11 +1168,41 @@ mod tests {
                 json!({"stream":false}),
                 json!({"reasoning_effort":"high"}),
                 json!({"prompt_cache":{}}),
-                json!({"reasoning":{"summary":"auto"}}),
+                json!({"reasoning":{}}),
             ] {
                 profile.request_options = invalid;
                 assert!(profile.validate(protocol).is_err());
             }
+            profile.request_options = json!({"reasoning":{"summary":"auto"}});
+            assert_eq!(
+                profile.validate(protocol).is_ok(),
+                contract == ReasoningContract::OpenaiResponses
+            );
+            if contract == ReasoningContract::OpenaiResponses {
+                let mut summary_body = json!({"input":[]});
+                apply_model_request_profile(
+                    protocol,
+                    ModelUseCase::Approval,
+                    &profile,
+                    cap,
+                    &mut summary_body,
+                )
+                .unwrap();
+                assert_eq!(summary_body["reasoning"], json!({"summary": "auto"}));
+                assert!(summary_body["reasoning"].get("effort").is_none());
+            }
+            // Empty options never inject reasoning.summary by default.
+            profile.request_options = json!({});
+            let mut default_body = json!({"input":[]});
+            apply_model_request_profile(
+                protocol,
+                ModelUseCase::Approval,
+                &profile,
+                cap,
+                &mut default_body,
+            )
+            .unwrap();
+            assert!(default_body.get("reasoning").is_none());
             profile.request_options = json!({"reasoning":{"effort":"medium"}});
             assert_eq!(
                 profile.validate(protocol).is_ok(),

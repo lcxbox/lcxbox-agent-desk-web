@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::{chat::TokenUsage, model_profile::ModelUseCase};
 
 pub const DEFINITION_VERSION: u32 = 1;
-pub const EVENT_SCHEMA_VERSION: u32 = 1;
+pub const EVENT_SCHEMA_VERSION: u32 = 2;
 pub const MAX_EVENT_BYTES: usize = 8 * 1024;
 pub const LATENCY_BUCKETS_MS: [u64; 14] = [
     50,
@@ -99,8 +99,6 @@ closed_enum!(Origin {
 });
 closed_enum!(ConfigurationScope {
     Platform,
-    Personal,
-    Organization,
     Local,
     Candidate,
     Unknown
@@ -292,7 +290,7 @@ impl From<crate::session::TriggerOrigin> for Origin {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Attribution {
     pub provider_id: String,

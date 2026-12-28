@@ -249,6 +249,48 @@ impl SentModelOutput {
     }
 }
 
+/// Classifies why a message was retracted by content safety.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SafetyRetractionKind {
+    PolicyBlocked,
+    SafeRedirect,
+    SafetyUnavailable,
+}
+
+impl SafetyRetractionKind {
+    pub const fn from_decision(
+        decision: desk_agent_protocol::content_safety::ContentSafetyDecision,
+    ) -> Option<Self> {
+        use desk_agent_protocol::content_safety::ContentSafetyDecision;
+        match decision {
+            ContentSafetyDecision::Allow => None,
+            ContentSafetyDecision::Block => Some(Self::PolicyBlocked),
+            ContentSafetyDecision::SafeRedirect => Some(Self::SafeRedirect),
+        }
+    }
+
+    pub const fn into_stream_reason(
+        self,
+    ) -> desk_agent_protocol::content_safety::StreamRetractionReason {
+        use desk_agent_protocol::content_safety::StreamRetractionReason;
+        match self {
+            Self::PolicyBlocked => StreamRetractionReason::PolicyBlocked,
+            Self::SafeRedirect => StreamRetractionReason::SafeRedirect,
+            Self::SafetyUnavailable => StreamRetractionReason::SafetyUnavailable,
+        }
+    }
+}
+
+/// Durable content-safety review state for a message when review is deferred
+/// or when the message body has been replaced by a fixed retraction placeholder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", content = "kind", rename_all = "snake_case")]
+pub enum MessageSafetyReviewStatus {
+    Pending,
+    Retracted(SafetyRetractionKind),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatMessage {
     /// Private decision data, projected only into a matching, authorized tool result.
@@ -347,6 +389,9 @@ pub struct ChatMessage {
     /// Never accepted from model or client input, and never sent to providers.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub final_answer: bool,
+    /// Deferred input safety review state or permanent retraction marker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safety_review_status: Option<MessageSafetyReviewStatus>,
 }
 
 impl ChatMessage {
@@ -491,6 +536,7 @@ impl ChatMessage {
             ui_retirements: vec![],
             reasoning: None,
             final_answer: false,
+            safety_review_status: None,
         }
     }
 
@@ -570,6 +616,7 @@ impl ChatMessage {
             ui_retirements: vec![],
             reasoning: None,
             final_answer: false,
+            safety_review_status: None,
         }
     }
 
@@ -735,6 +782,7 @@ impl ChatMessage {
             ui_retirements: vec![],
             reasoning: None,
             final_answer: false,
+            safety_review_status: None,
         }
     }
 
@@ -776,6 +824,7 @@ impl ChatMessage {
             ui_retirements: vec![],
             reasoning: None,
             final_answer: false,
+            safety_review_status: None,
         }
     }
 
@@ -822,6 +871,7 @@ impl ChatMessage {
             ui_retirements: vec![],
             reasoning: None,
             final_answer: false,
+            safety_review_status: None,
         }
     }
 }

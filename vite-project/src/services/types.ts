@@ -5118,6 +5118,16 @@ export type AiAgentSessionSnapshotDto = {
     omittedSections?: string[];
     pendingGoalOpenRequest?: (null | AiAgentGoalOpenRequestDto);
     /**
+     * @description Identifiers of messages awaiting safety review; never contains message text.
+     * @type array | undefined
+    */
+    pendingSafetyMessageIds?: string[];
+    /**
+     * @description Whether this conversation still has assistant content awaiting safety review.
+     * @type boolean | undefined
+    */
+    pendingSafetyReview?: boolean;
+    /**
      * @description Model-proposed, server-normalized requests. Pending is approvable;\nNeedsRevalidation is display-only until the model replaces/reissues it.\nLeft out when listed in `omitted_sections`.
      * @type array | undefined
     */
@@ -5127,6 +5137,12 @@ export type AiAgentSessionSnapshotDto = {
      * @type string,null
     */
     requestId?: string | null;
+    /**
+     * @description Monotonic revision bumped whenever safety review retracts persisted content.
+     * @minLength 0
+     * @type integer | undefined, int64
+    */
+    safetyRetractionRevision?: number;
     /**
      * @description Digest of every section, for the caller\'s next `known_sections`.
      * @type object | undefined
@@ -5139,6 +5155,11 @@ export type AiAgentSessionSnapshotDto = {
      * @type integer, int64
     */
     seq: number;
+    /**
+     * @description Monotonic generation incremented when a deleted session may be recreated\nunder the same conversation identifier.
+     * @type integer, int64
+    */
+    sessionGeneration: number;
     /**
      * @description Opaque recovery selector; ownership is rechecked on every read or stop.
      * @type string
@@ -11979,8 +12000,7 @@ export const metricRecordKindEnum = {
     call: "call",
     attempt: "attempt",
     tool: "tool",
-    operation: "operation",
-    runtime: "runtime"
+    operation: "operation"
 } as const;
 
 export type MetricRecordKindEnumKey = (typeof metricRecordKindEnum)[keyof typeof metricRecordKindEnum];
@@ -12596,10 +12616,6 @@ export type MetricsSettings = {
      * @type integer, int32
     */
     series_per_bucket: number;
-    /**
-     * @type string
-    */
-    storage_budget_bytes: string;
 };
 
 export const metricsStorageKindEnum = {
@@ -12636,19 +12652,6 @@ export type MetricsStorage = {
     /**
      * @type string
     */
-    budget_bytes: string;
-    /**
-     * @description Conservative quota charge, separate from physical database allocation.
-     * @type string
-    */
-    charged_bytes: string;
-    /**
-     * @type boolean
-    */
-    cleanup_active: boolean;
-    /**
-     * @type string
-    */
     dropped_pending_events: string;
     /**
      * @type string,null
@@ -12662,10 +12665,6 @@ export type MetricsStorage = {
      * @type string,null
     */
     physical_sampled_at?: string | null;
-    /**
-     * @type string
-    */
-    reserved_bytes: string;
     /**
      * @type string,null
     */
@@ -15466,6 +15465,16 @@ export type RestResponseAiAgentSessionSnapshotDto = {
         omittedSections?: string[];
         pendingGoalOpenRequest?: (null | AiAgentGoalOpenRequestDto);
         /**
+         * @description Identifiers of messages awaiting safety review; never contains message text.
+         * @type array | undefined
+        */
+        pendingSafetyMessageIds?: string[];
+        /**
+         * @description Whether this conversation still has assistant content awaiting safety review.
+         * @type boolean | undefined
+        */
+        pendingSafetyReview?: boolean;
+        /**
          * @description Model-proposed, server-normalized requests. Pending is approvable;\nNeedsRevalidation is display-only until the model replaces/reissues it.\nLeft out when listed in `omitted_sections`.
          * @type array | undefined
         */
@@ -15475,6 +15484,12 @@ export type RestResponseAiAgentSessionSnapshotDto = {
          * @type string,null
         */
         requestId?: string | null;
+        /**
+         * @description Monotonic revision bumped whenever safety review retracts persisted content.
+         * @minLength 0
+         * @type integer | undefined, int64
+        */
+        safetyRetractionRevision?: number;
         /**
          * @description Digest of every section, for the caller\'s next `known_sections`.
          * @type object | undefined
@@ -15487,6 +15502,11 @@ export type RestResponseAiAgentSessionSnapshotDto = {
          * @type integer, int64
         */
         seq: number;
+        /**
+         * @description Monotonic generation incremented when a deleted session may be recreated\nunder the same conversation identifier.
+         * @type integer, int64
+        */
+        sessionGeneration: number;
         /**
          * @description Opaque recovery selector; ownership is rechecked on every read or stop.
          * @type string
@@ -18439,10 +18459,6 @@ export type RestResponseMetricsSettings = {
          * @type integer, int32
         */
         series_per_bucket: number;
-        /**
-         * @type string
-        */
-        storage_budget_bytes: string;
     };
     /**
      * @type string,null

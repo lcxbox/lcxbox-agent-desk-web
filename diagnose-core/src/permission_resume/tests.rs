@@ -47,6 +47,19 @@ fn client_chosen_id_prefix_cannot_hide_a_real_user_message() {
 }
 
 #[test]
+fn retracted_user_message_is_excluded_from_owner_input_and_latest_requirement() {
+    let real = ChatMessage::text("real-user", ChatRole::User, "Original requirement");
+    let retracted = crate::content_safety::build_retracted_placeholder_message(
+        "retracted-user".into(),
+        ChatRole::User,
+        crate::chat::SafetyRetractionKind::PolicyBlocked,
+    );
+    assert!(!is_real_owner_input(&retracted));
+    let messages = vec![real.clone(), retracted];
+    assert_eq!(latest_user_requirement(&messages), Some(&real));
+}
+
+#[test]
 fn invalid_model_destination_never_produces_a_bridge() {
     let invalid = DestinationIdentity::Model {
         connection_id: String::new(),

@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel, Serialize, Deserialize)]
 #[sea_orm(table_name = "model_metric_record")]
 pub struct Model {
-    pub storage_bytes: i64,
     #[sea_orm(primary_key, auto_increment = false)]
     pub object_id: String,
     #[sea_orm(indexed)]

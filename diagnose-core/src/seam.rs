@@ -15,12 +15,31 @@
 use async_trait::async_trait;
 use desk_agent_protocol::content_safety::StreamRetractionReason;
 use desk_agent_protocol::{AgentError, AgentErrorKind, AgentScope};
+use serde::{Deserialize, Serialize};
 
 use crate::chat::{ChatMessage, ModelTurn, TokenUsage, ToolCall, ToolChoice, ToolSpec};
+use crate::goal::GoalUsage;
 use crate::model_context::PinnedContextPolicy;
 use crate::model_profile::ModelUseCase;
 use crate::prompt::ResponseFormatSpec;
 use crate::session::{PersistedAgentSession, SubjectMismatch};
+
+/// Host-only permit authorizing a single pending current-input message to be
+/// projected into an `Agent` model request while its safety review runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeculativeCurrentInputPermit {
+    pub message_id: String,
+    pub input_revision: u64,
+    pub lease_token: String,
+}
+
+/// Explicit settlement outcome for a delegated model or tool reservation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DelegationCallSettlement {
+    Known(GoalUsage),
+    Unknown,
+    SpeculativeAborted,
+}
 
 /// A model request in neutral terms: the conversation, the tools the model may
 /// call, how it is steered toward them, and the requested response format. The
@@ -84,6 +103,9 @@ pub struct ModelRequest {
     /// authorize post-checkpoint `UntrustedOutput` completions against their
     /// covered issuing tool calls. Never serialized.
     pub authorization_history: Option<std::sync::Arc<[ChatMessage]>>,
+    /// Host-only permit allowing one deferred-review input message to enter
+    /// a speculative `ModelUseCase::Agent` call. Never serialized.
+    pub speculative_input_permit: Option<SpeculativeCurrentInputPermit>,
 }
 
 /// Content-free size and cardinality measurements captured immediately before
@@ -201,6 +223,7 @@ impl ModelRequest {
             recovery_tools: None,
             issued_call_ids: Default::default(),
             authorization_history: None,
+            speculative_input_permit: None,
         }
     }
 
@@ -398,6 +421,16 @@ pub trait TurnSink {
     fn on_context_compacted(&mut self, turn_id: &str, generation: u32, covered_message_count: u32) {
         let _ = (turn_id, generation, covered_message_count);
     }
+
+    /// Verifies that the final canonical display reasoning matches any prefix
+    /// already streamed for the current model step.
+    fn verify_reasoning_projection(&self, _final_display_reasoning: Option<&str>) -> bool {
+        true
+    }
+
+    /// Resets per-step streaming state and advances the model step id after a
+    /// committed intermediate step (tool call or goal continuation correction).
+    fn on_model_step_committed(&mut self) {}
 
     /// The turn was truncated (`MaxTokens` / `Other`) and discarded; any
     /// provisional text streamed for it must be dropped by the UI.
@@ -684,6 +717,22 @@ pub trait ModelSeam {
     /// Observe the bounded, content-free shape of an agent request. The callback
     /// must be fail-open and must never attach user or tool content to telemetry.
     fn on_model_request_projected(&self, _metrics: ModelRequestProjectionMetrics) {}
+
+    /// Wait for the deferred content-safety review covering `permit`.
+    async fn ensure_pending_input_reviewed(
+        &self,
+        _permit: &SpeculativeCurrentInputPermit,
+    ) -> Result<crate::content_safety::SpeculativeInputOutcome, AgentError> {
+        Ok(crate::content_safety::SpeculativeInputOutcome::Allowed)
+    }
+
+    /// Retrieve and clear the speculative input review outcome observed by this
+    /// seam during the most recent call, if any.
+    fn take_speculative_input_outcome(
+        &self,
+    ) -> Option<crate::content_safety::SpeculativeInputOutcome> {
+        None
+    }
 
     async fn call(
         &self,
@@ -1596,7 +1645,7 @@ pub trait SessionSeam {
     async fn settle_delegation_call(
         &self,
         _reservation: &crate::subagent::reservation::DelegationCallReservation,
-        _actual: Option<crate::goal::GoalUsage>,
+        _settlement: DelegationCallSettlement,
         _now: &str,
     ) -> Result<(), AgentError> {
         Err(crate::subagent::invalid(
@@ -1808,6 +1857,20 @@ pub trait SessionSeam {
         self.save(session).await
     }
 
+    /// Stage or clear an asynchronous output safety review to be enqueued
+    /// atomically with the immediately following `save_response` call.
+    fn stage_deferred_output_review(
+        &self,
+        _review: Option<crate::content_safety::DeferredOutputReview>,
+    ) {
+    }
+
+    /// Whether `save_response` committed a deferred output safety review for
+    /// `turn_id` during this turn.
+    fn has_staged_output_review_for_turn(&self, _turn_id: &str) -> bool {
+        false
+    }
+
     /// Current platform policy, sampled once per goal question.
     async fn owner_question_timeout_ms(&self) -> Result<u64, AgentError> {
         Ok(crate::goal_budget::DEFAULT_OWNER_QUESTION_TIMEOUT_MS)
@@ -1833,6 +1896,19 @@ pub trait SessionSeam {
             },
             now,
         );
+        Ok(())
+    }
+
+    /// Reconciles an unresolved `Pending` owner input before persisting an
+    /// inactive terminal turn state (`Idle` / `Failed`).
+    /// Hosts check durable `input_verdict` and either complete stage-1 history
+    /// capture + clear `Pending`, retract with policy kind, or fall back to
+    /// `SafetyUnavailable`.
+    async fn reconcile_pending_input_before_terminal(
+        &self,
+        _session: &mut PersistedAgentSession,
+        _permit: &SpeculativeCurrentInputPermit,
+    ) -> Result<(), AgentError> {
         Ok(())
     }
 
@@ -2150,6 +2226,7 @@ mod tests {
             recovery_tools: None,
             issued_call_ids: Default::default(),
             authorization_history: None,
+            speculative_input_permit: None,
         };
 
         assert!(request.requirements().image_input);

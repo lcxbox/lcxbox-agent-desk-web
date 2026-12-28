@@ -111,7 +111,7 @@ function policyData(api: PolicyClients, t: TFunction): FlatSource {
     } };
 }
 
-function metrics(api: PolicyClients, t: TFunction): FlatSource {
+function metrics(api: PolicyClients): FlatSource {
     return { id: 'model-metrics', async load(signal) {
         const value = unwrap(await api.getModelMetricsSettings({ signal }));
         const save = (key: keyof typeof value, next: Value) =>
@@ -127,11 +127,6 @@ function metrics(api: PolicyClients, t: TFunction): FlatSource {
         };
         const fields: Fields = {
             'model_metrics.enabled': { kind: 'select', value: value.enabled, save: next => save('enabled', next) },
-            'model_metrics.storage_budget_bytes': {
-                ...numeric(Number(value.storage_budget_bytes), 16 * 1024 ** 2, 16 * 1024 ** 3,
-                    next => save('storage_budget_bytes', String(next))),
-                hint: t('modelMetrics.settingBoundsHint'),
-            },
         };
         for (const key of Object.keys(limits) as (keyof typeof limits)[]) {
             const [min, max] = limits[key];
@@ -275,7 +270,7 @@ export function createPolicySource(api: PolicyClients, manager: boolean): Resolv
     return ({ key }, { t }) => {
         switch (key.split('.')[0]) {
             case 'agent_data_policy': return policyData(api, t);
-            case 'model_metrics': return metrics(api, t);
+            case 'model_metrics': return metrics(api);
             case 'context_management': return context(api, t);
             case 'schedule_budget_policy': return schedule(api);
             case 'subagent_policy': return subagent(api);

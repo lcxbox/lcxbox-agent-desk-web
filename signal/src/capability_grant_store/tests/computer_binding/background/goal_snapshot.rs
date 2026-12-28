@@ -44,6 +44,9 @@ async fn goal_only_changes_advance_coherent_snapshot_without_changing_execution_
     crate::agent_goal_store::insert_on(&txn, &goal)
         .await
         .unwrap();
+    desk_agent_data_store::agent_view_clock::bump_on(&txn, "run-1")
+        .await
+        .unwrap();
     txn.commit().await.unwrap();
     let with_goal = store
         .read_agent_snapshot_for_subject("run-1", "actor-1", "device-1")
@@ -78,6 +81,9 @@ async fn goal_only_changes_advance_coherent_snapshot_without_changing_execution_
     .unwrap();
     let txn = f.store.db.begin().await.unwrap();
     crate::agent_goal_open_store::insert_on(&txn, &request)
+        .await
+        .unwrap();
+    desk_agent_data_store::agent_view_clock::bump_on(&txn, "run-1")
         .await
         .unwrap();
     txn.commit().await.unwrap();

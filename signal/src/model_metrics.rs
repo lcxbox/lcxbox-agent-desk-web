@@ -1,7 +1,7 @@
 //! Best-effort model observations in an independent local SQLite database.
 
 // The SQLite layout can change independently of serialized observation events.
-const STORE_SCHEMA_VERSION: i32 = 1;
+const STORE_SCHEMA_VERSION: i32 = 2;
 
 // Keep a separate warning interval at each collector boundary. A broken store
 // can be retried several times per tick, including during health reporting.

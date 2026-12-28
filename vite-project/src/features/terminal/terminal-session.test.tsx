@@ -389,7 +389,7 @@ describe('TerminalView AI entries', () => {
 
     it.each([undefined, 9])('loads the model before opening More and keeps it mounted for scope %s', async orgId => {
         localStorage.setItem('ai-agent-conversation:personal:1', 'shared');
-        const url = orgId ? '/api/org/9/ai/models' : '/api/my/ai/models';
+        const url = '/api/my/ai/models';
         let finishSave!: (value: Response) => void;
         const saving = new Promise<Response>(resolve => { finishSave = resolve; });
         const fetchModel = vi.fn(async (input: string, options?: RequestInit) => options?.method === 'PUT' ? saving : Response.json({

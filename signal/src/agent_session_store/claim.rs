@@ -326,6 +326,14 @@ impl SignalAgentSessionStore {
                 desk_agent_data_store::snapshot_input::claim(&txn, &session, message_id)
                     .await
                     .map_err(|e| ClaimError::Backend(internal(e.to_string())))?;
+                if let Some(identity) = session.agent_role.subagent() {
+                    desk_agent_data_store::agent_view_clock::bump_on(
+                        &txn,
+                        &identity.root_conversation_id,
+                    )
+                    .await
+                    .map_err(|e| ClaimError::Backend(internal(e.to_string())))?;
+                }
             }
             txn.commit()
                 .await
@@ -372,6 +380,14 @@ impl SignalAgentSessionStore {
                 desk_agent_data_store::snapshot_input::claim(&txn, &session, request_id)
                     .await
                     .map_err(|e| ClaimError::Backend(internal(e.to_string())))?;
+                if let Some(identity) = session.agent_role.subagent() {
+                    desk_agent_data_store::agent_view_clock::bump_on(
+                        &txn,
+                        &identity.root_conversation_id,
+                    )
+                    .await
+                    .map_err(|e| ClaimError::Backend(internal(e.to_string())))?;
+                }
             }
             txn.commit()
                 .await
@@ -399,6 +415,14 @@ impl SignalAgentSessionStore {
                 desk_agent_data_store::snapshot_input::claim(&txn, &session, event)
                     .await
                     .map_err(|e| ClaimError::Backend(internal(e.to_string())))?;
+                if let Some(identity) = session.agent_role.subagent() {
+                    desk_agent_data_store::agent_view_clock::bump_on(
+                        &txn,
+                        &identity.root_conversation_id,
+                    )
+                    .await
+                    .map_err(|e| ClaimError::Backend(internal(e.to_string())))?;
+                }
             }
             txn.commit()
                 .await

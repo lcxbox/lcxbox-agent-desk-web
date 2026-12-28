@@ -80,6 +80,81 @@ export function presetProfile(preset: string) {
     return { requestOptions, runtimeBudget: DEFAULT_MODEL_RUNTIME_OUTPUT_TOKENS };
 }
 
+export const RESPONSE_REASONING_SUMMARIES = ['auto', 'concise', 'detailed'] as const;
+
+export function supportsResponseReasoningSummary(protocol: string | null | undefined, contract: string): boolean {
+    return protocol === 'open_ai_responses' && contract === 'openai_responses';
+}
+
+export function patchNestedObjectOption(
+    options: Record<string, unknown>,
+    key: string,
+    patch: Record<string, unknown>,
+): Record<string, unknown> {
+    const next = { ...options };
+    const existing = options[key];
+    const base = existing && typeof existing === 'object' && !Array.isArray(existing)
+        ? { ...(existing as Record<string, unknown>) }
+        : {};
+    for (const [field, value] of Object.entries(patch)) {
+        if (value === null || value === undefined) delete base[field];
+        else base[field] = value;
+    }
+    if (Object.keys(base).length === 0) delete next[key];
+    else next[key] = base;
+    return next;
+}
+
+export function updateNestedThinkingOption(
+    text: string,
+    key: string,
+    patch: Record<string, unknown>,
+): string {
+    try {
+        const parsed = JSON.parse(text);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return text;
+        return JSON.stringify(patchNestedObjectOption(parsed as Record<string, unknown>, key, patch), null, 2);
+    } catch {
+        return text;
+    }
+}
+
+export function sanitizeReasoningOptionsForContract(
+    options: Record<string, unknown>,
+    protocol: string | null | undefined,
+    nextContract: string,
+): Record<string, unknown> {
+    if (protocol !== 'open_ai_responses') return options;
+    const reasoning = options.reasoning;
+    if (!reasoning || typeof reasoning !== 'object' || Array.isArray(reasoning)) return options;
+    const current = reasoning as Record<string, unknown>;
+    const patch: Record<string, unknown> = {};
+    if (typeof current.effort === 'string' && !responseEfforts(nextContract).includes(current.effort)) {
+        patch.effort = null;
+    }
+    if (nextContract !== 'openai_responses' && Object.hasOwn(current, 'summary')) {
+        patch.summary = null;
+    }
+    if (Object.keys(patch).length === 0) return options;
+    return patchNestedObjectOption(options, 'reasoning', patch);
+}
+
+export function sanitizeThinkingTextForContract(
+    text: string,
+    protocol: string | null | undefined,
+    nextContract: string,
+): string {
+    try {
+        const parsed = JSON.parse(text);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return text;
+        const next = sanitizeReasoningOptionsForContract(parsed as Record<string, unknown>, protocol, nextContract);
+        if (next === parsed) return text;
+        return JSON.stringify(next, null, 2);
+    } catch {
+        return text;
+    }
+}
+
 export function updateThinkingOption(text: string, key: string, value: unknown): string {
     const options = JSON.parse(text);
     if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('Invalid request options');

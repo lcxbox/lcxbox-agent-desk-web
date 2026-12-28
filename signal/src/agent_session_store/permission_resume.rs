@@ -620,6 +620,14 @@ impl SignalAgentSessionStore {
                 if changed.rows_affected != 1 {
                     return Err(ClaimError::Busy);
                 }
+                if let Some(identity) = stopped.agent_role.subagent() {
+                    desk_agent_data_store::agent_view_clock::bump_on(
+                        &txn,
+                        &identity.root_conversation_id,
+                    )
+                    .await
+                    .map_err(|e| ClaimError::Backend(storage(e)))?;
+                }
             }
             txn.commit()
                 .await
@@ -731,6 +739,11 @@ impl SignalAgentSessionStore {
         })
         .await
         .map_err(|e| ClaimError::Backend(storage(e)))?;
+        if let Some(identity) = session.agent_role.subagent() {
+            desk_agent_data_store::agent_view_clock::bump_on(&txn, &identity.root_conversation_id)
+                .await
+                .map_err(|e| ClaimError::Backend(storage(e)))?;
+        }
         txn.commit()
             .await
             .map_err(|e| ClaimError::Backend(storage(e)))?;

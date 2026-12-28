@@ -34,6 +34,79 @@ enum PhaseResult<F> {
     Ready(F),
     Complete(Option<LoopOutcome>),
 }
+
+/// Returns a permit only when the sole `Pending` message in the conversation
+/// is the latest `User` message.
+pub(crate) fn active_pending_input_permit(
+    session: &PersistedAgentSession,
+) -> Option<crate::seam::SpeculativeCurrentInputPermit> {
+    let mut pending_iter = session
+        .conversation
+        .iter()
+        .enumerate()
+        .filter(|(_, message)| {
+            message.safety_review_status == Some(crate::chat::MessageSafetyReviewStatus::Pending)
+        });
+    let (pending_pos, pending_msg) = pending_iter.next()?;
+    if pending_iter.next().is_some() {
+        return None;
+    }
+    let last_user_pos = session
+        .conversation
+        .iter()
+        .rposition(|message| message.role == ChatRole::User)?;
+    if pending_pos != last_user_pos {
+        return None;
+    }
+    Some(crate::seam::SpeculativeCurrentInputPermit {
+        message_id: pending_msg.message_id.clone(),
+        input_revision: session.input_revision,
+        lease_token: session.lease_token.to_string(),
+    })
+}
+
+pub(super) fn clear_pending_safety_status(session: &mut PersistedAgentSession, message_id: &str) {
+    if let Some(message) = session.conversation.iter_mut().find(|message| {
+        message.message_id == message_id
+            && message.safety_review_status == Some(crate::chat::MessageSafetyReviewStatus::Pending)
+    }) {
+        message.safety_review_status = None;
+    }
+}
+
+pub(super) fn finish_speculative_input_abort(
+    session: &mut PersistedAgentSession,
+    abort: SpeculativeAbortOutcome,
+    sink: &mut dyn TurnSink,
+) -> LoopOutcome {
+    let kind = match &abort {
+        SpeculativeAbortOutcome::Rejected { decision } => {
+            crate::chat::SafetyRetractionKind::from_decision(*decision)
+                .unwrap_or(crate::chat::SafetyRetractionKind::PolicyBlocked)
+        }
+        SpeculativeAbortOutcome::Unavailable(_) => {
+            crate::chat::SafetyRetractionKind::SafetyUnavailable
+        }
+    };
+    if let Some(permit) = active_pending_input_permit(session)
+        && let Some(message) = session
+            .conversation
+            .iter_mut()
+            .find(|message| message.message_id == permit.message_id)
+    {
+        crate::content_safety::retract_message_in_place(message, kind);
+    }
+    match abort {
+        SpeculativeAbortOutcome::Rejected { decision } => {
+            sink.on_turn_retracted(retraction_reason(decision), Some(content_blocked_error()));
+            LoopOutcome::ContentRejected(decision)
+        }
+        SpeculativeAbortOutcome::Unavailable(err) => {
+            sink.on_turn_retracted(StreamRetractionReason::SafetyUnavailable, Some(err.clone()));
+            LoopOutcome::ContentSafetyUnavailable(err)
+        }
+    }
+}
 pub(super) type ToolPhase<'a> =
     Pin<Box<dyn Future<Output = Result<Option<LoopOutcome>, AgentError>> + 'a>>;
 type ModelPhase<'a> =
@@ -1575,6 +1648,8 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 && session.steering.is_none()
                 && let Some(latest_user) = latest_user
                 && crate::permission_resume::is_anchor_candidate(&latest_user)
+                && latest_user.safety_review_status
+                    != Some(crate::chat::MessageSafetyReviewStatus::Pending)
             {
                 // Repeat the exact latest bytes at the recency edge only for a
                 // batched follow-up. The repeated bytes need their own derived
@@ -2039,6 +2114,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 recovery_tools: None,
                 issued_call_ids: session.issued_call_ids(),
                 authorization_history: None,
+                speculative_input_permit: active_pending_input_permit(session),
             });
             let mut _observation_preflight =
                 crate::model_observability::PreflightObservation::new(request.observation.clone());
@@ -2100,13 +2176,19 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     })
                     .await
                     {
-                        Ok(Some(prepared)) => {
+                        Ok(PrepareContextResult::Ready(prepared)) => {
                             state.last_policy_key = Some(prepared.view.policy_key.clone());
                             (prepared.view, prepared.assembled, prepared.preparation)
                         }
-                        Ok(None) => {
+                        Ok(PrepareContextResult::Retry) => {
                             _observation_preflight.bind(None);
                             return Ok(PhaseResult::Complete(None));
+                        }
+                        Ok(PrepareContextResult::Aborted(abort)) => {
+                            _observation_preflight.bind(None);
+                            return Ok(PhaseResult::Complete(Some(
+                                finish_speculative_input_abort(session, abort, sink),
+                            )));
                         }
                         Err(error) => return Err(error),
                     };
@@ -2716,7 +2798,50 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     if let Some(correction) = &mut protocol_correction {
                         correction.dial_result(dial_result.is_ok());
                     }
-                    call_budget::settle_model(deps, session, budget, &dial_result).await?;
+                    let speculative_outcome = deps.model.take_speculative_input_outcome();
+                    let speculative_aborted = matches!(
+                        speculative_outcome,
+                        Some(
+                            crate::content_safety::SpeculativeInputOutcome::Rejected { .. }
+                                | crate::content_safety::SpeculativeInputOutcome::Unavailable(_)
+                        )
+                    );
+                    call_budget::settle_model_with_outcome(
+                        deps,
+                        session,
+                        budget,
+                        &dial_result,
+                        speculative_aborted,
+                    )
+                    .await?;
+                    match speculative_outcome {
+                        Some(crate::content_safety::SpeculativeInputOutcome::Allowed) => {
+                            if let Some(permit) = active_pending_input_permit(session) {
+                                clear_pending_safety_status(session, &permit.message_id);
+                            }
+                        }
+                        Some(crate::content_safety::SpeculativeInputOutcome::Rejected {
+                            decision,
+                        }) => {
+                            return Ok(PhaseResult::Complete(Some(
+                                finish_speculative_input_abort(
+                                    session,
+                                    SpeculativeAbortOutcome::Rejected { decision },
+                                    sink,
+                                ),
+                            )));
+                        }
+                        Some(crate::content_safety::SpeculativeInputOutcome::Unavailable(err)) => {
+                            return Ok(PhaseResult::Complete(Some(
+                                finish_speculative_input_abort(
+                                    session,
+                                    SpeculativeAbortOutcome::Unavailable(err),
+                                    sink,
+                                ),
+                            )));
+                        }
+                        None => {}
+                    }
                     if require_tool_choice
                         && !state.required_tool_choice_rejected
                         && dial_result
@@ -2724,6 +2849,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                             .err()
                             .is_some_and(rejects_required_tool_choice)
                     {
+                        sink.on_turn_discarded();
                         // Some compatible gateways reject `required`. Keep the single
                         // tool exposed and retry once with normal tool selection;
                         // this failed request has already been conservatively charged.
@@ -2747,6 +2873,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                             m.role != ChatRole::System && m.turn_id.as_deref() != Some(turn_id)
                         })
                     {
+                        sink.on_turn_discarded();
                         let effective = pinned_context.effective_input_limit_tokens();
                         let permille = session
                             .context_usage_basis
@@ -2858,10 +2985,11 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         && turn.text.trim().is_empty()
                         && turn.tool_calls.is_empty()
                     {
-                        if deps.content_safety.is_enforced() {
-                            sink.on_turn_retracted(StreamRetractionReason::Incomplete, None);
-                        } else {
+                        let will_retry = state.empty_end_turn_retries < 1;
+                        if will_retry || !deps.content_safety.is_enforced() {
                             sink.on_turn_discarded();
+                        } else {
+                            sink.on_turn_retracted(StreamRetractionReason::Incomplete, None);
                         }
                         if let Some(context) = &observation {
                             context.output(
@@ -2872,7 +3000,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         if let Some(correction) = &mut protocol_correction {
                             correction.check(ProtocolCorrectionCheck::Rejected);
                         }
-                        if state.empty_end_turn_retries >= 1 {
+                        if !will_retry {
                             return Err(empty_end_turn_recovery_error());
                         }
                         state.empty_end_turn_retries += 1;
@@ -2925,18 +3053,19 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         crate::model_observability::tool::now_ms(),
                     );
                             }
-                            if deps.content_safety.is_enforced() {
-                                sink.on_turn_retracted(StreamRetractionReason::Incomplete, None);
-                            } else {
-                                sink.on_turn_discarded();
-                            }
-                            if session.surface == crate::session::AgentSessionSurface::AiAgent
+                            let will_retry = session.surface
+                                == crate::session::AgentSessionSurface::AiAgent
                                 && matches!(
                                     error,
                                     crate::chat::ModelTurnError::InvalidToolArguments { .. }
                                 )
-                                && state.invalid_tool_argument_retries < 1
-                            {
+                                && state.invalid_tool_argument_retries < 1;
+                            if will_retry || !deps.content_safety.is_enforced() {
+                                sink.on_turn_discarded();
+                            } else {
+                                sink.on_turn_retracted(StreamRetractionReason::Incomplete, None);
+                            }
+                            if will_retry {
                                 state.invalid_tool_argument_retries += 1;
                                 state.pending_protocol_correction = PendingProtocolCorrection::open(
                                     observation.clone(),
@@ -2954,10 +3083,12 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         disposition,
                         TurnDisposition::Discard | TurnDisposition::ContextWindowExceeded
                     ) {
-                        if deps.content_safety.is_enforced() {
-                            sink.on_turn_retracted(StreamRetractionReason::Incomplete, None);
-                        } else {
+                        let will_retry = disposition == TurnDisposition::Discard
+                            && state.truncated_turn_retries < 1;
+                        if will_retry || !deps.content_safety.is_enforced() {
                             sink.on_turn_discarded();
+                        } else {
+                            sink.on_turn_retracted(StreamRetractionReason::Incomplete, None);
                         }
                         if let Some(context) = &observation {
                             context.output(
@@ -2972,9 +3103,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         if let Some(correction) = &mut protocol_correction {
                             correction.check(ProtocolCorrectionCheck::Rejected);
                         }
-                        if disposition == TurnDisposition::Discard
-                            && state.truncated_turn_retries < 1
-                        {
+                        if will_retry {
                             state.truncated_turn_retries += 1;
                             state.pending_protocol_correction = PendingProtocolCorrection::open(
                                 observation.clone(),
@@ -3006,16 +3135,60 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                             ),
                         ));
                     }
-                    let safety_decision = match review_model_turn(deps, &turn).await {
-                        Ok(decision) => decision,
-                        Err(error) => {
-                            sink.on_turn_retracted(
-                                StreamRetractionReason::SafetyUnavailable,
-                                Some(error.clone()),
-                            );
-                            return Ok(PhaseResult::Complete(Some(
-                                LoopOutcome::ContentSafetyUnavailable(error),
-                            )));
+                    let final_display_reasoning = turn
+                        .provider_meta
+                        .display_reasoning
+                        .as_deref()
+                        .and_then(crate::reasoning_display::bounded);
+                    if turn.provider_meta.reasoning_projection_conflict
+                        || !sink.verify_reasoning_projection(final_display_reasoning.as_deref())
+                    {
+                        let error = AgentError {
+                            kind: AgentErrorKind::Internal,
+                            message: "Model reasoning stream conflicted with the final response"
+                                .into(),
+                            retryable: false,
+                            safe_for_model: false,
+                            error_code: None,
+                        };
+                        sink.on_turn_retracted(
+                            StreamRetractionReason::Incomplete,
+                            Some(error.clone()),
+                        );
+                        return Err(error);
+                    }
+                    let deferred_safety_context = match deps.content_safety {
+                        ContentSafetyMode::Enforced { ref context, .. }
+                            if context.async_output_review_enabled
+                                && disposition == TurnDisposition::Answer
+                                && turn.tool_calls.is_empty()
+                                && !adjustment
+                                && !completion_only
+                                && session.surface == AgentSessionSurface::AiAgent
+                                && matches!(
+                                    session.agent_role,
+                                    crate::subagent::AgentRole::Main
+                                )
+                                && session.trigger_origin.admits_interactive_requests() =>
+                        {
+                            Some(context)
+                        }
+                        _ => None,
+                    };
+                    let safety_decision = if deferred_safety_context.is_some() {
+                        ContentSafetyDecision::Allow
+                    } else {
+                        match review_model_turn(deps, &turn).await {
+                            Ok(decision) => decision,
+                            Err(error) => {
+                                sink.on_turn_retracted(
+                                    StreamRetractionReason::SafetyUnavailable,
+                                    Some(error.clone()),
+                                );
+                                return Ok(PhaseResult::Complete(Some(
+                                    LoopOutcome::ContentSafetyUnavailable(error),
+                                )));
+                            }
                         }
                     };
                     ensure_lease_healthy(deps).await?;
@@ -3213,7 +3386,30 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                             return Ok(Some(LoopOutcome::DecisionRequested { pause }));
                         }
                         staged.prune_redundant_replay_dispositions();
-                        deps.session_seam.save_response(&mut staged, &seen).await?;
+                        if let Some(context) = deferred_safety_context {
+                            deps.session_seam.stage_deferred_output_review(Some(
+                                crate::content_safety::DeferredOutputReview {
+                                    turn_id: turn_id.to_owned(),
+                                    message_id: response_message_id.clone(),
+                                    surface: context.surface,
+                                    review_text: crate::reasoning_display::review_text(
+                                        &turn.text,
+                                        turn.provider_meta.display_reasoning.as_deref(),
+                                    ),
+                                    original_allowed_intent: context
+                                        .original_allowed_intent
+                                        .clone(),
+                                },
+                            ));
+                        }
+                        if let Err(error) =
+                            deps.session_seam.save_response(&mut staged, &seen).await
+                        {
+                            if deferred_safety_context.is_some() {
+                                deps.session_seam.stage_deferred_output_review(None);
+                            }
+                            return Err(error);
+                        }
                         std::mem::swap(session, &mut staged);
                         drop(staged);
                         for (message_id, call_id, model_output) in projected_tool_events {
@@ -3249,6 +3445,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                             ProtocolCorrectionReason::GoalControlMissing,
                                         );
                                     sink.on_partial_committed();
+                                    sink.on_model_step_committed();
                                     return Ok(None);
                                 }
                                 sink.on_answer_committed(&turn.text);
@@ -3267,6 +3464,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                 if deps.content_safety.is_enforced() {
                                     sink.on_partial_committed();
                                 }
+                                sink.on_model_step_committed();
 
                                 let mut tool_budget_error = None;
                                 for call in &turn.tool_calls {

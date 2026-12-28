@@ -15,7 +15,10 @@ use desk_diagnose_core::model_observability::{
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use crate::model::model_metrics::{ComponentState, MetricsSettings};
+use crate::{
+    model::model_metrics::{ComponentState, MetricsSettings},
+    service::model_metrics::runtime_accumulator::{RuntimeAccumulator, RuntimeBucketBatch},
+};
 
 pub const QUEUE_CAPACITY: usize = 1_024;
 pub const LOW_PRIORITY_CAPACITY: usize = 128;
@@ -44,6 +47,16 @@ pub struct WriterHealth {
 pub trait MetricsBackend: Send + Sync {
     async fn settings(&self) -> Result<MetricsSettings, ()>;
     async fn persist(&self, events: &[ObservationEvent], now_ms: i64) -> Result<u32, ()>;
+    async fn persist_runtime_rollups(
+        &self,
+        _batch: &[RuntimeBucketBatch],
+        _now_ms: i64,
+    ) -> Result<u32, ()> {
+        Ok(0)
+    }
+    async fn refresh_watermarks(&self, _now_ms: i64) -> Result<(), ()> {
+        Ok(())
+    }
     async fn aggregate(&self, now_ms: i64) -> Result<AggregateProgress, ()>;
     async fn cleanup(&self, now_ms: i64) -> Result<(), ()>;
     async fn report(&self, health: &WriterHealth) -> Result<(), ()>;
@@ -200,6 +213,19 @@ impl Collector {
                 .map(|settings| settings.revision.clone())
         })
     }
+
+    fn series_per_bucket(&self) -> u32 {
+        self.cache
+            .read()
+            .ok()
+            .and_then(|cache| {
+                cache
+                    .settings
+                    .as_ref()
+                    .map(|settings| settings.series_per_bucket)
+            })
+            .unwrap_or(256)
+    }
 }
 
 impl ObservabilitySeam for Collector {
@@ -266,11 +292,16 @@ async fn run_inner(
 ) {
     let mut refresh = tokio::time::interval(Duration::from_secs(15));
     let mut tick = tokio::time::interval(Duration::from_secs(1));
+    let mut runtime_flush_tick = tokio::time::interval(Duration::from_secs(2));
+    let mut watermark_tick = tokio::time::interval(Duration::from_secs(5));
     let mut cleanup = tokio::time::interval(Duration::from_secs(30));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    runtime_flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    watermark_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     cleanup.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut batch = Vec::with_capacity(100);
+    let mut runtime_acc = RuntimeAccumulator::default();
     let mut retries = 0u32;
     let mut retry_started: Option<Instant> = None;
     let mut last_persisted = None;
@@ -280,6 +311,7 @@ async fn run_inner(
     let mut retry_due: Option<Instant> = None;
     let mut draining: Option<Instant> = None;
     let mut last_reported: Option<(WriterHealth, Instant)> = None;
+    let mut runtime_due = false;
     loop {
         if collector.stopping.load(Ordering::Relaxed) && draining.is_none() {
             receiver.critical.close();
@@ -289,6 +321,7 @@ async fn run_inner(
         if draining.is_some_and(|deadline| Instant::now() >= deadline)
             || (draining.is_some()
                 && batch.is_empty()
+                && runtime_acc.is_empty()
                 && receiver.critical.is_empty()
                 && receiver.ordinary.is_empty())
         {
@@ -303,32 +336,58 @@ async fn run_inner(
                     else { collector.storage_failed.store(true, Ordering::Relaxed); failed = true; }
                 } else { collector.storage_failed.store(true, Ordering::Relaxed); failed = true; }
             },
+            _ = watermark_tick.tick(), if draining.is_none() => {
+                if !matches!(collector.state(), ComponentState::Initializing) {
+                    let _ = tokio::time::timeout(
+                        Duration::from_secs(2),
+                        backend.refresh_watermarks(now_ms()),
+                    )
+                    .await;
+                }
+            },
             _ = cleanup.tick(), if draining.is_none() => {
                 if !matches!(collector.state(), ComponentState::Initializing)
                     && !matches!(tokio::time::timeout(Duration::from_secs(3), backend.cleanup(now_ms())).await, Ok(Ok(()))) {
                     failed = true;
                 }
             },
+            _ = runtime_flush_tick.tick(), if draining.is_none() => {
+                if !runtime_acc.is_empty() || !receiver.ordinary.is_empty() {
+                    runtime_due = true;
+                }
+            },
             _ = async {
-                if batch.is_empty() {
+                let immediate = (runtime_due && !runtime_acc.is_empty())
+                    || (draining.is_some()
+                        && (!runtime_acc.is_empty()
+                            || !receiver.ordinary.is_empty()
+                            || (batch.is_empty() && !receiver.critical.is_empty())));
+                if immediate {
+                    // Proceed immediately without waiting for the 1s tick.
+                } else if batch.is_empty() {
                     tokio::select! {
                         _ = collector.ready.notified() => {},
                         _ = tick.tick() => {},
                     }
-                } else { tick.tick().await; }
+                } else {
+                    tick.tick().await;
+                }
             } => {
+                let now = now_ms();
+                let series_limit = collector.series_per_bucket();
+                while let Ok(event) = receiver.ordinary.try_recv() {
+                    if !runtime_acc.push(&event, series_limit, now) {
+                        discarded = discarded.saturating_add(1);
+                    }
+                }
                 if batch.is_empty() {
-                    // Reserve a bounded share for operational facts under a
-                    // sustained stream of request lifecycle events.
-                    for _ in 0..80 { if let Ok(event) = receiver.critical.try_recv() { batch.push(event); } else { break; } }
-                    for _ in 0..20 { if let Ok(event) = receiver.ordinary.try_recv() { batch.push(event); } else { break; } }
                     while batch.len() < 100 {
-                        match receiver.critical.try_recv().or_else(|_| receiver.ordinary.try_recv()) {
-                            Ok(event) => batch.push(event), Err(_) => break,
+                        match receiver.critical.try_recv() {
+                            Ok(event) => batch.push(event),
+                            Err(_) => break,
                         }
                     }
                 }
-                let now = now_ms();
                 if !batch.is_empty() && retry_due.is_none_or(|due| Instant::now() >= due) {
                     let start = *retry_started.get_or_insert_with(Instant::now);
                     match tokio::time::timeout(draining.map_or(Duration::from_secs(3), |deadline| deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(3))), backend.persist(&batch, now)).await {
@@ -344,6 +403,39 @@ async fn run_inner(
                             }
                         },
                     }
+                }
+                if !runtime_acc.is_empty() && (runtime_due || draining.is_some() || runtime_acc.should_flush()) {
+                    runtime_due = false;
+                    if let Some(flush) = runtime_acc.take_batch() {
+                        let timeout = draining.map_or(Duration::from_secs(3), |deadline| {
+                            deadline
+                                .saturating_duration_since(Instant::now())
+                                .min(Duration::from_secs(3))
+                        });
+                        // Runtime telemetry is best-effort: on an ambiguous commit failure
+                        // or timeout, never re-add or retry the same additive batch.
+                        match tokio::time::timeout(
+                            timeout,
+                            backend.persist_runtime_rollups(&flush.buckets, now),
+                        )
+                        .await
+                        {
+                            Ok(Ok(dropped)) => {
+                                discarded = discarded.saturating_add(u64::from(dropped));
+                                last_persisted = Some(now);
+                                if flush.event_count > u64::from(dropped) {
+                                    last_aggregated = Some(now);
+                                }
+                                failed = false;
+                            }
+                            _ => {
+                                discarded = discarded.saturating_add(flush.event_count);
+                                failed = true;
+                            }
+                        }
+                    }
+                } else if runtime_acc.is_empty() {
+                    runtime_due = false;
                 }
                 match tokio::time::timeout(draining.map_or(Duration::from_secs(3), |deadline| deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(3))), backend.aggregate(now)).await {
                     Ok(Ok(progress)) => { if let Some(received) = progress.last_received_ms { last_aggregated = Some(received); } discarded = discarded.saturating_add(u64::from(progress.discarded)); },
@@ -381,6 +473,7 @@ async fn run_inner(
         }
     }
     discarded = discarded.saturating_add(batch.len() as u64);
+    discarded = discarded.saturating_add(runtime_acc.event_count());
     while receiver.critical.try_recv().is_ok() {
         discarded = discarded.saturating_add(1);
     }

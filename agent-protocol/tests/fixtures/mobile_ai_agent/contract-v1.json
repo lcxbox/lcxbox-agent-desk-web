@@ -88,12 +88,14 @@
       "request_id": "request-1",
       "seq": 1,
       "kind": "partial",
-      "partial_summary": "The device"
+      "partial_summary": "The device",
+      "model_step_id": 1
     },
     {
       "request_id": "request-1",
       "seq": 2,
-      "kind": "partial_committed"
+      "kind": "partial_committed",
+      "model_step_id": 1
     },
     {
       "request_id": "request-1",
@@ -154,6 +156,26 @@
       "seq": 0,
       "kind": "retracted",
       "retraction_reason": "policy_blocked"
+    },
+    {
+      "request_id": "request-6",
+      "seq": 0,
+      "kind": "reasoning_partial",
+      "partial_summary": "Checking host logs...",
+      "model_step_id": 1
+    },
+    {
+      "request_id": "request-6",
+      "seq": 1,
+      "kind": "partial_discarded",
+      "model_step_id": 1
+    },
+    {
+      "request_id": "request-6",
+      "seq": 2,
+      "kind": "message_retracted",
+      "turn_id": "turn-1",
+      "message_id": "message-1"
     }
   ],
   "inventory": {
@@ -247,6 +269,7 @@
   },
   "snapshot": {
     "sessionId": "session-1",
+    "sessionGeneration": 1,
     "seq": 42,
     "active": true,
     "requestId": "request-2",
@@ -496,7 +519,10 @@
       "permissionRequests": "dfcc64304c6b15c9399d594ecf24931a2c9d1f6df66bcdd2e0ea9c02282ecd27",
       "skillProposals": "9e2f06bfb5ee2b3035b1848bfa29c0af8d30119058cec9211ba8a94092ffa840"
     },
-    "omittedSections": []
+    "omittedSections": [],
+    "pendingSafetyReview": false,
+    "pendingSafetyMessageIds": [],
+    "safetyRetractionRevision": 0
   },
   "session_list": {
     "sessions": [

@@ -648,7 +648,10 @@ pub(crate) async fn settle_review_call_on(
         funding::settle_call_budget_on(
             txn,
             &reservation,
-            allocation,
+            allocation.map_or(
+                desk_agent_data_store::delegation_budget::BudgetSettlement::Unknown,
+                desk_agent_data_store::delegation_budget::BudgetSettlement::Known,
+            ),
             match &reservation.ledger {
                 desk_diagnose_core::subagent::reservation::CallLedger::Source {
                     source_goal_upper,

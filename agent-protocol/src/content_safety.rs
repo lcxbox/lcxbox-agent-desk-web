@@ -131,6 +131,8 @@ pub struct ContentSafetyVerdict {
     pub categories: Vec<ContentSafetyCategory>,
     pub stages: Vec<ContentSafetyStage>,
     pub policy_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// Why provisional text was retracted. The browser selects a local, fixed

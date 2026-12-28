@@ -9,8 +9,6 @@ use desk_signal_facade::service::model_metrics::unassociated::identity;
 pub(super) struct PreparedUnassociated {
     id: String,
     is_new: bool,
-    old_bytes: i64,
-    bytes: i64,
     incoming: UnassociatedSnapshot,
     provider: String,
     model: String,
@@ -147,29 +145,9 @@ impl Store {
             .map(|a| a.contract_revision.clone())
             .unwrap_or_default();
         let state = tag(&incoming.state);
-        let bytes = resources::charge(&[
-            &id,
-            incoming.call_id.as_deref().unwrap_or(""),
-            "unassociated",
-            &provider,
-            &model,
-            &purpose,
-            &surface,
-            &origin,
-            &contract,
-            incoming.tool.as_deref().unwrap_or(""),
-            &state,
-            &snapshot,
-        ])?;
-        let old_bytes = current.as_ref().map_or(0, |row| row.storage_bytes);
-        if old_bytes < 0 {
-            return Err(DbErr::Custom("metrics accounting unavailable".into()));
-        }
         Ok(Some(PreparedUnassociated {
             id,
             is_new: current.is_none(),
-            old_bytes,
-            bytes,
             incoming,
             provider,
             model,
@@ -186,23 +164,15 @@ impl Store {
         &self,
         txn: &DatabaseTransaction,
         config: &MetricsSettings,
+        budget: &mut BudgetTracker,
         now: i64,
         prepared: PreparedUnassociated,
     ) -> Result<(), DbErr> {
-        if !resources::resize(
-            txn,
-            config,
-            StorageKind::Detail,
-            if prepared.is_new { 1 } else { 0 },
-            prepared.bytes - prepared.old_bytes,
-        )
-        .await?
-        {
+        if prepared.is_new && !budget.try_add_detail(1, config.detail_row_budget) {
             resources::partial(txn).await?;
             return Ok(());
         }
         detail::Entity::insert(detail::ActiveModel {
-            storage_bytes: Set(prepared.bytes),
             object_id: Set(prepared.id),
             call_id: Set(prepared.incoming.call_id.clone()),
             kind: Set("unassociated".into()),
@@ -231,7 +201,6 @@ impl Store {
         .on_conflict(
             OnConflict::column(detail::Column::ObjectId)
                 .update_columns([
-                    detail::Column::StorageBytes,
                     detail::Column::CallId,
                     detail::Column::ProviderId,
                     detail::Column::ModelId,
@@ -256,7 +225,7 @@ impl Store {
         &self,
         txn: &DatabaseTransaction,
         row: &event::Model,
-        config: &MetricsSettings,
+        budget: &mut BudgetTracker,
         reason: Option<&str>,
     ) -> Result<(), DbErr> {
         event::Entity::update_many()
@@ -312,7 +281,7 @@ impl Store {
         if removed.rows_affected != 1 {
             return Err(DbErr::Custom("metrics association cleanup conflict".into()));
         }
-        resources::release(txn, config, StorageKind::Detail, 1, detail.storage_bytes).await?;
+        budget.release_detail(1);
         Ok(())
     }
 
@@ -354,34 +323,16 @@ impl Store {
             snapshot.state = state;
             snapshot.updated_at_ms = now;
             let encoded = encode(&snapshot)?;
-            // Terminal tags can change the snapshot's charge; use the same
-            // accounting path instead of mutating JSON without resizing it.
-            let (config_row, config) = resources::configuration(txn).await?;
-            let delta = i64::try_from(encoded.len())
-                .ok()
-                .and_then(|size| size.checked_sub(current.snapshot_json.len() as i64))
-                .and_then(|size| {
-                    size.checked_add(tag(&state).len() as i64 - current.outcome.len() as i64)
+            detail::Entity::update_many()
+                .set(detail::ActiveModel {
+                    snapshot_json: Set(encoded),
+                    outcome: Set(tag(&state)),
+                    updated_at_ms: Set(now),
+                    ..Default::default()
                 })
-                .and_then(|delta| delta.checked_mul(2))
-                .ok_or_else(|| DbErr::Custom("metrics accounting unavailable".into()))?;
-            if resources::resize(txn, &config, StorageKind::Detail, 0, delta).await? {
-                detail::Entity::update_many()
-                    .set(detail::ActiveModel {
-                        storage_bytes: Set(current.storage_bytes.checked_add(delta).ok_or_else(
-                            || DbErr::Custom("metrics accounting unavailable".into()),
-                        )?),
-                        snapshot_json: Set(encoded),
-                        outcome: Set(tag(&state)),
-                        updated_at_ms: Set(now),
-                        ..Default::default()
-                    })
-                    .filter(detail::Column::ObjectId.eq(&current.object_id))
-                    .exec(txn)
-                    .await?;
-            } else if !config_row.coverage_partial {
-                resources::partial(txn).await?;
-            }
+                .filter(detail::Column::ObjectId.eq(&current.object_id))
+                .exec(txn)
+                .await?;
         }
         Ok(())
     }

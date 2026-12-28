@@ -314,6 +314,13 @@ impl SubAgentStore {
                     .await?
                     .map(|row| decode_creation(&row))
                     .transpose()?
+                    .map(|creation| {
+                        if creation.is_pending_safety_review() {
+                            return Err(invalid());
+                        }
+                        Ok(creation)
+                    })
+                    .transpose()?
                     .and_then(|creation| creation.agent_seed),
                 None => None,
             };
@@ -377,6 +384,10 @@ impl SubAgentStore {
         .await?;
         if changed.rows_affected != 1 {
             return Err(invalid());
+        }
+        if !entries.is_empty() {
+            desk_agent_data_store::agent_view_clock::bump_on(&txn, &subagent.root_conversation_id)
+                .await?;
         }
         desk_diagnose_core::future::boxed(|| async { txn.commit().await }).await?;
         Ok(MailboxClaimOutcome::Claimed(Box::new(ClaimedMailboxTurn {

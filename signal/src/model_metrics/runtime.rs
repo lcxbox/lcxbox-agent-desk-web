@@ -104,8 +104,57 @@ macro_rules! metric_tables {
         $action!(model_metric_rollup);
         $action!(model_metric_state);
         $action!(model_metric_health);
-        $action!(model_metric_lease);
     };
+}
+
+const ALL_METRICS_TABLES: [&str; 7] = [
+    "model_metric_lease",
+    "model_metric_event",
+    "model_metric_compact",
+    "model_metric_record",
+    "model_metric_rollup",
+    "model_metric_state",
+    "model_metric_health",
+];
+
+async fn maybe_rebuild_retired_schema(
+    write_db: &sea_orm::DatabaseConnection,
+    configuration: &std::sync::Arc<crate::config::ConfigContext>,
+) -> Result<bool, DbErr> {
+    use sea_orm::Statement;
+    let state_exists = write_db
+        .query_one_raw(Statement::from_string(
+            write_db.get_database_backend(),
+            "SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'model_metric_state'"
+                .to_string(),
+        ))
+        .await?
+        .is_some();
+    if !state_exists {
+        return Ok(false);
+    }
+    let version = write_db
+        .query_one_raw(Statement::from_string(
+            write_db.get_database_backend(),
+            "SELECT schema_version FROM model_metric_state WHERE id = 1".to_string(),
+        ))
+        .await?
+        .and_then(|r| r.try_get::<i32>("", "schema_version").ok());
+    if !version.is_some_and(|v| (1..super::STORE_SCHEMA_VERSION).contains(&v)) {
+        return Ok(false);
+    }
+    let txn = write_db.begin().await?;
+    for table in ALL_METRICS_TABLES {
+        txn.execute_raw(Statement::from_string(
+            txn.get_database_backend(),
+            format!("DROP TABLE IF EXISTS {table}"),
+        ))
+        .await?;
+    }
+    txn.commit().await?;
+    let init_db = DatabaseConnection::new(write_db.clone(), configuration.clone());
+    create_schema(&init_db).await?;
+    Ok(true)
 }
 
 async fn open_current_store(
@@ -143,7 +192,7 @@ async fn open_current_store(
     if creating_current_schema.load(Ordering::Relaxed) {
         let init_db = DatabaseConnection::new(write_db.clone(), configuration.clone());
         create_schema(&init_db).await?;
-    } else {
+    } else if !maybe_rebuild_retired_schema(&write_db, &configuration).await? {
         // Prepare the actual entity projections without scanning any rows.
         // An unchanged version alone cannot detect a missing column.
         macro_rules! check {
@@ -315,6 +364,16 @@ impl MetricsBackend for LocalBackend {
     }
     async fn persist(&self, events: &[ObservationEvent], now: i64) -> Result<u32, ()> {
         MetricsBackend::persist(self.connect().await?, events, now).await
+    }
+    async fn persist_runtime_rollups(
+        &self,
+        batch: &[desk_signal_facade::service::model_metrics::runtime_accumulator::RuntimeBucketBatch],
+        now: i64,
+    ) -> Result<u32, ()> {
+        MetricsBackend::persist_runtime_rollups(self.connect().await?, batch, now).await
+    }
+    async fn refresh_watermarks(&self, now: i64) -> Result<(), ()> {
+        MetricsBackend::refresh_watermarks(self.connect().await?, now).await
     }
     async fn aggregate(&self, now: i64) -> Result<AggregateProgress, ()> {
         MetricsBackend::aggregate(self.connect().await?, now).await

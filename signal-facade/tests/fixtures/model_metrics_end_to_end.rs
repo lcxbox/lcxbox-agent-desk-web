@@ -136,6 +136,20 @@ impl MetricsBackend for Backend {
         if result.is_err() { self.failures.fetch_add(1, Ordering::Relaxed); }
         result
     }
+    async fn persist_runtime_rollups(
+        &self,
+        batch: &[desk_signal_facade::service::model_metrics::runtime_accumulator::RuntimeBucketBatch],
+        received: i64,
+    ) -> Result<u32, ()> {
+        if self.mode == CaptureMode::WriteUnavailable {
+            self.failures.fetch_add(1, Ordering::Relaxed);
+            return Err(());
+        }
+        MetricsBackend::persist_runtime_rollups(&self.store, batch, received).await
+    }
+    async fn refresh_watermarks(&self, received: i64) -> Result<(), ()> {
+        MetricsBackend::refresh_watermarks(&self.store, received).await
+    }
     async fn aggregate(&self, received: i64) -> Result<AggregateProgress, ()> {
         if self.mode == CaptureMode::WriteUnavailable { return Err(()); }
         MetricsBackend::aggregate(&self.store, received).await

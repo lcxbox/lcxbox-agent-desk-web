@@ -373,7 +373,6 @@ async fn bounded_group_walk_keeps_overflow_explicit_and_does_not_create_more_roo
 
 #[tokio::test]
 async fn a_retained_member_marks_its_trimmed_group_root_unavailable() {
-    use desk_diagnose_core::model_observability::capacity::StorageKind;
     let store=fixture_store(NOW-DAY).await; collected_correction_source(&store).await;
     let mut next=correction_input("retained-member",NOW+HOUR,InputConclusion::Accepted); next.relation=None;
     store.persist(&[next,correction_marker("retained-member",correction_fence(),None),
@@ -381,14 +380,12 @@ async fn a_retained_member_marks_its_trimmed_group_root_unavailable() {
     store.aggregate(NOW+HOUR+100).await.unwrap(); store.aggregate(NOW+HOUR+101).await.unwrap();
     let row=compact::Entity::find_by_id("original-call.tool.0").one(&store.db).await.unwrap().unwrap();
     let txn=store.db.begin().await.unwrap();
-    let (_,config)=resources::configuration(&txn).await.unwrap();
     // Emulate the shared boundary and both precision marks before compact trim.
     settings::Entity::update_many().col_expr(settings::Column::FrozenBeforeMs,Expr::value(NOW+HOUR))
         .col_expr(settings::Column::CoveragePartial,Expr::value(true)).filter(settings::Column::Id.eq(1)).exec(&txn).await.unwrap();
     rollup::Entity::update_many().col_expr(rollup::Column::Frozen,Expr::value(true))
         .filter(rollup::Column::BucketMs.lt(NOW+HOUR)).exec(&txn).await.unwrap();
     compact::Entity::delete_by_id(&row.object_id).exec(&txn).await.unwrap();
-    resources::release(&txn,&config,StorageKind::Compact,1,row.storage_bytes).await.unwrap();
     txn.commit().await.unwrap();
     let member=store.call_detail("retained-member.tool.0").await.unwrap().unwrap();
     assert_eq!(member.call.correction_group_root.as_deref(),Some("original-call.tool.0"));

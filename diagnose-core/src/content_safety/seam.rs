@@ -1,7 +1,9 @@
 //! Provider-neutral content-safety seam and request contracts.
 
 use async_trait::async_trait;
-use desk_agent_protocol::content_safety::{ContentSafetySurface, ContentSafetyVerdict};
+use desk_agent_protocol::content_safety::{
+    ContentSafetyDecision, ContentSafetySurface, ContentSafetyVerdict,
+};
 use desk_agent_protocol::{AgentError, AgentErrorKind};
 use desk_utils::error::DeskErrorCode;
 use serde::{Deserialize, Serialize};
@@ -49,6 +51,15 @@ pub struct SafetyImage {
 
 pub type SafetyVerdict = ContentSafetyVerdict;
 
+/// Outcome of waiting for a speculative current-input safety review before a
+/// model response may be committed or delivered.
+#[derive(Debug)]
+pub enum SpeculativeInputOutcome {
+    Allowed,
+    Rejected { decision: ContentSafetyDecision },
+    Unavailable(AgentError),
+}
+
 /// Immutable content-safety snapshot frozen before a protected turn is claimed.
 /// The manager resolves these fields once; the shared loop never reselects a
 /// model or revision while the turn is running.
@@ -64,6 +75,18 @@ pub struct SafetyContext {
     pub safety_connection_revision: i64,
     pub safety_model_profile_revision: i64,
     pub safety_prompt_version: String,
+    pub async_output_review_enabled: bool,
+}
+
+/// Host-only payload for a pure-text main-agent answer whose content-safety
+/// review is deferred until after the response save commits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeferredOutputReview {
+    pub turn_id: String,
+    pub message_id: String,
+    pub surface: ContentSafetySurface,
+    pub review_text: String,
+    pub original_allowed_intent: String,
 }
 
 /// Classifies content without owning provider, persistence, or governance state.

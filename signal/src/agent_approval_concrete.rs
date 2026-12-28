@@ -865,6 +865,9 @@ async fn settle_inner(
     if changed.rows_affected != 1 {
         return Err(invalid());
     }
+    if row.delegation_reservation_id.is_some() {
+        desk_agent_data_store::agent_view_clock::bump_on(&txn, &row.conversation_id).await?;
+    }
     desk_diagnose_core::future::boxed(|| async { txn.commit().await }).await?;
     crate::approval_metrics::committed(db, &candidate.candidate_id);
     Ok(match status {

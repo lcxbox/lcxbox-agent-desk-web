@@ -46,6 +46,7 @@ fn build_compression_request(
         recovery_tools: None,
         issued_call_ids: Default::default(),
         authorization_history: None,
+        speculative_input_permit: None,
     })
 }
 

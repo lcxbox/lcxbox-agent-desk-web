@@ -227,6 +227,11 @@ impl SignalAgentSessionStore {
             .await
             .map_err(|e| internal(format!("append lapsed goal event: {e}")))?;
         }
+        if let Some(identity) = session.agent_role.subagent() {
+            desk_agent_data_store::agent_view_clock::bump_on(&txn, &identity.root_conversation_id)
+                .await
+                .map_err(|e| internal(format!("bump root view clock: {e}")))?;
+        }
         txn.commit()
             .await
             .map_err(|e| internal(format!("commit lapsed session: {e}")))?;

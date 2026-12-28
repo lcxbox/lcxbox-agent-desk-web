@@ -258,7 +258,7 @@ pub async fn init_db(
         .await
 }
 
-const SIGNAL_SCHEMA_VERSION: i32 = 79;
+const SIGNAL_SCHEMA_VERSION: i32 = 82;
 const SCHEMA_LOCK_TABLE: &str = "signal_schema_init_lock";
 const LEGACY_SCHEMA_LOCK_TABLE: &str = "signal_schema_migration_lock";
 
@@ -417,6 +417,7 @@ async fn create_latest_schema<C: ConnectionTrait + crate::config::ConfigConnecti
     ).await?;
 
     create_entity(db, &schema, crate::entity::agent_permission_resume::Entity).await?;
+    create_entity(db, &schema, crate::entity::agent_view_clock::Entity).await?;
     // Cross-table agent indexes require the native receipt table above.
     create_agent_data_indexes(db).await?;
 
@@ -697,6 +698,7 @@ async fn validate_latest_schema<C: ConnectionTrait + crate::config::ConfigConnec
     check_entity!(approval_model_probe_observation);
     check_entity!(host_remote_access_state);
     check_entity!(agent_session);
+    check_entity!(agent_view_clock);
     check_entity!(agent_origin);
     check_entity!(agent_history);
     check_entity!(agent_history_conversation);
@@ -938,6 +940,7 @@ mod tests {
             SCHEMA_LOCK_TABLE,
             "host_remote_access_state",
             "agent_session",
+            "agent_view_clock",
             "agent_delegation_group",
             "agent_subagent",
             "agent_subagent_task",
@@ -1189,13 +1192,13 @@ mod tests {
 
         let trace_store = crate::approval_trace::Store::new(db.clone());
         let sessions = crate::agent_session_store::SignalAgentSessionStore::new(db.clone());
-        // Seed a valid snapshot fingerprint first so read_agent_snapshot_for_subject stays read-only.
+        // Snapshot reads are pure read-only and return seq=0 before any session write or clock bump.
         let initial = sessions
             .read_agent_snapshot_for_subject("wal-conv", "1", "dev-1")
             .await
             .unwrap()
             .unwrap();
-        assert!(initial.session.seq >= 1);
+        assert_eq!(initial.session.seq, 0);
 
         // Hold the sole WAL writer lock open across every read-only check below.
         let write_txn = begin_write(&db, agent_run_event::Entity).await.unwrap();
@@ -1402,7 +1405,10 @@ mod tests {
             ("agent_main_request", "steer_target_json"),
             ("agent_main_request", "steering_head_id"),
             ("agent_main_request", "steering_lease"),
+            ("agent_main_request", "deferred_input_review"),
             ("agent_approval_review", "denial_key"),
+            ("agent_origin", "safety_pending"),
+            ("agent_view_clock", "safety_retraction_revision"),
         ] {
             let db = crate::config::test_support::Database::connect("sqlite::memory:")
                 .await
@@ -1577,6 +1583,7 @@ pub(crate) async fn ensure_lifecycle_tables(db: &DatabaseConnection) {
         schema.entity_table(agent_action_item::Entity),
         schema.entity_table(agent_capability_dispatch_outbox::Entity),
         schema.entity_table(agent_exec_task::Entity),
+        schema.entity_table(agent_view_clock::Entity),
     ] {
         db.execute(statement.if_not_exists()).await.unwrap();
     }

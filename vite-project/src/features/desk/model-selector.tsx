@@ -5,18 +5,17 @@ import { useTranslation } from "react-i18next"
 import { cn } from "@/lib/utils"
 import { useToast } from "@/hooks/use-toast"
 
-// Manager-only wire types. The model-selection endpoints (personal
-// `GET /api/my/ai/models` / `PUT /api/my/ai/model-preference`, or their org
-// counterparts `GET|PUT /api/org/{id}/ai/model{s,-preference}`) and the wallet
+// Manager-only wire types. The model-selection endpoints
+// (`GET /api/my/ai/models` / `PUT /api/my/ai/model-preference`) and the wallet
 // endpoint exist only on the manager, not on the open-source signaling server, so
 // they are absent from the shared generated OpenAPI client. This component reaches
 // them with a raw `fetch` (same-origin, session-cookie auth) and feature-detects
 // their availability: when they are missing (the control end is connected to an
 // open-source signal server) the selector renders nothing and the AI flow proceeds
 // exactly as before, with no `model_id` attached — that is the API-parity
-// guarantee. Which face (personal vs. org) is queried is decided by the optional
-// `orgId` prop: absent → personal endpoints (and no `org_id` on the wire); set →
-// the org endpoints for that organization.
+// guarantee. `billingScope` controls whether the personal wallet balance is shown
+// (hidden in organization billing context so the UI never displays a personal
+// balance while charging an org account).
 
 /** One selectable AI model, mirroring the manager's `AiModelDto`. */
 export type AiModelDto = {
@@ -68,13 +67,15 @@ type ModelSelectorProps = {
      *  the themed terminal card) can blend it in. */
     className?: string
     /**
-     * The active organization id, threaded down from the manager console's org
-     * view. When set, the selector queries the org face of the model endpoints
-     * (`/api/org/{orgId}/ai/...`) so the catalog, preference, and any `model_id`
-     * the parent forwards are all scoped to that org. Left `undefined` by the
-     * open-source standalone control end and by the personal view, in which case
-     * the personal endpoints are used and nothing org-scoped is sent — preserving
-     * the exact behavior of a manager with no org context.
+     * Optional billing display scope (`personal` or `org`). When `org`, the
+     * personal wallet balance query/display is omitted because charges go to the
+     * organization account. Model selection always uses `/api/my/ai/*`.
+     */
+    billingScope?: "personal" | "org"
+    /**
+     * Legacy optional organization id retained for compatibility with callers
+     * that pass `orgId` directly; treated as `billingScope="org"` for wallet
+     * display only (model selection always uses `/api/my/ai/*`).
      */
     orgId?: number
     /** Overrides the picker label (defaults to the shared "AI model" string), so a
@@ -103,16 +104,15 @@ export function ModelSelector({
     onChange,
     onModelChange,
     className,
+    billingScope,
     orgId,
     label,
 }: ModelSelectorProps) {
     const { t } = useTranslation()
     const { toast } = useToast()
-    // The manager endpoints to query: the org face when an org is active, else the
-    // personal face. `orgId` is a plain number, so it can be interpolated directly.
-    const modelsUrl = orgId != null ? `/api/org/${orgId}/ai/models` : "/api/my/ai/models"
-    const preferenceUrl =
-        orgId != null ? `/api/org/${orgId}/ai/model-preference` : "/api/my/ai/model-preference"
+    const showPersonalWallet = (billingScope ?? (orgId != null ? "org" : "personal")) === "personal"
+    const modelsUrl = "/api/my/ai/models"
+    const preferenceUrl = "/api/my/ai/model-preference"
     const [models, setModels] = useState<AiModelDto[] | null>(null)
     const [hidden, setHidden] = useState(false)
     const [selectedId, setSelectedId] = useState<number | null>(null)
@@ -191,8 +191,12 @@ export function ModelSelector({
                 // Surface the pre-selected model so the first request already carries it.
                 onChangeRef.current(pre.model_id)
                 onModelChangeRef.current?.(pre)
-                // The selector is live; now it is worth fetching the balance.
-                void loadBalance()
+                // Only fetch the personal wallet balance in personal billing scope.
+                if (showPersonalWallet) {
+                    void loadBalance()
+                } else {
+                    setBalance(null)
+                }
             } catch {
                 if (!cancelled) setHidden(true)
             }
@@ -202,8 +206,7 @@ export function ModelSelector({
         return () => {
             cancelled = true
         }
-        // Re-run when the queried face changes (role, or personal↔org via `modelsUrl`).
-    }, [role, modelsUrl])
+    }, [role, showPersonalWallet])
 
     if (hidden || !models || selectedId === null) return null
 

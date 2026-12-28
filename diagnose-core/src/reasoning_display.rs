@@ -1,6 +1,6 @@
 //! Bounded readable reasoning for reviewed UI presentation, independent of replay.
 use serde_json::Value;
-const MAX_BYTES: usize = 32 * 1024;
+pub const MAX_BYTES: usize = 32 * 1024;
 
 pub fn bounded(text: &str) -> Option<String> {
     if text.trim().is_empty() {
@@ -13,26 +13,32 @@ pub fn bounded(text: &str) -> Option<String> {
     Some(text[..end].to_string())
 }
 
-pub fn anthropic_blocks(blocks: &Value) -> Option<String> {
+/// Join non-empty reasoning segments with `\n`, matching streaming emission order.
+pub fn join_segments<'a>(segments: impl IntoIterator<Item = &'a str>) -> Option<String> {
     let mut text = String::new();
-    for block in blocks.as_array()? {
-        if block["type"] != "thinking" {
+    for segment in segments {
+        if segment.is_empty() {
             continue;
         }
-        let Some(thinking) = block["thinking"].as_str() else {
-            continue;
-        };
         if !text.is_empty() {
             text.push('\n');
         }
-        if let Some(fragment) = bounded(thinking) {
-            text.push_str(&fragment);
-        }
+        text.push_str(segment);
         if text.len() >= MAX_BYTES {
             break;
         }
     }
     bounded(&text)
+}
+
+pub fn anthropic_blocks(blocks: &Value) -> Option<String> {
+    let blocks = blocks.as_array()?;
+    join_segments(blocks.iter().filter_map(|block| {
+        if block["type"] != "thinking" {
+            return None;
+        }
+        block["thinking"].as_str()
+    }))
 }
 
 pub fn review_text(answer: &str, reasoning: Option<&str>) -> String {

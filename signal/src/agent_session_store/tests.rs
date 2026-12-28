@@ -147,14 +147,8 @@ async fn unchanged_snapshot_is_readable_while_another_connection_holds_the_write
         .unwrap();
     assert_eq!(unchanged.session.seq, first.session.seq);
 
-    // A pending sequence change still needs the writer and must not fake success.
-    agent_session::Entity::update_many()
-        .col_expr(
-            agent_session::Column::SnapshotFingerprint,
-            sea_orm::sea_query::Expr::value("changed"),
-        )
-        .filter(agent_session::Column::ConversationId.eq(subject.0))
-        .exec(&writer)
+    // Advancing the leaf presentation clock updates seq on the next read-only snapshot.
+    desk_agent_data_store::agent_view_clock::bump_on(&writer, subject.0)
         .await
         .unwrap();
     writer.commit().await.unwrap();
@@ -164,6 +158,7 @@ async fn unchanged_snapshot_is_readable_while_another_connection_holds_the_write
         .unwrap()
         .unwrap();
     assert_eq!(changed.session.seq, first.session.seq + 1);
+    assert_eq!(changed.session.session_generation, 1);
 }
 
 #[tokio::test]
@@ -3597,4 +3592,104 @@ async fn expiry_and_claim_recovery_settle_explicit_final_answer_only_and_preserv
     )
     .unwrap();
     assert_eq!(plain_recovered.turn_state, TurnState::Failed);
+}
+
+#[tokio::test]
+async fn snapshot_reads_perform_zero_sqlite_writes_even_across_lease_expiry() {
+    use sea_orm::ConnectionTrait;
+    let directory = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("readonly-snapshot.db").display()
+    );
+    let db = crate::config::test_support::Database::connect(&url)
+        .await
+        .unwrap();
+    crate::db::initialize_schema(&db).await.unwrap();
+    let owner = SignalAgentSessionStore::new(db.clone());
+    let mut session = owner.claim_turn(claim("ro-turn")).await.unwrap();
+    session.surface = AgentSessionSurface::AiAgent;
+    let future = desk_agent_data_store::datetime::utc_now()
+        + desk_agent_data_store::datetime::database_interval(jiff::SignedDuration::from_secs(60));
+    agent_session::Entity::update_many()
+        .col_expr(
+            agent_session::Column::StateJson,
+            Expr::value(session.encode_json_for_storage().unwrap()),
+        )
+        .col_expr(agent_session::Column::Surface, Expr::value("ai_agent"))
+        .col_expr(
+            agent_session::Column::LeaseDeadline,
+            Expr::value(Some(future)),
+        )
+        .filter(agent_session::Column::ConversationId.eq(&session.conversation_id))
+        .exec(&db)
+        .await
+        .unwrap();
+    let subject = (
+        session.conversation_id.as_str(),
+        session.actor_id.as_str(),
+        session.device_id.as_str(),
+    );
+    let read_version = async |conn: &DatabaseConnection| -> i64 {
+        conn.query_one_raw(sea_orm::Statement::from_string(
+            conn.get_database_backend(),
+            "PRAGMA data_version",
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "data_version")
+        .unwrap()
+    };
+    let dv0 = read_version(&db).await;
+    let first = owner
+        .read_agent_snapshot_for_subject(subject.0, subject.1, subject.2)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(first.session.active);
+    assert_eq!(first.session.session_generation, 1);
+    assert_eq!(read_version(&db).await, dv0);
+
+    // Move the lease deadline into the past and confirm read-only projection flips active=false
+    // without touching agent_session.version or agent_view_clock.
+    let past = desk_agent_data_store::datetime::utc_now()
+        - desk_agent_data_store::datetime::database_interval(jiff::SignedDuration::from_secs(10));
+    agent_session::Entity::update_many()
+        .col_expr(
+            agent_session::Column::LeaseDeadline,
+            Expr::value(Some(past)),
+        )
+        .filter(agent_session::Column::ConversationId.eq(subject.0))
+        .exec(&db)
+        .await
+        .unwrap();
+    let dv1 = read_version(&db).await;
+    let expired = owner
+        .read_agent_snapshot_for_subject(subject.0, subject.1, subject.2)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!expired.session.active);
+    assert_eq!(expired.session.seq, first.session.seq);
+    assert_eq!(read_version(&db).await, dv1);
+    assert!(
+        desk_agent_data_store::entity::agent_view_clock::Entity::find_by_id(subject.0.to_owned())
+            .one(&db)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // A leaf clock bump advances seq without modifying agent_session.version.
+    desk_agent_data_store::agent_view_clock::bump_on(&db, subject.0)
+        .await
+        .unwrap();
+    let bumped = owner
+        .read_agent_snapshot_for_subject(subject.0, subject.1, subject.2)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(bumped.session.seq, first.session.seq + 1);
+    assert_eq!(bumped.session.session_generation, 1);
 }

@@ -144,6 +144,8 @@ On Android and iOS, two or more thinking sections or tool calls between two non-
 
 The **Work process** heading shows the total number of thinking sections and tool calls. If any tool calls fail, the heading also shows how many failed, for example **Work process · 8 items · 2 failed**.
 
+Across Web, Tauri, Android, and iOS, readable reasoning streams live under **Thinking…** expanded by default while the model generates it, and collapses automatically to **Thinking** once the answer starts streaming or the turn finishes. If you expand or collapse it yourself, the interface keeps your choice. When output is rejected by content safety or the current step is discarded before committing, the streamed reasoning is withdrawn atomically and does not remain in the conversation history. Long reasoning is bounded for display; after reload or reconnect, the view reflects the committed collapsed record from the server.
+
 For new screenshots, **Observation recorded** shows when the server received that screenshot result, in the browser's local time zone. It does not establish the source's exact render time or current freshness. Historical screenshots without a valid timestamp show **Time not recorded**; refreshing does not fill in a time. Device-reported frame status and receipt age appear separately.
 
 Device capability readiness reports remain valid for 60 seconds and refresh every 25 seconds. Diagnostic logs identify delayed/slow collection, reporting channel closure, invalid or expired reports, and missing fresh readiness at execution, without recording UI contents or tool payloads.
