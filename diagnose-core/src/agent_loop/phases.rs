@@ -435,8 +435,11 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             return Ok(PhaseResult::Complete(Some(outcome)));
         }
         let request = crate::skills::catalog_request(session);
-        let catalog =
+        let mut catalog =
             crate::future::phase(|| deps.session_seam.skill_catalog(session, &request)).await?;
+        if !crate::openui::supports_display(session) {
+            catalog.disabled_bundled.push("openui".to_owned());
+        }
         callable_registry.push(session.skills.tool(session.input_revision, &catalog));
         Box::new(catalog)
     } else {
@@ -1728,6 +1731,13 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
         // history window is selected. All transient blocks are included; only
         // protocol framing uses the reserve. Final wire encoding is rechecked.
         const REQUEST_FRAMING_RESERVE_BYTES: usize = 0;
+        let display_capable = session.surface == AgentSessionSurface::AiAgent
+            && crate::openui::supports_display(session)
+            && deps.model.command_completion_event_id().is_none();
+        let mixed = display_capable && session.skills.openui(session.input_revision);
+        session.ui_references.openui = mixed;
+        let sample_changed = mixed
+            && crate::openui::register_samples(&mut session.ui_references, &session.conversation)?;
         let history_changed = session.observe_references()?;
         let runtime_changed = session.ui_references.observe(&messages)?;
         let sources = session
@@ -1737,7 +1747,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             .collect();
         let protected = session.protected_references();
         let pruned = session.ui_references.retain_sources(&sources, &protected);
-        if devices_changed || history_changed || runtime_changed || pruned {
+        if devices_changed || history_changed || sample_changed || runtime_changed || pruned {
             deps.session_seam.save(session).await?;
         }
         // One platform-rule and owner-secret snapshot for the overhead
@@ -1794,8 +1804,15 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         crate::model_context::ModelContextError::ContextCostOverflow,
                     )
                 })?;
+            // Allow for projected metadata before trimming. The actual wire request is measured below.
+            let sample_tokens = if mixed {
+                crate::openui::sample_reserve(&session.conversation)
+            } else {
+                0
+            };
             let request_overhead_tokens = message_overhead_bytes
-                .checked_add(tool_spec_bytes)
+                .checked_add(sample_tokens)
+                .and_then(|n| n.checked_add(tool_spec_bytes))
                 .and_then(|value| value.checked_add(REQUEST_FRAMING_RESERVE_BYTES))
                 .ok_or_else(|| {
                     model_context_error(
@@ -1814,6 +1831,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         .checked_sub(system_prompt_tokens)?
                         .checked_sub(skill_system_bytes)?
                         .checked_sub(skill_other_bytes)?
+                        .checked_add(sample_tokens)?
                         .checked_add(REQUEST_FRAMING_RESERVE_BYTES)?,
                     skill_tokens: skill_system_bytes + skill_other_bytes,
                 })
@@ -2385,6 +2403,9 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     }
                     delivered_owner_image_ids = delivery.delivered_ids;
                 }
+                if mixed {
+                    reused_preparation = None;
+                }
                 let preparation = match reused_preparation {
                     Some(prepared) => Some(prepared),
                     None => request
@@ -2785,6 +2806,16 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                 cue_present,
                             )
                         });
+                    let display_id = mixed.then(&mut state.mint);
+                    let sources =
+                        mixed.then(|| Box::new(crate::openui::Sources::request(&request)));
+                    if display_capable && !completion_only {
+                        sink.begin_display(
+                            display_id.as_deref().unwrap_or_default(),
+                            turn_id,
+                            sources.as_deref(),
+                        );
+                    }
                     let dial_result = if completion_only {
                         dial_request(deps.model, request, &mut crate::seam::NullTurnSink).await
                     } else {
@@ -3292,7 +3323,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                             &request_message_ids,
                         );
                         let seen = crate::subagent::seen::accepted_tasks(&staged, &turn);
-                        let response_message_id = (state.mint)();
+                        let response_message_id = display_id.unwrap_or_else(&mut state.mint);
                         let mut message = match disposition {
                             TurnDisposition::Answer => ChatMessage::text(
                                 &response_message_id,
@@ -3358,6 +3389,14 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                             message.model_controls = Some(Box::new(model_controls));
                         }
                         crate::native_tools::commit(&mut staged, tool_view, &response_message_id);
+                        if display_capable {
+                            crate::openui::Document::bind(&mut message, sources.as_deref());
+                            sink.finish_display(&message.text);
+                        }
+                        let readable = message
+                            .display
+                            .as_ref()
+                            .map(|_| crate::openui::readable(&message, &staged.conversation));
                         staged.conversation.push(message);
                         reconcile_seen_events_on_save(
                             &mut staged,
@@ -3382,7 +3421,6 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                 timeout,
                             )?;
                             std::mem::swap(session, &mut staged);
-                            sink.on_answer_committed(&turn.text);
                             return Ok(Some(LoopOutcome::DecisionRequested { pause }));
                         }
                         staged.prune_redundant_replay_dispositions();
@@ -3448,10 +3486,22 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                     sink.on_model_step_committed();
                                     return Ok(None);
                                 }
-                                sink.on_answer_committed(&turn.text);
+                                if mixed {
+                                    sink.display_answer(
+                                        &response_message_id,
+                                        turn_id,
+                                        readable.as_deref().unwrap_or(&turn.text),
+                                    );
+                                } else {
+                                    sink.on_answer_committed(
+                                        readable.as_deref().unwrap_or(&turn.text),
+                                    );
+                                }
                                 // Naming uses the current lease after the saved answer is visible.
                                 title::generate(deps, session).await;
-                                return Ok(Some(LoopOutcome::Answered(turn.text)));
+                                return Ok(Some(LoopOutcome::Answered(
+                                    readable.unwrap_or(turn.text),
+                                )));
                             }
                             TurnDisposition::Discard => {
                                 unreachable!("discard returned before safety review")
@@ -3617,7 +3667,9 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                             continuation: false,
                                             prior_ui_writes: &mut prior_ui_writes,
                                             finalization: Some(step_calls::FinalizationContext {
-                                                issuing_text: &turn.text,
+                                                issuing_text: readable
+                                                    .as_deref()
+                                                    .unwrap_or(&turn.text),
                                                 adjustment,
                                                 recalled_history_ids: &recalled_history_ids,
                                                 authorized_shown_pending_ids:

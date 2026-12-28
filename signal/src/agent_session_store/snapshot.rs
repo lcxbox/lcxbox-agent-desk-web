@@ -42,6 +42,7 @@ impl SignalAgentSessionStore {
             _ => None,
         };
         Ok(Some(SessionSnapshot {
+            interactive_message_id: desk_diagnose_core::openui::interactive_id(&session),
             input_reports: Vec::new(),
             steer_target: session.steer_target(),
             steering_members: session

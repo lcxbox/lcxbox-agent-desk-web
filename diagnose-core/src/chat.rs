@@ -293,6 +293,10 @@ pub enum MessageSafetyReviewStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatMessage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<Box<crate::openui::Document>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample: Option<Box<crate::openui::Stamp>>,
     /// Private decision data, projected only into a matching, authorized tool result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) review_feedback: Option<Box<str>>,
@@ -528,6 +532,8 @@ impl ChatMessage {
             attachment_read: None,
             raw_result: None,
             pending_delivery_format: None,
+            display: None,
+            sample: None,
             review_feedback: None,
             resolved_result: None,
             runtime_context: None,
@@ -608,6 +614,8 @@ impl ChatMessage {
             attachment_read: None,
             raw_result: None,
             pending_delivery_format: None,
+            display: None,
+            sample: None,
             review_feedback: None,
             resolved_result: None,
             runtime_context: None,
@@ -774,6 +782,8 @@ impl ChatMessage {
             attachment_read: None,
             raw_result: None,
             pending_delivery_format: None,
+            display: None,
+            sample: None,
             review_feedback: None,
             resolved_result: None,
             runtime_context: None,
@@ -816,6 +826,8 @@ impl ChatMessage {
             attachment_read: None,
             raw_result: None,
             pending_delivery_format: None,
+            display: None,
+            sample: None,
             review_feedback: None,
             resolved_result: None,
             runtime_context: None,
@@ -863,6 +875,8 @@ impl ChatMessage {
             attachment_read: None,
             raw_result: None,
             pending_delivery_format: None,
+            display: None,
+            sample: None,
             review_feedback: None,
             resolved_result: None,
             runtime_context: None,

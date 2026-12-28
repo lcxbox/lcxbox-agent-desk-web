@@ -637,7 +637,10 @@ pub async fn get_ai_agent_session(
                 .map(|message| {
                     (
                         message.id.clone(),
-                        message.text.clone(),
+                        citation_candidates
+                            .iter()
+                            .find(|m| m.message_id == message.id)
+                            .map_or_else(|| message.text.clone(), |m| m.text.clone()),
                         answer_outputs.get(&message.id).cloned(),
                     )
                 })
@@ -737,6 +740,7 @@ pub async fn get_ai_agent_session(
                 session_id: session_id.clone(),
 
                 context_usage: snapshot.context_usage.map(Into::into),
+                interactive_message_id: snapshot.interactive_message_id,
                 session_generation: snapshot.session_generation,
                 seq: snapshot.seq,
                 active: snapshot.active,

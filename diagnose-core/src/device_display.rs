@@ -220,6 +220,15 @@ impl<'a> DisplaySink<'a> {
 }
 
 impl TurnSink for DisplaySink<'_> {
+    fn begin_display(&mut self, id: &str, turn: &str, sources: Option<&crate::openui::Sources>) {
+        self.inner.begin_display(id, turn, sources)
+    }
+    fn finish_display(&mut self, text: &str) {
+        self.inner.finish_display(text)
+    }
+    fn display_answer(&mut self, id: &str, turn: &str, text: &str) {
+        self.inner.display_answer(id, turn, text)
+    }
     fn on_provider_request(&mut self, body: &Value) {
         self.inner.on_provider_request(body);
     }

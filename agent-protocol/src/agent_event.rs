@@ -168,6 +168,8 @@ pub struct AgentEvent {
     /// `kind = Partial`: an incremental summary fragment.
     #[serde(default)]
     pub partial_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_delta: Option<Box<crate::display::DisplayDelta>>,
     /// `kind = Error`: the failure (uses `AgentError` so `safe_for_model` /
     /// `retryable` carry through to the UI).
     #[serde(default)]
@@ -276,6 +278,7 @@ impl AgentEvent {
             client_message_id: None,
             input_revision: None,
             partial_summary: None,
+            display_delta: None,
             error: None,
             retraction_reason: None,
             turn_id: None,

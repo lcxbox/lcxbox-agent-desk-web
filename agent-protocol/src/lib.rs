@@ -45,6 +45,7 @@ pub mod computer_use;
 pub mod content_safety;
 pub mod data_lineage;
 pub mod diagnose;
+pub mod display;
 pub mod document_conversion;
 pub mod edge_exec;
 pub mod evidence;

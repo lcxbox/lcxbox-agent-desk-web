@@ -1,3 +1,4 @@
+import { updatePreview, type Preview, type DisplayPart } from './openui';
 import { matchesAgentMessage, mergeAgentMessages } from './agent-message-history';
 import { projectGoalReviewReceipt } from './agent-goal-review-receipt';
 import { decisionPauseResuming, decisionRequestOf, decisionResolver, type AgentDecisionReceipt } from './agent-decision-receipt';
@@ -89,7 +90,9 @@ export function isDeliveryRetry(error: AiAgentEvent['error']): boolean {
     return error?.error_code === deskErrorCodeEnum.ACTION_NEED_RETRY && error.retryable === true;
 }
 
+
 export type AiAgentMessage = {
+    displayParts?: DisplayPart[];
     citations?: AgentCitation[];
     citationsIncomplete?: boolean;
     permissionReason?: string;
@@ -346,6 +349,7 @@ export type AiAgentTaskStatusProjection = {
 };
 
 type PersistedSnapshotMessage = {
+    displayParts?: DisplayPart[];
     citations?: AgentCitation[];
     citationsIncomplete?: boolean;
     reasoning?: string | null;
@@ -440,7 +444,7 @@ function retractMessageInList(items: AiAgentMessage[], messageId: string): AiAge
         return {
             ...item,
             text: '',
-            reasoning: null,
+            displayParts: undefined, reasoning: null,
             citations: undefined,
             citationsIncomplete: undefined,
         };
@@ -449,6 +453,7 @@ function retractMessageInList(items: AiAgentMessage[], messageId: string): AiAge
 }
 
 export type PersistedSnapshot = {
+    interactiveMessageId?: string | null;
     temporaryConversation?: boolean | null;
     pendingSafetyReview?: boolean;
     pendingSafetyMessageIds?: string[];
@@ -525,12 +530,13 @@ export function projectPersistedSnapshot(snapshot: Pick<PersistedSnapshot, 'mess
     for (const message of snapshot.messages) {
         const goalReceipt = projectGoalReviewReceipt(message);
         if (goalReceipt) messages.push(goalReceipt);
-        if ((message.role === 'user' || message.role === 'assistant') && (message.text || (message.role === 'assistant' && message.reasoning))) {
+        if ((message.role === 'user' || message.role === 'assistant') && (message.text || (message.role === 'assistant' && (message.reasoning || message.displayParts?.length)))) {
             messages.push({
                 id: message.id,
                 role: message.role,
                 text: message.text,
                 turnId: message.turnId,
+                ...(message.displayParts?.length ? { displayParts: message.displayParts } : {}),
                 citations: message.citations,
                 citationsIncomplete: message.citationsIncomplete,
                 reasoning: message.role === 'assistant' ? message.reasoning : undefined,
@@ -663,6 +669,14 @@ export function useAiAgentChat({
     const [messages, setMessages] = useState<AiAgentMessage[]>([]);
     const [tools, setTools] = useState<AiAgentToolActivity[]>([]);
     const [draft, setDraft] = useState<ComputerActionDraftPreview | null>(null);
+    const [preview, setPreviewState] = useState<Preview | null>(null);
+    const previewRef = useRef<Preview | null>(null);
+    const setPreview = useCallback((value: Preview | null) => {
+        previewRef.current = value;
+        setPreviewState(value);
+    }, []);
+    const withdrawn = useRef(new Set<string>());
+    const [interactiveId, setInteractiveId] = useState<string | null>(null);
     const [partial, setPartialState] = useState('');
     const partialRef = useRef('');
     const [reasoningPartial, setReasoningPartialState] = useState('');
@@ -685,6 +699,7 @@ export function useAiAgentChat({
         setDraftState(next);
     }, []);
     const clearDraft = useCallback(() => {
+        setPreview(null);
         setPartial('');
         setReasoningPartial('');
         setDraftPhase({ kind: 'idle' });
@@ -708,6 +723,7 @@ export function useAiAgentChat({
         }
     }, [setDraftPhase, setPartial]);
     const applyDraftDelta = useCallback((channel: 'text' | 'reasoning', delta: string, eventStep: number | null) => {
+        if (eventStep !== null && previewRef.current && eventStep > previewRef.current.step) setPreview(null);
         const setTarget = channel === 'text' ? setPartial : setReasoningPartial;
         const setOther = channel === 'text' ? setReasoningPartial : setPartial;
         const current = draftStateRef.current;
@@ -755,7 +771,7 @@ export function useAiAgentChat({
     const [directoryError, setDirectoryError] = useState<string | null>(null);
     const pendingDelivery = useRef<{
         id: string; question: string; conversation: string; requestId: string;
-        payload: AiAgentAsk; sentAt: number; draftGeneration?: object;
+        payload: AiAgentAsk; sentAt: number; draftGeneration?: object; cardId?: string;
         /** Resends the host asked for, and when it first asked. */
         hostRetries?: { count: number; since: number };
     } | null>(null);
@@ -807,7 +823,7 @@ export function useAiAgentChat({
         const order = snapshotRequestOrder.current;
         patchSentInput(item => item.id === pending.id && item.confirmedOrder === undefined, () => ({ confirmedOrder: order }));
         storeInputIdentity(conversationStorageScope, pending.conversation, pending.id);
-        setAcceptedInput({ id: pending.id, question: pending.question, draftGeneration: pending.draftGeneration });
+        if (!pending.cardId) setAcceptedInput({ id: pending.id, question: pending.question, draftGeneration: pending.draftGeneration });
         clearDeliveryRetry();
         pendingDelivery.current = null;
         deliveryFailure.current = null;
@@ -1369,6 +1385,12 @@ export function useAiAgentChat({
             const current = snapshotSections.current?.conversationId === expectedConversationId
                 && snapshotSections.current.epoch === expectedEpoch ? snapshotSections.current.base : null;
             snapshot = reuseUnchangedCore(reuseUnchangedSections(completed!, current), appliedSnapshot.current) as unknown as PersistedSnapshot;
+            if (watermark && (watermark.sessionId !== snapshot.sessionId || watermark.sessionGeneration !== (snapshot.sessionGeneration ?? 1))) {
+                withdrawn.current.clear();
+                setPreview(null);
+            }
+            setInteractiveId(!snapshot.active && !nextPendingSafetyMessageIds.includes(snapshot.interactiveMessageId ?? '')
+                ? snapshot.interactiveMessageId ?? null : null);
             appliedSnapshot.current = snapshot as unknown as Record<string, unknown>;
             if (typeof snapshot.temporaryConversation === 'boolean') {
                 temporaryConversationRef.current = snapshot.temporaryConversation;
@@ -1713,6 +1735,7 @@ export function useAiAgentChat({
                     && !previousIds.has(message.id));
                 const currentDraft = draftStateRef.current;
                 const matchesCommitted = () => {
+                    if (previewRef.current) return projected.messages.some(m => m.id === previewRef.current?.id);
                     if (committedAssistant.length === 0) return false;
                     const partialTrimmed = partialRef.current.trim();
                     if (partialTrimmed) {
@@ -1727,7 +1750,7 @@ export function useAiAgentChat({
                 if (currentDraft.kind === 'resyncing') {
                     if (snapshotAdvanced) clearDraft();
                 } else if (currentDraft.kind === 'awaiting_snapshot') {
-                    if (expectedRequestOrder > currentDraft.commitOrder && snapshotAdvanced) {
+                    if (!previewRef.current && expectedRequestOrder > currentDraft.commitOrder && snapshotAdvanced) {
                         clearDraft();
                     } else if (matchesCommitted()) {
                         clearDraft();
@@ -2206,6 +2229,8 @@ export function useAiAgentChat({
         temporaryConversationRef.current = false;
         setTemporaryConversation(false);
         setMessages([]);
+        setInteractiveId(null);
+        withdrawn.current.clear();
         setTools([]);
         setDraft(null);
         resetDraftStream();
@@ -2366,6 +2391,8 @@ export function useAiAgentChat({
             conversationKey.current = event.newValue ?? `new:${++conversationKeySeq.current}`;
             lastSeq.current = -1;
             setMessages([]);
+            setInteractiveId(null);
+            withdrawn.current.clear();
             setTools([]);
             setDraft(null);
             resetDraftStream();
@@ -2515,6 +2542,9 @@ export function useAiAgentChat({
             if (!currentSession || !event.main_request_session_id || event.main_request_session_id !== currentSession) return;
             if (event.message_id) {
                 const targetId = event.message_id;
+                withdrawn.current.add(targetId);
+                if (previewRef.current?.id === targetId) clearDraft();
+                setInteractiveId(id => id === targetId ? null : id);
                 if (historyWindow.current) {
                     const nextWindowMessages = retractMessageInList(historyWindow.current.messages, targetId);
                     if (nextWindowMessages !== historyWindow.current.messages) {
@@ -2716,6 +2746,7 @@ export function useAiAgentChat({
         if ((event.kind === 'error' || event.kind === 'retracted') && currentSubmission && pendingDelivery.current) setDeliveryState('unconfirmed');
         setContextCompressing(event.kind === 'status' && event.status === 'context_compressing');
         if (hasSeqGap && event.kind !== 'retracted') {
+            setPreview(null);
             if (event.kind === 'error' || event.kind === 'permission_required' || event.kind === 'answer') {
                 setReasoningPartial('');
                 refreshTimeline(false);
@@ -2738,6 +2769,18 @@ export function useAiAgentChat({
                 setStatus(event.status ?? 'running');
                 break;
             case 'partial': {
+                if (event.display_delta && event.message_id && eventStep !== null) {
+                    const current = draftStateRef.current;
+                    if (withdrawn.current.has(event.message_id) || eventStep < maxSeenStepIdRef.current ||
+                        (current.kind === 'resyncing' && eventStep <= current.minStepId) ||
+                        historyWindow.current?.messages.some(m => m.id === event.message_id)) break;
+                    const next = updatePreview(previewRef.current, event.message_id, eventStep, event.display_delta);
+                    if (next !== previewRef.current) {
+                        applyDraftDelta('text', '', eventStep);
+                        setPreview(next);
+                    }
+                    break;
+                }
                 const delta = event.partial_summary ?? '';
                 if (!delta) break;
                 applyDraftDelta('text', delta, eventStep);
@@ -2760,6 +2803,7 @@ export function useAiAgentChat({
                 }
                 setPartial('');
                 setReasoningPartial('');
+                setPreview(null);
                 if (current.kind !== 'resyncing') {
                     setDraftPhase({ kind: 'idle' });
                 }
@@ -2852,8 +2896,9 @@ export function useAiAgentChat({
                                 && message.turnId === answerTurnId,
                         ),
                     );
-                    if (alreadyCommitted) clearDraft();
-                    else holdDraftForSnapshot(event.answer);
+                    if (alreadyCommitted || (event.message_id && (withdrawn.current.has(event.message_id)
+                        || historyWindow.current?.messages.some(m => m.id === event.message_id)))) clearDraft();
+                    else holdDraftForSnapshot(previewRef.current ? null : event.answer);
                 } else {
                     holdDraftForSnapshot(null);
                 }
@@ -3090,6 +3135,7 @@ export function useAiAgentChat({
         draftGeneration?: object,
         deviceUploads: readonly AgentDeviceUploadInput[] = [],
         deviceUploadPreviews: readonly AgentDeviceUploadPreview[] = [],
+        cardId?: string,
     ) => {
         const trimmed = question.trim();
         if (!trimmed || recoveringInput || hydrating || historyRestoreFailed || approvalInitializing || contextRequest.current
@@ -3101,7 +3147,8 @@ export function useAiAgentChat({
         if (expected && (queueOnly || startGoal || !sameSteerTarget(expected, steerTarget))) return false;
         const nativeTurn = Boolean(startGoal);
         if (nativeTurn && (activeRequest.current || remoteActive)) return false;
-        const selectedObjects = attachments.filter(attachment =>
+        if (cardId && (appliedSnapshot.current?.interactiveMessageId !== cardId || withdrawn.current.has(cardId))) return false;
+        const selectedObjects = cardId ? [] : attachments.filter(attachment =>
             attachment.state === 'active'
             && (deskId ? attachment.kind !== 'interactive_session'
                 : attachment.deviceRef && requestTargetRefs?.includes(attachment.deviceRef))
@@ -3127,6 +3174,7 @@ export function useAiAgentChat({
                 || (view.requestQueue?.conversation === conversation
                     && view.requestQueue.items.some(item => isWaitingReceipt(item.state)))
                 || sentInputs.current.some(item => item.conversation === conversation));
+            if (cardId && busy) return false;
             updateSentInputs(items => [...items, {
                 id: clientMessageId,
                 question: trimmed,
@@ -3147,7 +3195,7 @@ export function useAiAgentChat({
         setError(null);
         if (nativeTurn || (!activeRequest.current && !snapshotActiveRequest.current)) setStatus('starting');
         if (nativeTurn) lastSeq.current = -1;
-        const terminalRef = deskId ? terminalOutput?.(sessionTarget?.target_id) : undefined;
+        const terminalRef = deskId && !cardId ? terminalOutput?.(sessionTarget?.target_id) : undefined;
         const payload = {
                 question: trimmed,
                 ...(terminalRef ? { terminal_output_ref: terminalRef } : {}),
@@ -3170,7 +3218,7 @@ export function useAiAgentChat({
                 ...(explicitSkills.length ? { explicit_skills: explicitSkills.map(item => ({ ...item })) } : {}),
             } satisfies AiAgentAsk;
         pendingDelivery.current = { id: clientMessageId, question: trimmed,
-            conversation, requestId, payload, sentAt: Date.now(), draftGeneration };
+            conversation, requestId, payload, sentAt: Date.now(), draftGeneration, cardId };
         const snap = appliedSnapshot.current;
         if (!nativeTurn && !startGoal && snap?.terminalError) {
             suppressedTerminalErrorRef.current = {
@@ -3643,6 +3691,8 @@ export function useAiAgentChat({
         conversationKey.current = `new:${++conversationKeySeq.current}`;
         lastSeq.current = -1;
         setMessages([]);
+        setInteractiveId(null);
+        withdrawn.current.clear();
         setTools([]);
         setDraft(null);
         resetDraftStream();
@@ -3817,6 +3867,10 @@ export function useAiAgentChat({
             .map(item => item.requestId)),
         tools,
         draft,
+        preview,
+        interactiveId: deliveryState || sentInputView.some(input => input.conversation === currentConversation)
+            || (requestQueue?.conversation === currentConversation && requestQueue.items.some(item => isWaitingReceipt(item.state)))
+            ? null : interactiveId,
         partial,
         reasoningPartial,
         draftState,

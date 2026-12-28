@@ -325,6 +325,7 @@ impl CompletionInput {
 
 #[derive(Debug, Clone)]
 pub struct SessionSnapshot {
+    pub interactive_message_id: Option<String>,
     pub input_reports: Vec<desk_agent_protocol::exec::InputFileReport>,
     pub steer_target: Option<desk_agent_protocol::ai_agent::SteerTarget>,
     pub steering_members: Vec<desk_agent_protocol::ai_agent::SteerMember>,
@@ -390,6 +391,7 @@ fn snapshot_from_session(
         _ => None,
     };
     SessionSnapshot {
+        interactive_message_id: desk_diagnose_core::openui::interactive_id(&session),
         steer_target: session.steer_target(),
         steering_members: session
             .steering

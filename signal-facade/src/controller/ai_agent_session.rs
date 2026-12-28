@@ -495,6 +495,9 @@ impl From<&desk_diagnose_core::session::DeviceUploadRef> for MessageDeviceUpload
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SnapshotMessageDto {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(required = false)]
+    pub display_parts: Vec<desk_agent_protocol::display::DisplayPart>,
     /// Stable message id used to key and deduplicate rendered turns.
     pub id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -658,10 +661,11 @@ pub fn project_snapshot_message_page_with_devices(
     if limit == 0 || limit > MAX_SNAPSHOT_MESSAGE_PAGE_SIZE {
         return Err("invalid message page limit");
     }
-    let visible = messages
+    let mut visible = messages
         .into_iter()
         .filter(visible_snapshot_message)
         .collect::<Vec<_>>();
+    desk_diagnose_core::openui::hydrate(&mut visible);
     let end = match before_message_id {
         Some(cursor) => visible
             .iter()
@@ -808,10 +812,11 @@ pub fn project_snapshot_message_window_with_devices(
         return Err("invalid message window selector or limit");
     }
     desk_agent_protocol::ai_agent::source::validate_source_id(anchor)?;
-    let visible = messages
+    let mut visible = messages
         .into_iter()
         .filter(visible_snapshot_message)
         .collect::<Vec<_>>();
+    desk_diagnose_core::openui::hydrate(&mut visible);
     let mut found = visible
         .iter()
         .enumerate()
@@ -873,8 +878,14 @@ pub fn project_snapshot_message_window_with_devices(
 }
 
 impl From<ChatMessage> for SnapshotMessageDto {
-    fn from(message: ChatMessage) -> Self {
+    fn from(mut message: ChatMessage) -> Self {
+        let display_parts =
+            desk_diagnose_core::openui::Document::project(&message, &Default::default());
+        if !display_parts.is_empty() {
+            message.text = desk_diagnose_core::openui::Document::readable(&display_parts);
+        }
         Self {
+            display_parts,
             id: message.message_id,
             turn_id: message.turn_id,
             role: message.role.as_str().to_string(),
@@ -1103,6 +1114,7 @@ impl DecisionPauseDto {
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AiAgentSessionSnapshotDto {
+    pub interactive_message_id: Option<String>,
     pub steer_target: Option<desk_agent_protocol::ai_agent::SteerTarget>,
     pub steering_members: Vec<desk_agent_protocol::ai_agent::SteerMember>,
     /// None until the first owner input freezes this conversation's mode.
@@ -4730,6 +4742,7 @@ mod snapshot_section_tests {
             context_notices: Vec::new(),
             context_attachments: Vec::new(),
             pending_safety_review: false,
+            interactive_message_id: None,
             pending_safety_message_ids: Vec::new(),
             safety_retraction_revision: 0,
         }

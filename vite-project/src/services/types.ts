@@ -3109,6 +3109,122 @@ export type MessageDeviceUploadDto = {
     uploadId: string;
 };
 
+export type DisplayField = {
+    /**
+     * @type string
+    */
+    kind: string;
+    /**
+     * @type string
+    */
+    label: string;
+    /**
+     * @type array
+    */
+    options: string[];
+    /**
+     * @type boolean
+    */
+    required: boolean;
+};
+
+export const displayKindEnum = {
+    reset: "reset",
+    remove: "remove",
+    markdown: "markdown",
+    line: "line",
+    bar: "bar",
+    pie: "pie",
+    metrics: "metrics",
+    processes: "processes",
+    compare: "compare",
+    button: "button",
+    form: "form",
+    unavailable: "unavailable"
+} as const;
+
+export type DisplayKindEnumKey = (typeof displayKindEnum)[keyof typeof displayKindEnum];
+
+export type DisplayKind = DisplayKindEnumKey;
+
+export type DisplayRow = {
+    /**
+     * @type string
+    */
+    label: string;
+    /**
+     * @type array
+    */
+    values: string[];
+};
+
+export type DisplayPart = {
+    /**
+     * @type string
+    */
+    action: string;
+    /**
+     * @type string
+    */
+    device: string;
+    /**
+     * @type string
+    */
+    device_ref: string;
+    /**
+     * @type array
+    */
+    fields: DisplayField[];
+    /**
+     * @type string
+    */
+    kind: DisplayKind;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    position: number;
+    /**
+     * @minLength 0
+     * @type integer,null, int64
+    */
+    received_at?: number | null;
+    /**
+     * @type array
+    */
+    rows: DisplayRow[];
+    /**
+     * @type boolean
+    */
+    sampled: boolean;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    segment: number;
+    /**
+     * @type array
+    */
+    series: string[];
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    target: number;
+    /**
+     * @type string
+    */
+    text: string;
+    /**
+     * @type boolean
+    */
+    truncated: boolean;
+    /**
+     * @type string
+    */
+    unit: string;
+};
+
 export const modelOutputStageEnum = {
     preview: "preview",
     final: "final"
@@ -3220,6 +3336,10 @@ export type SnapshotMessageDto = {
      * @type array | undefined
     */
     deviceUploads?: MessageDeviceUploadDto[];
+    /**
+     * @type array | undefined
+    */
+    displayParts?: DisplayPart[];
     /**
      * @description True when this assistant message was committed as the explicit final answer for its turn.
      * @type boolean | undefined
@@ -5086,6 +5206,10 @@ export type AiAgentSessionSnapshotDto = {
      * @type integer, int64
     */
     inputRevision: number;
+    /**
+     * @type string,null
+    */
+    interactiveMessageId?: string | null;
     /**
      * @description Latest durably accepted user input and the model-processing watermark.
      * @minLength 0
@@ -15433,6 +15557,10 @@ export type RestResponseAiAgentSessionSnapshotDto = {
          * @type integer, int64
         */
         inputRevision: number;
+        /**
+         * @type string,null
+        */
+        interactiveMessageId?: string | null;
         /**
          * @description Latest durably accepted user input and the model-processing watermark.
          * @minLength 0

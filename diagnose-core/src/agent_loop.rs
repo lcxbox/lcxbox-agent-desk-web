@@ -357,7 +357,9 @@ pub fn committed_input_outcome(
                 && message.turn_id.as_ref() == Some(turn_id)
                 && message.is_committed_final_answer()
         })
-        .map(|message| LoopOutcome::Answered(message.text.clone()))
+        .map(|message| {
+            LoopOutcome::Answered(crate::openui::readable(message, &session.conversation))
+        })
 }
 
 /// The seams + config the loop runs over, borrowed for one turn.
@@ -1122,6 +1124,23 @@ async fn drive_claimed_inner(
         deps.session_seam.save(&mut session).await
     };
     if save.is_ok() {
+        if let Ok(LoopOutcome::DecisionRequested { .. }) = &result
+            && let Some(wait) = &session.owner_question
+            && matches!(
+                wait.view.prompt,
+                desk_agent_protocol::ai_agent::owner_question::OwnerPrompt::FollowUp { .. }
+            )
+            && let Some(m) = session
+                .conversation
+                .iter()
+                .find(|m| m.message_id == wait.issuing_message_id)
+        {
+            sink.display_answer(
+                &m.message_id,
+                m.turn_id.as_deref().unwrap_or_default(),
+                &crate::openui::readable(m, &session.conversation),
+            );
+        }
         flush_pending_wait_ends(deps, &session, &mut pending_wait_ends);
     }
     if save.is_err() {
@@ -1453,6 +1472,9 @@ async fn append_reviewed_tool_result_inner(
         let mut message = ChatMessage::tool_result(message_id, call_id, content);
         message.ui_retirements = ui_retirements;
         message.set_label(data_envelope);
+        if let Ok(at) = current_unix_ms(deps.clock) {
+            message.sample = crate::openui::Stamp::new(session, &message, at);
+        }
         message.authorization = authorization;
         if session.surface == AgentSessionSurface::AiAgent {
             let policy = deps.model.model_egress_policy()?;
