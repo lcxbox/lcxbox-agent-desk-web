@@ -591,9 +591,18 @@ pub(crate) fn project_arguments(
     value: &mut Value,
     locators: &[crate::result_model_ids::ResultLocator],
 ) {
+    let locator_index = crate::result_model_ids::LocatorIndex::new(locators);
+    project_arguments_indexed(tool, value, &locator_index);
+}
+
+fn project_arguments_indexed(
+    tool: &str,
+    value: &mut Value,
+    locator_index: &crate::result_model_ids::LocatorIndex<'_>,
+) {
     crate::model_actions::project_arguments(tool, value);
     crate::model_input::project_fixed_arguments(tool, value);
-    crate::result_model_ids::project_arguments(tool, value, locators);
+    crate::result_model_ids::project_arguments_indexed(tool, value, locator_index);
     crate::document_model_ids::project_arguments(tool, value);
     if crate::browser_model_ids::supports(tool) {
         crate::browser_model_ids::project_arguments(tool, value);
@@ -621,7 +630,7 @@ pub(crate) fn project_arguments(
         let mut all = vec![first];
         all.extend(rest.as_array().unwrap().iter().cloned());
         for item in &mut all {
-            project_arguments(tool, item, locators);
+            project_arguments_indexed(tool, item, locator_index);
         }
         let mut result = json!({"application_id":all[0]["application_id"],"steps":[]});
         if tool == "desktop_send_background_input" {
@@ -1416,11 +1425,7 @@ pub(crate) fn project_model_message_indexed(
                 references.alias_conversation_arguments(&call.name, &mut value);
                 references.alias_device_arguments(&call.name, &mut value);
             }
-            crate::result_model_ids::project_arguments_indexed(
-                &call.name,
-                &mut value,
-                locator_index,
-            );
+            project_arguments_indexed(&call.name, &mut value, locator_index);
             crate::file_model_input::project_handles(&call.name, &mut value, references);
             if let Some(references) = references {
                 references.alias_result_ids(&mut value);
@@ -2838,5 +2843,97 @@ mod tests {
             rendered.contains(&crate::redaction::secret_placeholder("abcdefghijklmnop")),
             "unexpected redacted output: {rendered}"
         );
+    }
+
+    #[test]
+    fn project_request_projects_browser_and_ui_tool_call_arguments() {
+        let message = ChatMessage::agent_tool_calls(
+            "m-proj",
+            "",
+            vec![
+                crate::chat::ToolCallRef {
+                    id: "c-nav".into(),
+                    name: "browser_navigate".into(),
+                    arguments_json: json!({
+                        "target": {
+                            "url": "https://example.com/review",
+                            "origin": {"kind": "https", "host_ascii": "example.com", "port": 443}
+                        }
+                    })
+                    .to_string(),
+                },
+                crate::chat::ToolCallRef {
+                    id: "c-wait".into(),
+                    name: "browser_wait".into(),
+                    arguments_json: json!({
+                        "page": {
+                            "schema_version": 1,
+                            "adapter": {
+                                "engine": "chrome_extension",
+                                "device_id": "d1",
+                                "os_session_id": "s1",
+                                "browser_major_version": 145,
+                                "browser_version": "145",
+                                "adapter_id": "fixture",
+                                "adapter_version": "1",
+                                "profile_incarnation": "prof-1",
+                                "connection_revision": 1
+                            },
+                            "page_id": "p1",
+                            "page_incarnation": "pi1",
+                            "origin": {"kind": "https", "host_ascii": "example.com", "port": 443},
+                            "document_revision": 1,
+                            "url_sha256": "a".repeat(64),
+                            "observed_at_unix_ms": 1
+                        },
+                        "element": {
+                            "page_id": "p1",
+                            "page_incarnation": "pi1",
+                            "document_revision": 1,
+                            "element_id": "e1",
+                            "role": "button",
+                            "accessible_name": "Submit",
+                            "value": null,
+                            "element_revision": 1
+                        },
+                        "state": "present",
+                        "timeout_ms": 5000
+                    })
+                    .to_string(),
+                },
+                crate::chat::ToolCallRef {
+                    id: "c-ui".into(),
+                    name: "desktop_run_ui_actions".into(),
+                    arguments_json: json!({
+                        "application": {"token": "app-1", "snapshot_id": "s1", "object_kind": "application"},
+                        "target": {"token": "el-1", "snapshot_id": "s1", "object_kind": "ui_element"},
+                        "action": {"kind": "press"}
+                    })
+                    .to_string(),
+                },
+            ],
+        );
+        let request = crate::seam::ModelRequest::text_only(
+            vec![message],
+            crate::prompt::ResponseFormatSpec::None,
+        );
+        let projected = project_request(&request);
+        let calls = &projected.messages[0].tool_calls;
+        let nav: Value = serde_json::from_str(&calls[0].arguments_json).unwrap();
+        assert_eq!(nav["target"]["url"], "https://example.com/review");
+        assert!(nav["target"].get("origin").is_none());
+
+        let wait: Value = serde_json::from_str(&calls[1].arguments_json).unwrap();
+        assert!(wait.get("state").is_none());
+        assert!(wait.get("page").is_none());
+        assert!(wait.get("element").is_none());
+        assert_eq!(wait["page_id"], "p1");
+        assert_eq!(wait["element_id"], "e1");
+
+        let ui: Value = serde_json::from_str(&calls[2].arguments_json).unwrap();
+        assert!(ui.get("application").is_none());
+        assert!(ui.get("target").is_none());
+        assert_eq!(ui["application_id"], "app-1");
+        assert_eq!(ui["element_id"], "el-1");
     }
 }

@@ -569,6 +569,7 @@ pub(crate) fn resolve(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn project_arguments(tool: &str, value: &mut Value, locators: &[ResultLocator]) {
     let index = LocatorIndex::new(locators);
     project_arguments_indexed(tool, value, &index);
