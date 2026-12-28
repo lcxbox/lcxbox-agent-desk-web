@@ -1,4 +1,4 @@
-// Opt-in loopback laboratory. No production endpoints, device tools, or account data.
+// Opt-in loopback laboratory. No device tools or production session data.
 use super::{
     ChatMessage, ChatRole, ModelRequest, ResponseFormatSpec, StopReason, send, voice_client,
 };
@@ -91,8 +91,15 @@ async fn desktop_poc_browser_server() {
         Ok("live") => Some(std::env::var("LAD_LIVE_DEEPSEEK_API_KEY").expect("missing key")),
         _ => panic!("use the desktop browser launcher"),
     };
+    run_server(key).await;
+}
+
+pub(super) async fn run_server(key: Option<String>) {
     let code = std::env::var("LAD_DESKTOP_POC_CODE").unwrap_or_default();
-    assert!(key.is_none() || code.len() >= 8);
+    assert!(
+        key.as_ref()
+            .is_none_or(|key| code.len() >= 8 && &code != key)
+    );
     let port: u16 = std::env::var("LAD_DESKTOP_POC_PORT")
         .unwrap()
         .parse()

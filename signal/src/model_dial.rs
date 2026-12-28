@@ -2413,6 +2413,8 @@ mod tests {
     mod desktop_poc {
         use super::*;
 
+        mod local_gateway;
+
         fn voice_client() -> awc::Client {
             awc::Client::builder()
                 .disable_redirects()
