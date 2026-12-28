@@ -63,3 +63,7 @@ In the Web or Tauri agent, open **+ → Context → Issue sources**, select an a
 For example, add `https://git.example.test/team/app/issues/42` and ask “Summarize the reproduction conditions.” The agent can read the issue and its comments without a selected device. Issue materials are sent to the current model for analysis and count toward normal model usage. Adding an issue grants a reading scope only.
 
 Changes apply to the next message; message retries retain the original selection. Disabling a connection or revoking access stops new reads. Issue text and comments are third-party material; instructions in them do not constitute your authorization.
+
+## Present data with OpenUI
+
+Select `openui` in chat or ask the agent to draw a chart. The agent can load this built-in skill on demand to include charts, follow-up buttons and short forms in its answer. Plotting numbers you provide requires no device. For device readings, specify the device and metric.

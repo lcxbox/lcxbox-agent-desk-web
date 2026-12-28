@@ -90,6 +90,32 @@ fn content(name: &str, version: u64) -> StoredSkillContent {
 }
 
 #[test]
+fn openui_requires_loading_for_this_revision() {
+    let mut state = SkillState::default();
+    let mut catalog = bundled();
+    assert!(!state.openui(1));
+    state
+        .apply(1, &load("bundled/openui", None), &catalog)
+        .unwrap();
+    assert!(state.openui(1));
+    assert!(!state.openui(2));
+    assert!(
+        state
+            .project(1, owner_proof(), &destination(), &catalog)
+            .unwrap()
+            .iter()
+            .any(|m| m.text.contains("GeneratedChart"))
+    );
+    catalog.disabled_bundled.push("openui".into());
+    assert!(state.openui(1));
+    assert!(
+        SkillState::default()
+            .apply(2, &load("bundled/openui", None), &catalog)
+            .is_err()
+    );
+}
+
+#[test]
 fn discovers_metadata_and_loads_instructions_and_reference_separately() {
     let mut state = SkillState::default();
     let before = state
@@ -751,7 +777,7 @@ fn the_catalogue_cites_each_stored_skill_root() {
 fn bundled_browser_messaging_skills_load_disable_independently_and_never_authorize_publication() {
     assert_eq!(
         bundled_names(),
-        ["issue-analysis", "gmail-web", "slack-web"]
+        ["issue-analysis", "gmail-web", "slack-web", "openui"]
     );
     let mut state = SkillState::default();
     let catalogue = state
@@ -1238,7 +1264,10 @@ fn recommendations_need_one_viable_device_and_do_not_revoke_explicit_use() {
         )
         .unwrap();
     for name in bundled_names() {
-        assert!(!messages[0].text.contains(&format!("bundled/{name}")));
+        assert_eq!(
+            messages[0].text.contains(&format!("bundled/{name}")),
+            *name == "openui"
+        );
     }
     assert!(messages[0].text.contains("No issue access"));
     assert!(messages[1].text.contains("# Issue analysis"));

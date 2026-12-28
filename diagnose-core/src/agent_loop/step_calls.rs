@@ -1473,7 +1473,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                             drop(staged);
                             notify_tool_completion(session, &call.id, true, sink);
                             if finalizing && let Some(ctx) = finalization.as_ref() {
-                                sink.on_answer_committed(ctx.issuing_text);
+                                sink.display_answer(response_message_id, turn_id, ctx.issuing_text);
                                 title::generate(deps, session).await;
                                 return Ok(Some(LoopOutcome::Answered(
                                     ctx.issuing_text.to_owned(),

@@ -304,7 +304,7 @@ pub fn publish_follow_up(
             wait_id: id.clone(),
             deadline_unix_ms: deadline,
             prompt: OwnerPrompt::FollowUp {
-                text: message.text.clone(),
+                text: crate::openui::readable(message, &session.conversation),
             },
         },
     }));

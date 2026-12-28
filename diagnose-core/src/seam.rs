@@ -257,6 +257,12 @@ impl ModelRequest {
 /// [`on_turn_discarded`]: TurnSink::on_turn_discarded
 /// [`on_text_delta`]: TurnSink::on_text_delta
 pub trait TurnSink {
+    fn begin_display(&mut self, _id: &str, _turn: &str, _sources: Option<&crate::openui::Sources>) {
+    }
+    fn finish_display(&mut self, _text: &str) {}
+    fn display_answer(&mut self, _id: &str, _turn: &str, text: &str) {
+        self.on_answer_committed(text)
+    }
     /// A final wire-body projection is captured only by the approval observer.
     fn on_provider_request(&mut self, _body: &serde_json::Value) {}
     /// Readable final JSON received from a provider that did not stream.

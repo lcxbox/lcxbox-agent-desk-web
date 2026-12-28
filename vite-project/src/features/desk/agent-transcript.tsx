@@ -1,3 +1,4 @@
+import { AgentOpenUI } from './agent-openui';
 import { Bot, Download, HardDriveUpload, Paperclip, Trash2 } from 'lucide-react';
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import { matchesAgentMessage, type AgentMessageFocus } from './agent-message-history';
@@ -181,6 +182,7 @@ function OwnerUploadedImage({
 /** Main and delegated sessions share presentation, never their input authority. */
 /** Memoized: typing in the composer re-renders the page, not the transcript. */
 export const AgentTranscript = memo(function AgentTranscript({
+    interaction,
     sessionId,
     messages,
     tools,
@@ -198,6 +200,7 @@ export const AgentTranscript = memo(function AgentTranscript({
     defaultDeviceRef,
     onOpenDeviceFile,
 }: {
+    interaction?: import('./openui').Interaction;
     focus?: AgentMessageFocus; readOnly?: boolean;
     /** Loads earlier history until a summarized source is present. */
     revealSource?: (messageId: string) => Promise<boolean>;
@@ -272,7 +275,7 @@ export const AgentTranscript = memo(function AgentTranscript({
     };
     const renderTranscriptMessage = (message: AiAgentMessage) => (
         <Fragment key={message.id}>
-        {(message.role !== 'assistant' || message.text || message.reasoning) && <div
+        {(message.role !== 'assistant' || message.text || message.reasoning || !!message.displayParts?.length) && <div
             key={message.id}
             id={message.role === 'tool_call' ? callElementId(message.toolCallId!) : undefined}
             tabIndex={message.id === focusedId || message.role === 'tool_call' ? -1 : undefined}
@@ -297,7 +300,14 @@ export const AgentTranscript = memo(function AgentTranscript({
                 <AgentCommandResult text={message.text} modelOutput={message.modelOutput} tool={message.toolCallId ? toolByCallId.get(message.toolCallId) : undefined} onLocateCall={message.toolCallId ? () => { const target = document.getElementById(callElementId(message.toolCallId!)); target?.scrollIntoView({ block: 'center', behavior: 'smooth' }); target?.focus({ preventScroll: true }); } : undefined} onExportBackup={exportBackup} onViewChanges={viewChanges} />
                 <AgentResultAttachments sessionId={sessionId} text={message.text} />
             </> : message.role === 'assistant'
-                ? <><AgentReasoning text={message.reasoning} />{message.text && <MarkdownContent
+                ? <><AgentReasoning text={message.reasoning} />{message.displayParts?.length ? <AgentOpenUI
+                    parts={message.displayParts} action={!readOnly && interaction?.id === message.id ? interaction : undefined}
+                    markdown={body => <MarkdownContent disableLinks agentSources={agentCitations(message)}
+                        deviceAliases={interactiveDeviceFiles ? deviceAliases : undefined}
+                        defaultDeviceRef={interactiveDeviceFiles ? defaultDeviceRef : undefined}
+                        knownDeviceFiles={knownDeviceFiles}
+                        onOpenDeviceFile={interactiveDeviceFiles ? onOpenDeviceFile : undefined}
+                    >{body}</MarkdownContent>} /> : message.text && <MarkdownContent
                     disableLinks
                     agentSources={agentCitations(message)}
                     deviceAliases={interactiveDeviceFiles ? deviceAliases : undefined}

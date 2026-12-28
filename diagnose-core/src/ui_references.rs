@@ -14,6 +14,8 @@ use crate::chat::{ChatMessage, ChatRole, ToolCall};
 
 #[derive(Clone, Default, Serialize)]
 pub struct UiReferenceState {
+    #[serde(skip)]
+    pub(crate) openui: bool,
     desktop: Box<desktop::Desktop>,
     counters: BTreeMap<String, u64>,
     entries: BTreeMap<String, ReferenceEntry>,
@@ -65,6 +67,7 @@ impl<'de> Deserialize<'de> for UiReferenceState {
             counters: stored.counters,
             files: stored.files,
             entries: stored.entries,
+            openui: false,
             native_index: BTreeMap::new(),
         };
         state.rebuild_indexes();

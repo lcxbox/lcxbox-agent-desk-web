@@ -82,3 +82,12 @@ The main conversation composer (Web, Android, iOS) lets you send images (JPEG, P
 You can create or switch conversations while another runs in the background. The conversation list shows a spinner for active conversations and sorts running conversations first, then by most recent activity within each group. Deletion requires confirmation, with an additional warning for a running conversation. It removes history and images, stops further AI processing and cancels associated conversation timers. Background commands receive best-effort cancellation; stopping is not guaranteed and completed actions are not undone.
 
 The composer stays at the bottom of the agent page or remote desktop agent panel. Messages scroll independently and follow new content by default. Scrolling up pauses following; use “Jump to latest message” or scroll to the bottom to resume. Switching conversations opens the latest messages.
+
+## Read charts and follow up
+
+Try “Plot January and February budgets of 120 and 110 as bars” or ask for a comparison of two CPU readings from the same device. Charts can appear row by row. Pie shares change as rows arrive. Switch to the table to inspect the values.
+
+- **AI-generated data** includes examples, forecasts and numbers you supply. Check the assumptions in the answer.
+- **Device samples** come from available results in the conversation. Times show when the host received the results. Process rankings can cover a subset. CPU utilization changes are in percentage points.
+
+Once the latest answer is complete and reviewed, you can use its follow-up buttons or fill in a form. Check the message and target devices in the preview before sending. Requesting a fresh sample sends a new message. Device actions still follow the session’s approval settings. Canceling the preview sends nothing. Keep passwords, keys and verification codes out of forms.

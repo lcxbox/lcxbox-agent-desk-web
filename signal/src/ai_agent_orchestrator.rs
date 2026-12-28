@@ -417,12 +417,30 @@ async fn send_frame(conn: &ConnectionState, frame: &SignalingModel) -> Result<()
     .map_err(|e| format!("send to {}: {e}", conn.model.connection_id))
 }
 
-async fn stream_event(connections: &SharedConnectionMap, browser: &str, event: &AiAgentEvent) {
-    send_agent_frame(connections, browser, event, SignalingType::AiAgentUpdated).await;
+async fn stream_event(
+    actor: i32,
+    connections: &SharedConnectionMap,
+    browser: &str,
+    event: &AiAgentEvent,
+) {
+    send_agent_frame(
+        actor,
+        connections,
+        browser,
+        event,
+        SignalingType::AiAgentUpdated,
+    )
+    .await;
 }
 
-async fn stream_progress(connections: &SharedConnectionMap, browser: &str, event: &AiAgentEvent) {
+async fn stream_progress(
+    actor: i32,
+    connections: &SharedConnectionMap,
+    browser: &str,
+    event: &AiAgentEvent,
+) {
     send_agent_frame(
+        actor,
         connections,
         browser,
         event,
@@ -432,6 +450,7 @@ async fn stream_progress(connections: &SharedConnectionMap, browser: &str, event
 }
 
 async fn send_agent_frame(
+    actor: i32,
     connections: &SharedConnectionMap,
     browser_connection_id: &str,
     event: &AiAgentEvent,
@@ -441,7 +460,9 @@ async fn send_agent_frame(
         let map = connections.read().await;
         map.get(browser_connection_id).cloned()
     };
-    let Some(browser) = browser else {
+    let Some(browser) =
+        browser.filter(|c| c.auth_context.is_browser_user(actor) && c.ensure_active().is_ok())
+    else {
         return;
     };
     let frame = SignalingModel::new(
@@ -1345,6 +1366,7 @@ async fn run_turn_inner_with_queue(
         );
         if !browser_connection_id.is_empty() {
             stream_event(
+                actor_user_id,
                 connections.as_ref(),
                 &browser_connection_id,
                 &AgentEvent::error(&request_id, 1, error),
@@ -1630,6 +1652,7 @@ async fn prepare_composed_turn(
     ) {
         desk_diagnose_core::future::boxed(|| async {
             stream_event(
+                actor_user_id,
                 connections.as_ref(),
                 &browser_connection_id,
                 &AgentEvent::status(&request_id, 0, "accepting"),
@@ -1656,6 +1679,7 @@ async fn prepare_composed_turn(
             }
             desk_diagnose_core::future::boxed(|| async {
                 stream_event(
+                    actor_user_id,
                     connections.as_ref(),
                     &browser_connection_id,
                     &activation_error(
@@ -1682,6 +1706,7 @@ async fn prepare_composed_turn(
             }
             desk_diagnose_core::future::boxed(|| async {
                 stream_event(
+                    actor_user_id,
                     connections.as_ref(),
                     &browser_connection_id,
                     &activation_error(owner_queue.as_deref(), &request_id, 1, error),
@@ -1711,6 +1736,7 @@ async fn prepare_composed_turn(
             }
             desk_diagnose_core::future::boxed(|| async {
                 stream_event(
+                    actor_user_id,
                     connections.as_ref(),
                     &browser_connection_id,
                     &activation_error(
@@ -1763,6 +1789,7 @@ async fn prepare_composed_turn(
             };
             desk_diagnose_core::future::boxed(|| async {
                 stream_event(
+                    actor_user_id,
                     connections.as_ref(),
                     &browser_connection_id,
                     &activation_error(owner_queue.as_deref(), &request_id, 1, error),
@@ -1883,6 +1910,7 @@ async fn prepare_composed_turn(
         Err(error) => {
             desk_diagnose_core::future::boxed(|| async {
                 stream_event(
+                    actor_user_id,
                     connections.as_ref(),
                     &browser_connection_id,
                     &activation_error(owner_queue.as_deref(), &request_id, 1, error),
@@ -2046,6 +2074,7 @@ async fn prepare_composed_turn(
                 Err(error) => {
                     desk_diagnose_core::future::boxed(|| async {
                         stream_event(
+                            actor_user_id,
                             connections.as_ref(),
                             &browser_connection_id,
                             &activation_error(owner_queue.as_deref(), &request_id, 1, error),
@@ -2141,6 +2170,7 @@ async fn prepare_composed_turn(
                     Err(_) => {
                         desk_diagnose_core::future::boxed(|| async {
                             stream_event(
+                                actor_user_id,
                                 connections.as_ref(),
                                 &browser_connection_id,
                                 &activation_error(
@@ -2252,6 +2282,7 @@ async fn prepare_composed_turn(
                         Err(error) => {
                             desk_diagnose_core::future::boxed(|| async {
                                 stream_event(
+                                    actor_user_id,
                                     connections.as_ref(),
                                     &browser_connection_id,
                                     &activation_error(
@@ -2338,6 +2369,7 @@ async fn prepare_composed_turn(
                         Err(error) => {
                             desk_diagnose_core::future::boxed(|| async {
                                 stream_event(
+                                    actor_user_id,
                                     connections.as_ref(),
                                     &browser_connection_id,
                                     &activation_error(
@@ -2788,6 +2820,7 @@ async fn prepare_composed_turn(
                                 Err(error) => {
                                     desk_diagnose_core::future::boxed(|| async {
                                         stream_event(
+                                            actor_user_id,
                                             connections.as_ref(),
                                             &browser_connection_id,
                                             &activation_error(
@@ -2997,6 +3030,7 @@ async fn prepare_composed_turn(
                                     Err(error) => {
                                         desk_diagnose_core::future::boxed(|| async {
                                             stream_event(
+                                                actor_user_id,
                                                 connections.as_ref(),
                                                 &browser_connection_id,
                                                 &activation_error(
@@ -3090,6 +3124,7 @@ async fn prepare_composed_turn(
                                         if let Err(error) = result {
                                             desk_diagnose_core::future::boxed(|| async {
                                                 stream_event(
+                                                    actor_user_id,
                                                     connections.as_ref(),
                                                     &browser_connection_id,
                                                     &activation_error(
@@ -3489,20 +3524,14 @@ async fn prepare_composed_turn(
                 let task = actix_web::rt::spawn(async move {
                     let mut started = false;
                     while let Some(event) = events.recv().await {
-                        if !connections.read().await.get(&browser).is_some_and(|connection| {
-                            connection.auth_context.is_browser_user(actor_user_id)
-                                && !connection.lifecycle.is_retired()
-                        }) {
-                            break;
-                        }
                         if !started {
                             let mut start = AgentEvent::turn_started(&event.request_id, 0, &resumed_turn_id);
                             start.main_request_id = Some(parent_request.clone());
                             start.main_request_session_id = Some(session_id.clone());
-                            stream_progress(connections.as_ref(), &browser, &start).await;
+                            stream_progress(actor_user_id, connections.as_ref(), &browser, &start).await;
                             started = true;
                         }
-                        stream_progress(connections.as_ref(), &browser, &event).await;
+                        stream_progress(actor_user_id, connections.as_ref(), &browser, &event).await;
                     }
                 });
                 Some((send, task))
@@ -3581,7 +3610,7 @@ async fn prepare_composed_turn(
                 "External subscription inputs cannot attach device uploaded files",
             );
             desk_diagnose_core::future::boxed(|| async {
-                stream_event(
+                stream_event(actor_user_id,
                     connections.as_ref(),
                     &browser_connection_id,
                     &activation_error(owner_queue.as_deref(), &request_id, 1, error),
@@ -3615,7 +3644,7 @@ async fn prepare_composed_turn(
                         return Err(error);
                     }
                     desk_diagnose_core::future::boxed(|| async {
-                        stream_event(
+                        stream_event(actor_user_id,
                             connections.as_ref(),
                             &browser_connection_id,
                             &activation_error(owner_queue.as_deref(), &request_id, 1, error),
@@ -3637,7 +3666,7 @@ async fn prepare_composed_turn(
         } {
             Ok(user) => user,
             Err(error) => {
-                desk_diagnose_core::future::boxed(|| async { stream_event(
+                desk_diagnose_core::future::boxed(|| async { stream_event(actor_user_id,
                     connections.as_ref(),
                     &browser_connection_id,
                     &activation_error(
@@ -3699,7 +3728,7 @@ async fn prepare_composed_turn(
             }
             Ok(OwnerAdmissionResult::Queued { row, waiting }) => {
                 let event = AgentEvent::queued(&request_id, 1, &row.request_id, &row.conversation_id, waiting).with_admission(row.client_message_id.clone(),row.steer_target_json.as_ref().and(row.input_revision).map(|rev|rev as u64));
-                desk_diagnose_core::future::boxed(|| stream_event(
+                desk_diagnose_core::future::boxed(|| stream_event(actor_user_id,
                     connections.as_ref(), &browser_connection_id,
                     &event,
                 )).await;
@@ -3719,7 +3748,7 @@ async fn prepare_composed_turn(
                     }
                     None => browser_connection_id,
                 };
-                desk_diagnose_core::future::boxed(|| async { stream_event(
+                desk_diagnose_core::future::boxed(|| async { stream_event(actor_user_id,
                     connections.as_ref(), &browser_connection_id,
                     &AgentEvent::status(&request_id, 1, "accepted"),
                 ).await }).await;
@@ -3744,7 +3773,7 @@ async fn prepare_composed_turn(
                 if admission.activation().is_some() {
                     return Err(error);
                 }
-                desk_diagnose_core::future::boxed(|| async { stream_event(
+                desk_diagnose_core::future::boxed(|| async { stream_event(actor_user_id,
                     connections.as_ref(),
                     &browser_connection_id,
                     &activation_error(
@@ -3771,9 +3800,9 @@ async fn prepare_composed_turn(
             if main_request::steering::stream::preparing() { return; }
             let accepted=AgentEvent::status(&request_id,1,"accepted");
             if admission.activation().is_some() {
-                stream_progress(connections.as_ref(),&browser_connection_id,&accepted).await;
+                stream_progress(actor_user_id, connections.as_ref(),&browser_connection_id,&accepted).await;
             } else {
-                stream_event(connections.as_ref(),&browser_connection_id,&accepted).await;
+                stream_event(actor_user_id, connections.as_ref(),&browser_connection_id,&accepted).await;
             }
         }).await;
         if let Err(error) = tools.bind_original_input(
@@ -3782,7 +3811,7 @@ async fn prepare_composed_turn(
             destination,
             client_conversation_id.clone(),
         ) {
-            desk_diagnose_core::future::boxed(|| async { stream_event(
+            desk_diagnose_core::future::boxed(|| async { stream_event(actor_user_id,
                 connections.as_ref(),
                 &browser_connection_id,
                 &activation_error(
@@ -3833,7 +3862,7 @@ async fn prepare_composed_turn(
                 }
             }
             for frame in frames.into_inner() {
-                desk_diagnose_core::future::boxed(|| stream_event(
+                desk_diagnose_core::future::boxed(|| stream_event(actor_user_id,
                     connections.as_ref(), &browser_connection_id, &frame,
                 )).await;
             }
@@ -3861,7 +3890,7 @@ async fn prepare_composed_turn(
         let forward_browser = browser_connection_id.clone();
         let forwarder = actix_web::rt::spawn(async move {
             while let Some(event) = desk_diagnose_core::future::boxed(|| async { rx.recv().await }).await {
-                desk_diagnose_core::future::boxed(|| async { stream_progress(forward_connections.as_ref(), &forward_browser, &event).await }).await;
+                desk_diagnose_core::future::boxed(|| async { stream_progress(actor_user_id, forward_connections.as_ref(), &forward_browser, &event).await }).await;
             }
         });
         let mut sink = StreamingTurnSink::starting_at(

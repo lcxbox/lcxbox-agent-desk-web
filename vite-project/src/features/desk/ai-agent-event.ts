@@ -40,6 +40,7 @@ export type AiAgentEvent = {
     /** Whether a newly queued input waits behind other work; omitted on replay. */
     main_request_waiting?: boolean | null;
     partial_summary?: string | null;
+    display_delta?: import('./openui').DisplayDelta;
     /** `retryable` with `ACTION_NEED_RETRY` asks for the same input to be sent again. */
     error?: { message?: string | null; error_code?: number | null; retryable?: boolean | null } | null;
     tool_name?: string | null;

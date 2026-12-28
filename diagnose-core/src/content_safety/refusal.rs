@@ -141,6 +141,8 @@ pub fn retract_message_in_place(
     let text = retraction_placeholder_text(kind);
     let envelope = build_retraction_placeholder_envelope(&message.message_id, text);
     message.replace_content(text.to_owned(), Some(envelope));
+    message.display = None;
+    message.sample = None;
     message.reasoning = None;
     message.image_data_urls.clear();
     message.tool_calls.clear();

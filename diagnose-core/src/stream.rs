@@ -45,6 +45,7 @@ impl<F: Fn(AgentEvent)> AgentFrameSink for F {
 /// (an `Answer` or an `Error`) is ever emitted for the request.
 pub struct StreamingTurnSink<S> {
     sink: S,
+    preview: Option<Box<crate::openui::Preview>>,
     request_id: String,
     seq: u32,
     terminated: bool,
@@ -77,6 +78,7 @@ impl<S: AgentFrameSink> StreamingTurnSink<S> {
         Self {
             sink,
             request_id: request_id.into(),
+            preview: None,
             seq: initial_seq,
             terminated: false,
             uncommitted_partial: false,
@@ -130,7 +132,31 @@ impl<S: AgentFrameSink> StreamingTurnSink<S> {
         self.uncommitted_partial || self.uncommitted_reasoning
     }
 
+    fn display_frames(&mut self, delta: &str, end: Option<&str>) {
+        let Some(preview) = self.preview.as_mut() else {
+            return;
+        };
+        let frames = preview.push(delta, end, crate::model_observability::tool::now_ms());
+        for data in frames {
+            let seq = self.next_seq();
+            let preview = self.preview.as_ref().unwrap();
+            let mut frame = AgentEvent::partial(&self.request_id, seq, "")
+                .with_model_step_id(self.model_step_id);
+            if preview.enabled() {
+                frame.partial_summary = None;
+                frame.message_id = Some(preview.id.clone());
+                frame.turn_id = Some(preview.turn.clone());
+                frame.display_delta = Some(Box::new(data));
+            } else {
+                frame.partial_summary = Some(crate::openui::Document::readable(&[data.part]));
+            }
+            self.uncommitted_partial = true;
+            self.sink.emit(frame);
+        }
+    }
+
     fn reset_step_draft(&mut self) {
+        self.preview = None;
         self.uncommitted_partial = false;
         self.uncommitted_reasoning = false;
         self.emitted_reasoning.clear();
@@ -254,10 +280,43 @@ impl<S: AgentFrameSink> TurnSink for StreamingTurnSink<S> {
             .is_some_and(|text| text.starts_with(self.emitted_reasoning.as_str()))
     }
 
+    fn begin_display(&mut self, id: &str, turn: &str, sources: Option<&crate::openui::Sources>) {
+        self.preview = Some(crate::openui::Preview::new(
+            id.into(),
+            turn,
+            sources.cloned(),
+        ))
+    }
+    fn finish_display(&mut self, text: &str) {
+        if !self.terminated
+            && self
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.enabled() || p.has_input())
+        {
+            self.display_frames("", Some(text))
+        }
+    }
+    fn display_answer(&mut self, id: &str, turn: &str, text: &str) {
+        if self.terminated {
+            return;
+        }
+        let seq = self.next_seq();
+        let mut frame = AgentEvent::answer(&self.request_id, seq, text).with_message_id(id);
+        frame.turn_id = Some(turn.into());
+        frame.provenance = self.provenance.clone();
+        self.sink.emit(frame);
+        self.reset_step_draft();
+        self.terminated = true;
+    }
     fn on_text_delta(&mut self, delta: &str) {
         // Provisional streaming text; the committed answer is authoritative. Skip
         // empty deltas to avoid emitting no-op partial frames.
         if self.terminated || delta.is_empty() {
+            return;
+        }
+        if self.preview.is_some() {
+            self.display_frames(delta, None);
             return;
         }
         let seq = self.next_seq();
@@ -273,10 +332,13 @@ impl<S: AgentFrameSink> TurnSink for StreamingTurnSink<S> {
             return;
         }
         let seq = self.next_seq();
-        self.sink.emit(
-            AgentEvent::partial_committed(&self.request_id, seq)
-                .with_model_step_id(self.model_step_id),
-        );
+        let mut frame = AgentEvent::partial_committed(&self.request_id, seq)
+            .with_model_step_id(self.model_step_id);
+        if let Some(p) = self.preview.as_ref().filter(|p| p.enabled()) {
+            frame.message_id = Some(p.id.clone());
+            frame.turn_id = Some(p.turn.clone());
+        }
+        self.sink.emit(frame);
         self.uncommitted_partial = false;
         self.uncommitted_reasoning = false;
     }
@@ -649,6 +711,36 @@ mod tests {
         let store = Rc::new(RefCell::new(Vec::new()));
         let s = store.clone();
         (store, move |e| s.borrow_mut().push(e))
+    }
+
+    #[test]
+    fn chart_frames_round_trip_and_discard_without_exposing_source() {
+        let (store, sink) = recorder();
+        let mut bridge = StreamingTurnSink::new(sink, "request");
+        bridge.begin_display("answer", "turn", Some(&Default::default()));
+        bridge.on_text_delta("```openui\n");
+        bridge.on_text_delta(
+            r#"root = Stack([GeneratedChart("line","Cost","USD",["Plan"],[["Jan",120]"#,
+        );
+        bridge.on_turn_discarded();
+        bridge.on_text_delta("Retry");
+        let frames = store.borrow();
+        let encoded = serde_json::to_string(&frames[0]).unwrap();
+        assert!(!encoded.contains("GeneratedChart"));
+        let decoded: AgentEvent = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, frames[0]);
+        assert!(decoded.partial_summary.is_none());
+        assert_eq!(decoded.turn_id.as_deref(), Some("turn"));
+        assert_eq!(decoded.message_id.as_deref(), Some("answer"));
+        assert_eq!(decoded.model_step_id, Some(1));
+        let delta = decoded.display_delta.unwrap();
+        assert!(delta.is_start);
+        assert_eq!(delta.part.rows[0].values, [Some("120".into())]);
+        assert_eq!(frames[1].kind, AgentEventKind::PartialDiscarded);
+        assert_eq!(frames[2].model_step_id, Some(2));
+        assert_eq!(frames[2].partial_summary.as_deref(), Some("Retry"));
+        assert!(frames[2].display_delta.is_none());
+        assert_eq!(frames[2].seq, 2);
     }
 
     /// A read-tool turn maps to TurnStarted → ToolStarted → ToolFinished → Answer

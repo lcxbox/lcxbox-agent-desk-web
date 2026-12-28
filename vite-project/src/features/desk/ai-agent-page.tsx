@@ -1,3 +1,4 @@
+import { AgentOpenUI } from './agent-openui';
 import { AgentOwnerQuestion } from './agent-owner-question';
 import { useOptionalDeviceTarget } from './device-target-context';
 import { readAgentDraft, writeAgentDraft } from './agent-draft';
@@ -708,6 +709,15 @@ export function AiAgentWorkspace({
         setSlashDismissedFor(null);
         goalReplyRef.current?.focus();
     };
+    const cardTargets = deskId ? [stableDeviceId] : requestDevices.selected.map(device => device.id);
+    const cardId = chat.interactiveId;
+    const interaction = cardId && requestDevices.ready && !busy && !composerDisabled && !chat.recoveringInput && !chat.pendingSafetyReview ? {
+        id: cardId,
+        targets: cardTargets,
+        context: [...cardTargets, ...(deskId ? selectedCapabilityIds : []), approvalMode.data?.mode].filter(Boolean).join(' · '),
+        send: (text: string) => chat.start(text, i18n.language, deskId ? selectedCapabilityIds : [],
+            false, null, [], cardTargets, [], [], [], [], undefined, undefined, [], [], cardId),
+    } : undefined;
     const submit = (event: FormEvent) => {
         event.preventDefault();
         if (sendDisabled) return;
@@ -1071,7 +1081,7 @@ export function AiAgentWorkspace({
                     <div ref={scrollRef} onScroll={onScroll} data-testid="agent-scroll-area"
                         className="agent-scrollbar h-full overflow-y-auto overscroll-contain [overflow-wrap:anywhere]">
                     <div ref={contentRef} className="mx-auto w-full max-w-[840px] space-y-4 pb-4">
-                    <AgentConversationMessages sessionId={chat.sessionId} messages={chat.messages} tools={chat.tools}
+                    <AgentConversationMessages interaction={interaction} sessionId={chat.sessionId} messages={chat.messages} tools={chat.tools}
                         running={chat.running} evidence={chat.visualEvidence} notices={chat.contextNotices}
                         revealSource={chat.revealMessage}
                         displayNameForTool={displayNameForTool} exportBackup={exportBackup}
@@ -1103,7 +1113,8 @@ export function AiAgentWorkspace({
                                 />
                             </div>
                         )}
-                        {chat.partial && <StreamingPartialPreview text={chat.partial} />}
+                        {chat.preview ? <AgentOpenUI streaming parts={chat.preview.parts} markdown={text => <StreamingPartialPreview text={text} />} />
+                            : chat.partial && <StreamingPartialPreview text={chat.partial} />}
                     </AgentConversationMessages>
                     <div data-agent-pending={chat.pendingGoalOpenRequest ? '' : undefined} tabIndex={-1}>
                     {chat.pendingGoalOpenRequest && (

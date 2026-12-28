@@ -51,7 +51,7 @@ const SLACK_WEB_SOURCE: &str = include_str!("../skills/slack-web/SKILL.md");
 
 /// Names of skills compiled into the product; imports cannot reuse them.
 pub fn bundled_names() -> &'static [&'static str] {
-    &[NAME, GMAIL_WEB_NAME, SLACK_WEB_NAME]
+    &[NAME, GMAIL_WEB_NAME, SLACK_WEB_NAME, "openui"]
 }
 
 /// Description of a bundled skill, from its compiled frontmatter.
@@ -83,6 +83,7 @@ pub fn bundled_invocable_skills(disabled_bundled: &[String]) -> Vec<InvocableSki
 /// Source text and reference files of a bundled skill.
 pub fn bundled_package(name: &str) -> Option<(&'static str, Vec<(&'static str, &'static str)>)> {
     match name {
+        "openui" => Some((include_str!("../skills/openui/SKILL.md"), Vec::new())),
         NAME => Some((SOURCE, vec![(CHECKLIST_PATH, CHECKLIST)])),
         GMAIL_WEB_NAME => Some((GMAIL_WEB_SOURCE, Vec::new())),
         SLACK_WEB_NAME => Some((SLACK_WEB_SOURCE, Vec::new())),
@@ -626,6 +627,11 @@ impl SkillState {
                 uses: Vec::new(),
             };
         }
+    }
+
+    pub(crate) fn openui(&self, revision: u64) -> bool {
+        self.uses(revision).iter().any(|entry|
+            matches!(entry, SkillUse::Bundled(snapshot) if snapshot.body_loaded && snapshot.name()==Some("openui")))
     }
 
     pub fn uses(&self, input_revision: u64) -> &[SkillUse] {

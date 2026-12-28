@@ -1091,6 +1091,7 @@ fn project_with_visibility(
     }
     project_terminal_inputs(&mut request.messages);
     project_outbound_tools(&mut request.tools, &custom);
+    crate::openui::annotate(&mut request, original);
     request
 }
 

@@ -4368,6 +4368,29 @@ describe('reasoning draft state machine and resync guards', () => {
         return { ...rendered, snapshotResolvers, startTurn, resolveSnapshots, resolveNextSnapshot };
     }
 
+    it.each(['answer', 'reasoning_partial'])('clears an outdated chart before %s', kind => {
+        const { result, unmount, startTurn } = setupDraftTest(`desk-chart-step-${kind}`);
+        try {
+            const { emit } = startTurn();
+            emit(0, { kind: 'status', status: 'accepted' });
+            emit(1, {
+                kind: 'partial', model_step_id: 1, message_id: 'chart-1',
+                display_delta: { is_start: true, part: { segment: 1, position: 1, kind: 'bar', rows: [] } },
+            });
+            expect(result.current.preview?.id).toBe('chart-1');
+            if (kind === 'answer') {
+                emit(3, { kind, message_id: 'chart-1', answer: 'Final summary' });
+                expect(result.current.partial).toBe('Final summary');
+            } else {
+                emit(2, { kind, model_step_id: 2, partial_summary: 'Next step' });
+                expect(result.current.reasoningPartial).toBe('Next step');
+            }
+            expect(result.current.preview).toBeNull();
+        } finally {
+            unmount();
+        }
+    });
+
     it('accumulates reasoning and text in the same step and clears atomically on committed snapshot including reasoning-only tool turns', async () => {
         const { result, unmount, startTurn, resolveSnapshots } = setupDraftTest('desk-draft-commit');
         try {

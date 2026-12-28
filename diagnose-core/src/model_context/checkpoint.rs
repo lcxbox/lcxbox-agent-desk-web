@@ -2222,6 +2222,7 @@ fn build_compression_input_for_range(
             }
         }
     }
+    crate::openui::hydrate(&mut raw_messages);
     let summarize_prefix = raw_messages.iter().map(project_message).collect::<Vec<_>>();
     let mut allowed_seen = HashSet::new();
     let mut allowed_source_message_ids = Vec::new();
@@ -2314,7 +2315,7 @@ fn project_message(message: &ChatMessage) -> CompressionMessageV1 {
     CompressionMessageV1 {
         message_id: message.message_id.clone(),
         role: message.role.as_str().to_string(),
-        text: redact_projection_text(&message.text),
+        text: redact_projection_text(&crate::openui::readable(message, &[])),
         omitted_image,
         tool_calls: message
             .tool_calls

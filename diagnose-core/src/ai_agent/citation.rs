@@ -33,7 +33,10 @@ pub fn for_answer(
             })
             .or_insert(Some(root.source_revision));
     }
-    let (markers, incomplete) = source_markers(text, limits.citations as usize);
+    let (markers, incomplete) = source_markers(
+        &crate::openui::markdown_only(text),
+        limits.citations as usize,
+    );
     let mut result = AnswerCitations {
         incomplete,
         ..Default::default()
