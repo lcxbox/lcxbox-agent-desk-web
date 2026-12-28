@@ -2410,6 +2410,34 @@ fn sent_subagent_tasks(
 
 #[cfg(test)]
 mod tests {
+    mod desktop_poc {
+        use super::*;
+
+        async fn send(
+            url: String,
+            key: String,
+            request: ModelRequest,
+        ) -> Result<ModelTurn, AgentError> {
+            SignalModelSeam::from_config(&ModelProviderConfig {
+                base_url: Some(url),
+                model: Some(MODEL.into()),
+                api_key: Some(key),
+                wire_protocol: Some(WireProtocol::OpenAiChatCompletions),
+                supports_image_input: true,
+                max_context_tokens: Some(131_072),
+                ..Default::default()
+            })
+            .unwrap()
+            .call(request, &mut desk_diagnose_core::seam::NullTurnSink)
+            .await
+        }
+
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../signal-facade/tests/fixtures/desktop_poc.rs"
+        ));
+    }
+
     mod native_projection {
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),
