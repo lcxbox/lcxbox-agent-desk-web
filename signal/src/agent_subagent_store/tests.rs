@@ -1821,6 +1821,41 @@ async fn summary_projects_waiting_device_and_cancel_stops_only_when_no_tasks_rem
         .unwrap()
         .unwrap();
     let mut child = tools::child_session_on(&db, &row).await.unwrap();
+    let now = desk_agent_data_store::datetime::utc_now();
+    // First set a public device wait through the real projection writer.
+    child.subagent_wait = Some(desk_diagnose_core::subagent::wait::SubAgentWait {
+        wait_id: "w-dev-public".into(),
+        tool_call_id: "c-dev-public".into(),
+        result_message_id: "m-dev-public".into(),
+        target: desk_diagnose_core::subagent::wait::WaitTarget::Device {
+            target_ref: "dev-public".into(),
+        },
+    });
+    let txn = crate::db::begin_write(&db, session_row::Entity)
+        .await
+        .unwrap();
+    child.version = session::write_child_session_on(&txn, &child, now)
+        .await
+        .unwrap();
+    txn.commit().await.unwrap();
+    let waiting = snapshot::summary_on(&db, &row).await.unwrap();
+    assert_eq!(waiting.waiting_device_ref.as_deref(), Some("dev-public"));
+    let listed_waiting = execute(
+        &db,
+        &mut root,
+        "list-agents-waiting",
+        desk_agent_protocol::tool_names::SUBAGENT_LIST,
+        serde_json::json!({"target":"agents"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        listed_waiting["subagents"][0]["waiting_device_ref"],
+        serde_json::json!("dev-public")
+    );
+    assert!(listed_waiting["subagents"][0].get("instructions").is_none());
+
+    // Now overwrite with an unmatched numeric device id via the real writer.
     child.subagent_wait = Some(desk_diagnose_core::subagent::wait::SubAgentWait {
         wait_id: "w-dev".into(),
         tool_call_id: "c-dev".into(),
@@ -1829,15 +1864,13 @@ async fn summary_projects_waiting_device_and_cancel_stops_only_when_no_tasks_rem
             target_ref: "99999".into(),
         },
     });
-    session_row::Entity::update_many()
-        .col_expr(
-            session_row::Column::StateJson,
-            sea_orm::sea_query::Expr::value(child.encode_json_for_storage().unwrap()),
-        )
-        .filter(session_row::Column::ConversationId.eq(&row.child_conversation_id))
-        .exec(&db)
+    let txn = crate::db::begin_write(&db, session_row::Entity)
         .await
         .unwrap();
+    child.version = session::write_child_session_on(&txn, &child, now)
+        .await
+        .unwrap();
+    txn.commit().await.unwrap();
     let summary = snapshot::summary_on(&db, &row).await.unwrap();
     assert!(!summary.active_turn);
     assert_eq!(summary.waiting_device_ref, None);
@@ -1944,3 +1977,377 @@ include!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../signal-facade/tests/fixtures/subagent_acknowledgement.rs"
 ));
+
+#[tokio::test]
+async fn snapshot_and_list_avoid_state_json_decode_and_support_64_agents() {
+    let (db, mut root) = input_fixture().await;
+    // Empty list fast path.
+    assert!(snapshot_on(&db, &root).await.unwrap().subagents.is_empty());
+    let empty_list = execute(
+        &db,
+        &mut root,
+        "list-empty",
+        desk_agent_protocol::tool_names::SUBAGENT_LIST,
+        serde_json::json!({"target":"agents"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(empty_list, serde_json::json!({"subagents": []}));
+
+    // Default limit is 16; 17th is refused.
+    let mut created_ids = Vec::new();
+    for i in 0..16 {
+        let res = execute(
+            &db,
+            &mut root,
+            &format!("create-default-{i}"),
+            desk_agent_protocol::tool_names::SUBAGENT_MANAGE,
+            serde_json::json!({
+                "operation":"create",
+                "name": format!("agent-{i}"),
+                "instructions": format!("Full instructions {i}")
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res["instructions"], format!("Full instructions {i}"));
+        created_ids.push(res["subagent_id"].as_str().unwrap().to_owned());
+    }
+    let refused_17 = execute(
+        &db,
+        &mut root,
+        "create-default-16",
+        desk_agent_protocol::tool_names::SUBAGENT_MANAGE,
+        serde_json::json!({"operation":"create","name":"agent-16","instructions":"overflow"}),
+    )
+    .await;
+    assert!(refused_17.is_err());
+
+    // Raise policy to 64 and fill up to 64; 65th is refused.
+    let policy = crate::subagent_policy::read(&db).await.unwrap();
+    let mut limits = policy.limits;
+    limits.max_subagents_per_root = 64;
+    crate::subagent_policy::update(
+        &db,
+        &desk_agent_protocol::ai_agent::subagent_policy::UpdateSubAgentPolicy {
+            expected_revision: policy.revision,
+            limits,
+        },
+    )
+    .await
+    .unwrap();
+    for i in 16..64 {
+        let res = execute(
+            &db,
+            &mut root,
+            &format!("create-max-{i}"),
+            desk_agent_protocol::tool_names::SUBAGENT_MANAGE,
+            serde_json::json!({
+                "operation":"create",
+                "name": format!("agent-{i}"),
+                "instructions": format!("Full instructions {i}")
+            }),
+        )
+        .await
+        .unwrap();
+        created_ids.push(res["subagent_id"].as_str().unwrap().to_owned());
+    }
+    let refused_65 = execute(
+        &db,
+        &mut root,
+        "create-max-64",
+        desk_agent_protocol::tool_names::SUBAGENT_MANAGE,
+        serde_json::json!({"operation":"create","name":"agent-64","instructions":"overflow"}),
+    )
+    .await;
+    assert!(refused_65.is_err());
+
+    // Corrupt every child session's state_json to prove neither snapshot_on nor
+    // subagent_list(target="agents") decodes state_json.
+    let first_row = subagent_row::Entity::find()
+        .filter(subagent_row::Column::SubagentId.eq(&created_ids[0]))
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    session_row::Entity::update_many()
+        .col_expr(
+            session_row::Column::StateJson,
+            sea_orm::sea_query::Expr::value("{corrupted"),
+        )
+        .filter(session_row::Column::ActorId.eq(&root.actor_id))
+        .filter(session_row::Column::ConversationId.ne(&root.conversation_id))
+        .exec(&db)
+        .await
+        .unwrap();
+
+    let snap = snapshot_on(&db, &root).await.unwrap();
+    assert_eq!(snap.subagents.len(), 64);
+
+    let listed = execute(
+        &db,
+        &mut root,
+        "list-all-64",
+        desk_agent_protocol::tool_names::SUBAGENT_LIST,
+        serde_json::json!({"target":"agents"}),
+    )
+    .await
+    .unwrap();
+    let arr = listed["subagents"].as_array().unwrap();
+    assert_eq!(arr.len(), 64);
+    for item in arr {
+        assert!(item.get("instructions").is_none());
+        assert!(item.get("waiting_for_owner").is_some());
+    }
+
+    // Single lookup returns {"subagents":[<with full instructions>]}.
+    let single = execute(
+        &db,
+        &mut root,
+        "list-single",
+        desk_agent_protocol::tool_names::SUBAGENT_LIST,
+        serde_json::json!({"target":"agents","subagent_id": created_ids[0]}),
+    )
+    .await
+    .unwrap();
+    let single_arr = single["subagents"].as_array().unwrap();
+    assert_eq!(single_arr.len(), 1);
+    assert_eq!(single_arr[0]["instructions"], "Full instructions 0");
+
+    // Deleted, cross-root and ephemeral fork ids are rejected by single lookup.
+    subagent_row::Entity::update_many()
+        .col_expr(
+            subagent_row::Column::EphemeralFork,
+            sea_orm::sea_query::Expr::value(true),
+        )
+        .filter(subagent_row::Column::SubagentId.eq(&created_ids[1]))
+        .exec(&db)
+        .await
+        .unwrap();
+    subagent_row::Entity::update_many()
+        .col_expr(
+            subagent_row::Column::DeletedAtMs,
+            sea_orm::sea_query::Expr::value(Some(1_i64)),
+        )
+        .filter(subagent_row::Column::SubagentId.eq(&created_ids[2]))
+        .exec(&db)
+        .await
+        .unwrap();
+    subagent_row::Entity::update_many()
+        .col_expr(
+            subagent_row::Column::RootConversationId,
+            sea_orm::sea_query::Expr::value("other-root"),
+        )
+        .filter(subagent_row::Column::SubagentId.eq(&created_ids[3]))
+        .exec(&db)
+        .await
+        .unwrap();
+    for (label, id) in [
+        ("list-fork", created_ids[1].as_str()),
+        ("list-deleted", created_ids[2].as_str()),
+        ("list-cross-root", created_ids[3].as_str()),
+        ("list-missing", "nonexistent"),
+    ] {
+        assert!(
+            execute(
+                &db,
+                &mut root,
+                label,
+                desk_agent_protocol::tool_names::SUBAGENT_LIST,
+                serde_json::json!({"target":"agents","subagent_id": id}),
+            )
+            .await
+            .is_err(),
+            "{label} should reject {id}"
+        );
+    }
+
+    // Missing child session projection fails closed.
+    session_row::Entity::delete_many()
+        .filter(session_row::Column::ConversationId.eq(&first_row.child_conversation_id))
+        .exec(&db)
+        .await
+        .unwrap();
+    assert!(snapshot_on(&db, &root).await.is_err());
+}
+
+#[tokio::test]
+async fn approval_scan_finds_all_pending_subagents_past_historical_forks() {
+    use sea_orm::ActiveModelTrait;
+    let (db, root) = input_fixture().await;
+    let now_ms = jiff::Timestamp::now().as_millisecond() as u64;
+    let now = desk_agent_data_store::datetime::utc_now();
+    // Raise policy to 64.
+    let policy = crate::subagent_policy::read(&db).await.unwrap();
+    let mut limits = policy.limits;
+    limits.max_subagents_per_root = 64;
+    crate::subagent_policy::update(
+        &db,
+        &desk_agent_protocol::ai_agent::subagent_policy::UpdateSubAgentPolicy {
+            expected_revision: policy.revision,
+            limits,
+        },
+    )
+    .await
+    .unwrap();
+    // Enable an active approval delegation for root.
+    let delegation = desk_diagnose_core::approval_delegation::ApprovalDelegation::new_usage_only(
+        "del-scale".into(),
+        root.conversation_id.clone(),
+        root.actor_id.clone(),
+        root.device_id.clone(),
+        "owner-switch".into(),
+        now_ms,
+    )
+    .unwrap();
+    crate::entity::agent_approval_delegation::ActiveModel {
+        delegation_id: Set(delegation.delegation_id.clone()),
+        conversation_id: Set(root.conversation_id.clone()),
+        actor_id: Set(root.actor_id.clone()),
+        device_id: Set(root.device_id.clone()),
+        state_json: Set(serde_json::to_string(&delegation).unwrap()),
+        version: Set(delegation.ledger_version as i64),
+        status: Set("active".into()),
+        created_at: Set(now_ms as i64),
+        updated_at: Set(now_ms as i64),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+
+    // Seed 4 historical ended forks (1 still holding a pending approval), 64 persistent
+    // subagents (last one holding a pending approval), and 2 active forks (last one pending).
+    let label = desk_diagnose_core::model_message_labels::model_bound_user_message(
+        "m".into(),
+        "q".into(),
+        destination(),
+    )
+    .unwrap()
+    .data_envelope
+    .unwrap();
+    let seed_child = async |id: &str, fork: bool, ended_seq: i64, pending: bool| {
+        let child_conv = format!("child-{id}");
+        subagent_row::ActiveModel {
+            subagent_id: Set(id.into()),
+            actor_id: Set(root.actor_id.clone()),
+            device_id: Set(root.device_id.clone()),
+            root_conversation_id: Set(root.conversation_id.clone()),
+            child_conversation_id: Set(child_conv.clone()),
+            origin_key: Set(format!("origin-{id}")),
+            ephemeral_fork: Set(fork),
+            name: Set(id.into()),
+            instructions: Set("x".into()),
+            creation_label_json: Set(serde_json::to_string(&label).unwrap()),
+            device_refs_json: Set(None),
+            activation: Set(0),
+            activation_model_calls: Set(100),
+            activation_tool_calls: Set(100),
+            model_calls_used: Set(0),
+            tool_calls_used: Set(0),
+            ended_seq: Set(ended_seq),
+            deleted_at_ms: Set(None),
+            version: Set(1),
+            created_at: Set(now_ms as i64),
+            updated_at: Set(now_ms as i64),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let identity = desk_diagnose_core::subagent::SubAgentIdentity::of_root(id, &root).unwrap();
+        let mut child = PersistedAgentSession::new_subagent(
+            &child_conv,
+            &root,
+            identity,
+            root.admitted_agent_request_targets().unwrap_or_default(),
+            now.to_rfc3339(),
+        )
+        .unwrap();
+        child.input_revision = 1;
+        if pending {
+            child
+                .permission_requests
+                .push(desk_diagnose_core::dynamic_run::PermissionRequest {
+                    schema_version:
+                        desk_diagnose_core::dynamic_run::PERMISSION_REQUEST_SCHEMA_VERSION,
+                    request_id: format!("perm-{id}"),
+                    input_revision: 1,
+                    state: desk_diagnose_core::dynamic_run::PermissionRequestState::Pending,
+                    items: vec![desk_diagnose_core::dynamic_run::GrantRequestItem {
+                        item_id: format!("item-{id}"),
+                        provider_id: "desktop.session".into(),
+                        tool_name: "desktop_inspect_session".into(),
+                        expected_effect:
+                            desk_agent_protocol::capability_provider::CapabilityEffect::ReadDevice,
+                        resource_scope: vec!["target:current_device".into()],
+                        operation_scope: vec!["observe".into()],
+                        export_destinations: vec![],
+                        canonical_input_json: None,
+                        canonical_input_digest_sha256: None,
+                        command_confirmation: None,
+                        selected_device_target: Some(
+                            desk_diagnose_core::request_devices::SelectedDeviceTarget {
+                                device_id: root.device_id.clone(),
+                                target_ref: root.device_id.clone(),
+                                connection_id: "host".into(),
+                                readiness_revision: 1,
+                            },
+                        ),
+                        launch_confirmation: None,
+                        skill_materialize_confirmation: None,
+                        suggested_max_uses: 2,
+                        reason: "Inspect session".into(),
+                    }],
+                    created_at: now.to_rfc3339(),
+                    input_source: None,
+                    group: None,
+                });
+        }
+        let encoded = child.encode_json_for_storage().unwrap();
+        assert!(PersistedAgentSession::decode_boxed_json(&encoded).is_ok());
+        let proj = crate::agent_session_store::AgentSessionProjection::from_session(&child);
+        let mut active = session_row::ActiveModel {
+            conversation_id: Set(child_conv),
+            actor_id: Set(root.actor_id.clone()),
+            device_id: Set(root.device_id.clone()),
+            conversation_schema_version: Set(Some(i32::from(
+                desk_diagnose_core::session::CONVERSATION_SCHEMA_VERSION,
+            ))),
+            state_json: Set(encoded),
+            version: Set(1),
+            lease_token: Set(0),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        };
+        crate::agent_session_store::apply_projection_to_active(&mut active, &proj);
+        active.insert(&db).await.unwrap();
+    };
+    for i in 0..4 {
+        seed_child(&format!("ended-fork-{i}"), true, 1, i == 3).await;
+    }
+    for i in 0..64 {
+        seed_child(&format!("persist-{i}"), false, 0, i == 63).await;
+    }
+    for i in 0..2 {
+        seed_child(&format!("active-fork-{i}"), true, 0, i == 1).await;
+    }
+    // Verify pending_permission_reviews itself returns all 3 pending children past
+    // the historical ended forks, 64 persistent subagents, and 2 active forks.
+    let (reviews, _) = crate::agent_approval_store::pending_permission_reviews(&db, 0, 64, now_ms)
+        .await
+        .unwrap();
+    let review_convs: std::collections::BTreeSet<String> = reviews
+        .into_iter()
+        .map(|item| item.conversation_id)
+        .collect();
+    assert_eq!(
+        review_convs,
+        std::collections::BTreeSet::from([
+            "child-ended-fork-3".to_string(),
+            "child-persist-63".to_string(),
+            "child-active-fork-1".to_string(),
+        ])
+    );
+}

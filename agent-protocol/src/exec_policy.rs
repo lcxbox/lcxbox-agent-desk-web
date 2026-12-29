@@ -33,7 +33,7 @@ use crate::exec::{
 /// Hard caps enforced on control-end-supplied limits before they reach the
 /// worker.
 pub const MAX_TIMEOUT_MS: u32 = 7_200_000; // 2 h
-pub const DEFAULT_TIMEOUT_MS: u32 = 600_000; // 10 min
+pub const DEFAULT_TIMEOUT_MS: u32 = 1_800_000; // 30 min
 pub const MIN_TIMEOUT_MS: u32 = 1_000;
 pub const MAX_OUTPUT_BYTES: u32 = 1 << 20; // 1 MiB
 pub const DEFAULT_OUTPUT_BYTES: u32 = 64 * 1024;

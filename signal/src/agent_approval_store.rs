@@ -34,7 +34,7 @@ use desk_diagnose_core::session::{AgentSessionSurface, PersistedAgentSession};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter, QueryOrder,
-    QuerySelect, Set, TransactionTrait,
+    QuerySelect, QueryTrait, Set, TransactionTrait,
 };
 
 /// A claimed review is the sole permission to make one external reviewer call.
@@ -127,27 +127,16 @@ pub async fn pending_permission_reviews(
             }
         }
         let owner_id = row.actor_id.clone();
-        let mut conversations = vec![row.conversation_id.clone()];
-        // A conversation's subagents share its approval mode; their number is
-        // bounded by the policy limit.
-        let children = crate::entity::agent_subagent::Entity::find()
+        let child_subquery = crate::entity::agent_subagent::Entity::find()
+            .select_only()
+            .column(crate::entity::agent_subagent::Column::ChildConversationId)
             .filter(
                 crate::entity::agent_subagent::Column::RootConversationId.eq(&row.conversation_id),
             )
             .filter(crate::entity::agent_subagent::Column::ActorId.eq(&owner_id))
             .filter(crate::entity::agent_subagent::Column::DeviceId.eq(&row.device_id))
             .filter(crate::entity::agent_subagent::Column::DeletedAtMs.is_null())
-            .order_by_asc(crate::entity::agent_subagent::Column::Id)
-            .limit(desk_diagnose_core::subagent::policy::MAX_SUBAGENTS_PER_ROOT as u64)
-            .all(db)
-            .await?;
-        conversations.extend(
-            children
-                .into_iter()
-                .map(|child| child.child_conversation_id),
-        );
-        let mut seen = std::collections::BTreeSet::new();
-        conversations.retain(|conversation| seen.insert(conversation.clone()));
+            .into_query();
         let goal_open_ids: Vec<String> = crate::entity::agent_goal_open_request::Entity::find()
             .select_only()
             .column(crate::entity::agent_goal_open_request::Column::ConversationId)
@@ -159,8 +148,15 @@ pub async fn pending_permission_reviews(
                     .gt(i64::try_from(now_unix_ms).unwrap_or(i64::MAX)),
             )
             .filter(
-                crate::entity::agent_goal_open_request::Column::ConversationId
-                    .is_in(conversations.clone()),
+                sea_orm::Condition::any()
+                    .add(
+                        crate::entity::agent_goal_open_request::Column::ConversationId
+                            .eq(&row.conversation_id),
+                    )
+                    .add(
+                        crate::entity::agent_goal_open_request::Column::ConversationId
+                            .in_subquery(child_subquery.clone()),
+                    ),
             )
             .into_tuple()
             .all(db)
@@ -172,27 +168,30 @@ pub async fn pending_permission_reviews(
             candidate_cond =
                 candidate_cond.add(agent_session::Column::ConversationId.is_in(goal_open_ids));
         }
-        let session_rows = agent_session::Entity::find()
+        let mut session_rows = agent_session::Entity::find()
             .filter(
                 agent_session::Column::ConversationSchemaVersion.eq(i32::from(
                     desk_diagnose_core::session::CONVERSATION_SCHEMA_VERSION,
                 )),
             )
-            .filter(agent_session::Column::ConversationId.is_in(conversations.clone()))
+            .filter(
+                sea_orm::Condition::any()
+                    .add(agent_session::Column::ConversationId.eq(&row.conversation_id))
+                    .add(agent_session::Column::ConversationId.in_subquery(child_subquery)),
+            )
             .filter(agent_session::Column::ActorId.eq(&owner_id))
             .filter(agent_session::Column::DeviceId.eq(&row.device_id))
             .filter(candidate_cond)
+            .order_by_asc(agent_session::Column::Id)
             .all(db)
             .await?;
-        let mut sessions_by_id: std::collections::HashMap<String, agent_session::Model> =
-            session_rows
-                .into_iter()
-                .map(|session_row| (session_row.conversation_id.clone(), session_row))
-                .collect();
-        for conversation_id in conversations {
-            let Some(session_row) = sessions_by_id.remove(&conversation_id) else {
-                continue;
-            };
+        session_rows.sort_by_key(|session_row| {
+            (
+                session_row.conversation_id != row.conversation_id,
+                session_row.id,
+            )
+        });
+        for session_row in session_rows {
             let Ok(session) = PersistedAgentSession::decode_boxed_json(&session_row.state_json)
             else {
                 // Invalid current-format data must not block unrelated conversations.

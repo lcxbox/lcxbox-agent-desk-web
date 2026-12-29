@@ -134,20 +134,34 @@ describe("AiPolicySettings", () => {
         expect(screen.queryByText("Revoke sandbox labels")).toBeNull()
     })
 
-    it("saves the background task limit within 1-16", async () => {
+    it("saves the background task limit within 1-64", async () => {
         render(<AiPolicySettings />)
         const limit = await screen.findByRole("spinbutton", { name: "Background task limit" })
         expect(limit).toHaveValue(3)
-        fireEvent.change(limit, { target: { value: "17" } })
+        fireEvent.change(limit, { target: { value: "65" } })
         fireEvent.click(screen.getAllByText("Save Settings")[0])
         // Validation rejects the out-of-range value before anything is sent.
         await new Promise((resolve) => setTimeout(resolve, 50))
         expect(h.policyMutateAsync).not.toHaveBeenCalled()
 
-        fireEvent.change(limit, { target: { value: "16" } })
+        fireEvent.change(limit, { target: { value: "64" } })
         const payload = await savePolicy()
-        expect(payload.max_background_executions).toBe(16)
+        expect(payload.max_background_executions).toBe(64)
         expect(payload.max_concurrent_executions).toBe(7)
+    })
+
+    it("saves the concurrent command limit within 1-128", async () => {
+        render(<AiPolicySettings />)
+        const limit = await screen.findByRole("spinbutton", { name: "Concurrent command limit" })
+        expect(limit).toHaveValue(7)
+        fireEvent.change(limit, { target: { value: "129" } })
+        fireEvent.click(screen.getAllByText("Save Settings")[0])
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        expect(h.policyMutateAsync).not.toHaveBeenCalled()
+
+        fireEvent.change(limit, { target: { value: "128" } })
+        const payload = await savePolicy()
+        expect(payload.max_concurrent_executions).toBe(128)
     })
 
     it("on Windows, saves the sandbox label idle time and revokes labels", async () => {

@@ -665,7 +665,7 @@ pub async fn admit_exec(ctx: &RouterContext, plan: &ExecPlan) -> ExecAdmission {
             }
             settings.ai_policy.max_background_executions()
         } else {
-            settings.ai_policy.max_concurrent_executions
+            settings.ai_policy.max_concurrent_executions()
         };
         let timeout = std::time::Duration::from_millis(u64::from(plan.timeout_ms));
         match ctx.exec_capacity.try_admit(

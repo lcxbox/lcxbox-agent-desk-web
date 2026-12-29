@@ -154,23 +154,29 @@ async fn wake_pages_advance_past_a_root_without_an_identity() {
 #[tokio::test]
 async fn creation_replays_and_is_bounded_per_main_conversation() {
     let db = db().await;
-    let (first, created) = create(&db, "a").await.unwrap();
+    let default_cap = desk_diagnose_core::subagent::policy::DEFAULT_SUBAGENTS_PER_ROOT;
+    let (first, created) = create(&db, "a-0").await.unwrap();
     assert!(created);
-    let (replayed, created) = create(&db, "a").await.unwrap();
+    let (replayed, created) = create(&db, "a-0").await.unwrap();
     assert!(!created);
     assert_eq!(replayed, first);
-    create(&db, "b").await.unwrap();
-    // The default policy keeps two subagents per main conversation.
+    for i in 1..default_cap {
+        create(&db, &format!("a-{i}")).await.unwrap();
+    }
+    // The default policy bounds subagents per main conversation.
     assert!(matches!(
-        create(&db, "c").await,
+        create(&db, "overflow").await,
         Err(AgentStoreError::Invalid(CAPACITY))
     ));
     // Deleting one frees its place.
     delete_on(&db, &first, 2).await.unwrap();
-    assert!(create(&db, "c").await.unwrap().1);
-    assert_eq!(live_on(&db, "root", "1").await.unwrap().len(), 2);
+    assert!(create(&db, "overflow").await.unwrap().1);
+    assert_eq!(
+        live_on(&db, "root", "1").await.unwrap().len(),
+        default_cap as usize
+    );
     assert!(matches!(
-        find_on(&db, "root", "1", "a").await,
+        find_on(&db, "root", "1", "a-0").await,
         Err(AgentStoreError::Invalid(UNKNOWN_SUBAGENT))
     ));
 }
@@ -1116,4 +1122,113 @@ async fn mark_read_only_marks_listed_ended_tasks_of_the_subagent() {
     .await
     .unwrap();
     assert!(has_pending_non_cancel_input_on(&db, "b").await.unwrap());
+}
+
+#[tokio::test]
+async fn batch_summaries_and_counts_match_per_subagent_queries() {
+    let db = db().await;
+    assert!(
+        persistent_summaries_on(&db, "root", "1")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(unfinished_counts_on(&db, &[]).await.unwrap().is_empty());
+    assert!(unread_counts_on(&db, &[]).await.unwrap().is_empty());
+
+    let (a, _) = create(&db, "a").await.unwrap();
+    let (b, _) = create(&db, "b").await.unwrap();
+    let (_c, _) = create(&db, "c").await.unwrap();
+    let summaries = persistent_summaries_on(&db, "root", "1").await.unwrap();
+    assert_eq!(summaries.len(), 3);
+    assert_eq!(summaries[0].subagent_id, "a");
+    assert_eq!(summaries[1].subagent_id, "b");
+    assert_eq!(summaries[2].subagent_id, "c");
+
+    // Assign mixed tasks across a and b; leave c with none.
+    let t1 = assign_on(&db, &a, "t1", "g", "o1", &assign("1"), &label(), None, 2)
+        .await
+        .unwrap();
+    let t2 = assign_on(&db, &a, "t2", "g", "o2", &assign("2"), &label(), None, 3)
+        .await
+        .unwrap();
+    let _t3 = assign_on(&db, &b, "t3", "g", "o3", &assign("3"), &label(), None, 4)
+        .await
+        .unwrap();
+    let t4 = assign_on(&db, &b, "t4", "g", "o4", &assign("4"), &label(), None, 5)
+        .await
+        .unwrap();
+    let a = subagent_row::Entity::find_by_id(a.id)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    let b = subagent_row::Entity::find_by_id(b.id)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    let done = SubAgentTaskResult {
+        summary: "ok".into(),
+        evidence_refs: vec![],
+    };
+    let (_, a) = change_task_on(
+        &db,
+        &a,
+        &t1,
+        TaskChange {
+            expected_revision: 1,
+            state: SubAgentTaskState::Done,
+            result: Some(&done),
+            by: TaskActor::Subagent,
+        },
+        &label(),
+        6,
+    )
+    .await
+    .unwrap();
+    let (_, a) = change_task_on(
+        &db,
+        &a,
+        &t2,
+        TaskChange {
+            expected_revision: 1,
+            state: SubAgentTaskState::InProgress,
+            result: None,
+            by: TaskActor::Subagent,
+        },
+        &label(),
+        7,
+    )
+    .await
+    .unwrap();
+    let (_, b) = change_task_on(
+        &db,
+        &b,
+        &t4,
+        TaskChange {
+            expected_revision: 1,
+            state: SubAgentTaskState::Done,
+            result: Some(&done),
+            by: TaskActor::Subagent,
+        },
+        &label(),
+        8,
+    )
+    .await
+    .unwrap();
+    assert!(mark_read_on(&db, &b, &["t4".into()], 9).await.unwrap());
+
+    let ids: Vec<String> = summaries.iter().map(|s| s.subagent_id.clone()).collect();
+    let unfinished = unfinished_counts_on(&db, &ids).await.unwrap();
+    let unread = unread_counts_on(&db, &ids).await.unwrap();
+    assert_eq!(unfinished.get("a").copied().unwrap_or(0), 1);
+    assert_eq!(unfinished.get("b").copied().unwrap_or(0), 1);
+    assert_eq!(unfinished.get("c").copied().unwrap_or(0), 0);
+    assert_eq!(unread.get("a").copied().unwrap_or(0), 1);
+    assert_eq!(unread.get("b").copied().unwrap_or(0), 0);
+    assert_eq!(unread.get("c").copied().unwrap_or(0), 0);
+    assert_eq!(unfinished_count_on(&db, "a").await.unwrap(), 1);
+    assert_eq!(unread_count_on(&db, &a).await.unwrap(), 1);
+    assert_eq!(unread_count_on(&db, &b).await.unwrap(), 0);
 }

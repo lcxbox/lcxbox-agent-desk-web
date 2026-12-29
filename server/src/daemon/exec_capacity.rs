@@ -626,6 +626,45 @@ mod tests {
         let cap = ExecCapacity::new();
         assert!(cap.try_admit("a", FG, 0, T).is_err());
     }
+
+    #[test]
+    fn deserialized_policy_clamps_capacity_limits() {
+        use crate::model::settings::AiExecutionPolicy;
+        for (raw_fg, expected_fg, raw_bg, expected_bg) in [
+            (0_u32, 1_usize, 0_u32, 1_usize),
+            (128, 128, 64, 64),
+            (129, 128, 65, 64),
+        ] {
+            let policy: AiExecutionPolicy = toml::from_str(&format!(
+                "max_concurrent_executions = {raw_fg}\nmax_background_executions = {raw_bg}\n"
+            ))
+            .unwrap();
+            assert_eq!(policy.max_concurrent_executions() as usize, expected_fg);
+            assert_eq!(policy.max_background_executions() as usize, expected_bg);
+
+            let fg_cap = ExecCapacity::new();
+            let fg_limit = policy.max_concurrent_executions() as usize;
+            for i in 0..expected_fg {
+                assert!(
+                    fg_cap
+                        .try_admit(&format!("fg-{i}"), FG, fg_limit, T)
+                        .unwrap()
+                );
+            }
+            assert!(fg_cap.try_admit("fg-overflow", FG, fg_limit, T).is_err());
+
+            let bg_cap = ExecCapacity::new();
+            let bg_limit = policy.max_background_executions() as usize;
+            for i in 0..expected_bg {
+                assert!(
+                    bg_cap
+                        .try_admit(&format!("bg-{i}"), BG, bg_limit, T)
+                        .unwrap()
+                );
+            }
+            assert!(bg_cap.try_admit("bg-overflow", BG, bg_limit, T).is_err());
+        }
+    }
     #[test]
     fn execution_destination_and_owner_are_immutable_and_expire_with_slot() {
         let cap = ExecCapacity::new();

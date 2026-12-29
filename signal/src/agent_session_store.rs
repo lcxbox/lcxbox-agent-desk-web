@@ -238,6 +238,18 @@ pub(crate) fn apply_projection_to_update(
             Expr::value(proj.has_decision_pause),
         )
         .col_expr(
+            agent_session::Column::HasTerminalPermissionWait,
+            Expr::value(proj.has_terminal_permission_wait),
+        )
+        .col_expr(
+            agent_session::Column::HasOpenQuestion,
+            Expr::value(proj.has_open_question),
+        )
+        .col_expr(
+            agent_session::Column::WaitingDeviceRef,
+            Expr::value(proj.waiting_device_ref.clone()),
+        )
+        .col_expr(
             agent_session::Column::PendingApprovalCount,
             Expr::value(proj.pending_approval_count),
         )
@@ -262,6 +274,9 @@ pub(crate) fn apply_projection_to_active(
     active.is_workbench = Set(proj.is_workbench);
     active.turn_state = Set(proj.turn_state.clone());
     active.has_decision_pause = Set(proj.has_decision_pause);
+    active.has_terminal_permission_wait = Set(proj.has_terminal_permission_wait);
+    active.has_open_question = Set(proj.has_open_question);
+    active.waiting_device_ref = Set(proj.waiting_device_ref.clone());
     active.pending_approval_count = Set(proj.pending_approval_count);
     active.input_revision = Set(proj.input_revision);
     active.message_count = Set(proj.message_count);

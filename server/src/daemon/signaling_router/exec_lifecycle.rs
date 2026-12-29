@@ -129,7 +129,7 @@ pub(super) async fn handle_confirm_exec_inbound(
             settings.ai_policy.exec_enabled,
             settings
                 .ai_policy
-                .max_command_runtime_seconds
+                .max_command_runtime_seconds()
                 .saturating_mul(1_000),
         )
     };
@@ -666,7 +666,7 @@ pub(super) async fn handle_resolve_exec_inbound(
             desk_diagnose_core::exec_tools::apply_exec_runtime_ceiling(
                 &mut refreshed_input,
                 local_policy
-                    .max_command_runtime_seconds
+                    .max_command_runtime_seconds()
                     .saturating_mul(1_000),
             );
             let rebuilt = crate::exec::classify_command_with_policy(

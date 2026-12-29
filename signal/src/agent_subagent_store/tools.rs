@@ -46,12 +46,16 @@ fn call_ids(session: &PersistedAgentSession, call: &ToolCall) -> Result<(String,
     ))
 }
 
-fn summary_json(
+fn summary_fields_json(
     session: &PersistedAgentSession,
-    row: &desk_agent_data_store::entity::agent_subagent::Model,
+    subagent_id: &str,
+    name: &str,
+    instructions: Option<&str>,
+    device_refs_json: Option<&str>,
+    version: i64,
     unfinished: u64,
 ) -> Result<serde_json::Value, DbErr> {
-    let devices = subagent_store::devices(row)
+    let devices = subagent_store::devices_from_json(device_refs_json)
         .map_err(store_error)?
         .map(|ids| {
             ids.into_iter()
@@ -64,17 +68,57 @@ fn summary_json(
                 })
                 .collect::<Vec<_>>()
         });
-    Ok(serde_json::json!({
-        "subagent_id": row.subagent_id,
-        "name": row.name,
-        "instructions": row.instructions,
+    let mut item = serde_json::json!({
+        "subagent_id": subagent_id,
+        "name": name,
         "devices": devices.map_or_else(
             || serde_json::json!("all of this conversation's devices"),
             |devices| serde_json::json!(devices),
         ),
-        "version": row.version,
+        "version": version,
         "unfinished_tasks": unfinished,
-    }))
+    });
+    if let Some(instructions) = instructions {
+        item["instructions"] = serde_json::json!(instructions);
+    }
+    Ok(item)
+}
+
+fn summary_json(
+    session: &PersistedAgentSession,
+    row: &desk_agent_data_store::entity::agent_subagent::Model,
+    unfinished: u64,
+) -> Result<serde_json::Value, DbErr> {
+    summary_fields_json(
+        session,
+        &row.subagent_id,
+        &row.name,
+        Some(&row.instructions),
+        row.device_refs_json.as_deref(),
+        row.version,
+        unfinished,
+    )
+}
+
+fn attach_status(
+    item: &mut serde_json::Value,
+    session: &PersistedAgentSession,
+    child: &snapshot::ChildSessionProjection,
+) {
+    let pending_question = child.has_open_question;
+    let pending_approval = child.pending_approval();
+    let waiting_device_ref = child.waiting_device_ref.as_deref().map(|public_ref| {
+        session
+            .ui_references
+            .device_alias(public_ref)
+            .map(str::to_owned)
+            .unwrap_or_else(|| public_ref.to_owned())
+    });
+    item["active_turn"] = serde_json::json!(child.active_turn());
+    item["pending_question"] = serde_json::json!(pending_question);
+    item["pending_approval"] = serde_json::json!(pending_approval);
+    item["waiting_device_ref"] = serde_json::json!(waiting_device_ref);
+    item["waiting_for_owner"] = serde_json::json!(pending_question || pending_approval);
 }
 
 fn task_json(
@@ -424,39 +468,63 @@ async fn run_operation(
             summary_json(session, &row, unfinished)
         })
         .await?,
-        Operation::List => boxed(|| async move {
-            let mut items = Vec::new();
-            for row in subagent_store::persistent_on(txn, &root, &actor)
-                .await
-                .map_err(store_error)?
-            {
+        Operation::List { subagent_id } => boxed(|| async move {
+            if let Some(subagent_id) = subagent_id {
+                let row = subagent_store::find_persistent_on(txn, &root, &actor, &subagent_id)
+                    .await
+                    .map_err(store_error)?;
+                let child = snapshot::child_projection_on(
+                    txn,
+                    &row.child_conversation_id,
+                    &row.actor_id,
+                    &row.device_id,
+                )
+                .await?;
                 let unfinished = subagent_store::unfinished_count_on(txn, &row.subagent_id)
                     .await
                     .map_err(store_error)?;
                 let mut item = summary_json(session, &row, unfinished)?;
-                let child = child_session_on(txn, &row).await?;
-                let pending_question = child
-                    .owner_question
-                    .as_ref()
-                    .is_some_and(|question| question.open);
-                let pending_approval = child.terminal_permission_request_id.is_some()
-                    || child.decision_pause.is_some();
-                let waiting_device_ref =
-                    desk_diagnose_core::subagent::wait::waiting_device_ref(&child).map(
-                        |public_ref| {
-                            session
-                                .ui_references
-                                .device_alias(&public_ref)
-                                .map(str::to_owned)
-                                .unwrap_or(public_ref)
-                        },
-                    );
-                item["active_turn"] = serde_json::json!(child.turn_state.is_active());
-                item["pending_question"] = serde_json::json!(pending_question);
-                item["pending_approval"] = serde_json::json!(pending_approval);
-                item["waiting_device_ref"] = serde_json::json!(waiting_device_ref);
-                item["waiting_for_owner"] =
-                    serde_json::json!(pending_question || pending_approval);
+                attach_status(&mut item, session, &child);
+                return Ok::<_, DbErr>(serde_json::json!({"subagents": [item]}));
+            }
+            let rows = subagent_store::persistent_summaries_on(txn, &root, &actor)
+                .await
+                .map_err(store_error)?;
+            if rows.is_empty() {
+                return Ok::<_, DbErr>(serde_json::json!({"subagents": []}));
+            }
+            let child_ids: Vec<String> = rows
+                .iter()
+                .map(|row| row.child_conversation_id.clone())
+                .collect();
+            let subagent_ids: Vec<String> =
+                rows.iter().map(|row| row.subagent_id.clone()).collect();
+            let projections = snapshot::child_projections_on(
+                txn,
+                &child_ids,
+                &session.actor_id,
+                &session.device_id,
+            )
+            .await?;
+            let unfinished = subagent_store::unfinished_counts_on(txn, &subagent_ids)
+                .await
+                .map_err(store_error)?;
+            let mut items = Vec::with_capacity(rows.len());
+            for row in rows {
+                let child = projections
+                    .get(&row.child_conversation_id)
+                    .ok_or_else(invalid)?;
+                let count = unfinished.get(&row.subagent_id).copied().unwrap_or(0);
+                let mut item = summary_fields_json(
+                    session,
+                    &row.subagent_id,
+                    &row.name,
+                    None,
+                    row.device_refs_json.as_deref(),
+                    row.version,
+                    count,
+                )?;
+                attach_status(&mut item, session, child);
                 items.push(item);
             }
             Ok::<_, DbErr>(serde_json::json!({"subagents": items}))

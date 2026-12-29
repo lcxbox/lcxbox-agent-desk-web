@@ -13,7 +13,7 @@ const scheduleFields = {
     max_model_tokens_per_run: Number.MAX_SAFE_INTEGER, max_runtime_seconds: 86400,
 };
 const subagentFields = {
-    maxSubagentsPerRoot: ['subagentPolicySubagents', 32],
+    maxSubagentsPerRoot: ['subagentPolicySubagents', 64],
     activationModelCalls: ['subagentPolicyModelCalls', 10000],
     activationToolCalls: ['subagentPolicyToolCalls', 10000],
 } as const;

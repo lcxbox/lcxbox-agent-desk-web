@@ -48,12 +48,31 @@ fn corrupt() -> AgentStoreError {
 }
 
 /// The devices a subagent may use: `None` follows the main conversation.
-pub fn devices(row: &subagent_row::Model) -> Result<Option<Vec<String>>, AgentStoreError> {
-    row.device_refs_json
-        .as_deref()
+pub fn devices_from_json(
+    device_refs_json: Option<&str>,
+) -> Result<Option<Vec<String>>, AgentStoreError> {
+    device_refs_json
         .map(serde_json::from_str)
         .transpose()
         .map_err(|_| corrupt())
+}
+
+/// The devices a subagent may use: `None` follows the main conversation.
+pub fn devices(row: &subagent_row::Model) -> Result<Option<Vec<String>>, AgentStoreError> {
+    devices_from_json(row.device_refs_json.as_deref())
+}
+
+/// Lightweight summary columns of a persistent subagent, omitting large fields
+/// (`instructions`, `creation_label_json`) not needed by snapshots or full lists.
+#[derive(Debug, Clone, PartialEq, Eq, sea_orm::FromQueryResult)]
+pub struct SubAgentSummaryRow {
+    pub subagent_id: String,
+    pub child_conversation_id: String,
+    pub name: String,
+    pub device_refs_json: Option<String>,
+    pub version: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 
 /// The subagent's targets among the main conversation's current ones.
@@ -202,6 +221,28 @@ pub async fn persistent_on<C: ConnectionTrait>(
 ) -> Result<Vec<subagent_row::Model>, AgentStoreError> {
     Ok(persistent_query(root, actor)
         .order_by_asc(subagent_row::Column::Id)
+        .all(db)
+        .await?)
+}
+
+/// Persistent subagents' lightweight summary rows, oldest first, without
+/// fetching `instructions` or `creation_label_json`.
+pub async fn persistent_summaries_on<C: ConnectionTrait>(
+    db: &C,
+    root: &str,
+    actor: &str,
+) -> Result<Vec<SubAgentSummaryRow>, AgentStoreError> {
+    Ok(persistent_query(root, actor)
+        .select_only()
+        .column(subagent_row::Column::SubagentId)
+        .column(subagent_row::Column::ChildConversationId)
+        .column(subagent_row::Column::Name)
+        .column(subagent_row::Column::DeviceRefsJson)
+        .column(subagent_row::Column::Version)
+        .column(subagent_row::Column::CreatedAt)
+        .column(subagent_row::Column::UpdatedAt)
+        .order_by_asc(subagent_row::Column::Id)
+        .into_model::<SubAgentSummaryRow>()
         .all(db)
         .await?)
 }
@@ -626,6 +667,32 @@ pub fn unfinished_states() -> [&'static str; 3] {
     ]
 }
 
+/// Unfinished task counts grouped by `subagent_id`. Missing keys mean 0.
+pub async fn unfinished_counts_on<C: ConnectionTrait>(
+    db: &C,
+    subagent_ids: &[String],
+) -> Result<std::collections::HashMap<String, u64>, AgentStoreError> {
+    if subagent_ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let rows: Vec<(String, i64)> = task_row::Entity::find()
+        .select_only()
+        .column(task_row::Column::SubagentId)
+        .expr(sea_orm::sea_query::Func::count(
+            sea_orm::sea_query::Expr::col(task_row::Column::Id),
+        ))
+        .filter(task_row::Column::SubagentId.is_in(subagent_ids.iter().cloned()))
+        .filter(task_row::Column::State.is_in(unfinished_states()))
+        .group_by(task_row::Column::SubagentId)
+        .into_tuple()
+        .all(db)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, count)| (id, count.max(0) as u64))
+        .collect())
+}
+
 /// Ended tasks the owner has not marked read yet.
 pub async fn unread_count_on<C: ConnectionTrait>(
     db: &C,
@@ -637,6 +704,33 @@ pub async fn unread_count_on<C: ConnectionTrait>(
         .filter(task_row::Column::OwnerReadAtMs.is_null())
         .count(db)
         .await?)
+}
+
+/// Unread ended task counts grouped by `subagent_id`. Missing keys mean 0.
+pub async fn unread_counts_on<C: ConnectionTrait>(
+    db: &C,
+    subagent_ids: &[String],
+) -> Result<std::collections::HashMap<String, u64>, AgentStoreError> {
+    if subagent_ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let rows: Vec<(String, i64)> = task_row::Entity::find()
+        .select_only()
+        .column(task_row::Column::SubagentId)
+        .expr(sea_orm::sea_query::Func::count(
+            sea_orm::sea_query::Expr::col(task_row::Column::Id),
+        ))
+        .filter(task_row::Column::SubagentId.is_in(subagent_ids.iter().cloned()))
+        .filter(task_row::Column::EndedSeq.is_not_null())
+        .filter(task_row::Column::OwnerReadAtMs.is_null())
+        .group_by(task_row::Column::SubagentId)
+        .into_tuple()
+        .all(db)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, count)| (id, count.max(0) as u64))
+        .collect())
 }
 
 /// Mark the given ended tasks of this subagent read once. Unlisted tasks,

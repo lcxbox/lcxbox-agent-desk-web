@@ -30,6 +30,9 @@ pub struct AgentSessionProjection {
     pub is_workbench: bool,
     pub turn_state: String,
     pub has_decision_pause: bool,
+    pub has_terminal_permission_wait: bool,
+    pub has_open_question: bool,
+    pub waiting_device_ref: Option<String>,
     pub pending_approval_count: i32,
     pub input_revision: i64,
     pub message_count: i32,
@@ -99,6 +102,12 @@ impl AgentSessionProjection {
             is_workbench: session.agent_role.workbench_id().is_some(),
             turn_state: session.turn_state.as_str().to_owned(),
             has_decision_pause: session.decision_pause.is_some(),
+            has_terminal_permission_wait: session.terminal_permission_request_id.is_some(),
+            has_open_question: session
+                .owner_question
+                .as_ref()
+                .is_some_and(|question| question.open),
+            waiting_device_ref: desk_diagnose_core::subagent::wait::waiting_device_ref(session),
             pending_approval_count: i32::try_from(pending_total).unwrap_or(i32::MAX),
             input_revision: i64::try_from(session.input_revision).unwrap_or(i64::MAX),
             message_count: i32::try_from(msg_count).unwrap_or(i32::MAX),
@@ -115,6 +124,9 @@ impl AgentSessionProjection {
             is_workbench: false,
             turn_state: "idle".into(),
             has_decision_pause: false,
+            has_terminal_permission_wait: false,
+            has_open_question: false,
+            waiting_device_ref: None,
             pending_approval_count: 0,
             input_revision: 0,
             message_count: 0,
@@ -326,5 +338,56 @@ mod tests {
         assert!(!is_active_turn_state(&proj.turn_state));
         assert!(is_active_turn_state("running"));
         assert!(is_active_turn_state("awaiting_approval"));
+    }
+
+    #[test]
+    fn subagent_status_projections_match_session_state() {
+        let mut session = sample_session();
+        let baseline = AgentSessionProjection::from_session(&session);
+        assert!(!baseline.has_open_question);
+        assert!(!baseline.has_terminal_permission_wait);
+        assert_eq!(baseline.waiting_device_ref, None);
+
+        session.terminal_permission_request_id = Some("perm-wait-1".into());
+        session.owner_question = Some(Box::new(
+            desk_diagnose_core::owner_question::OwnerQuestionWait {
+                view: desk_agent_protocol::ai_agent::owner_question::OwnerQuestionView {
+                    wait_id: "q-1".into(),
+                    prompt: desk_agent_protocol::ai_agent::owner_question::OwnerPrompt::FollowUp {
+                        text: "Need detail".into(),
+                    },
+                    deadline_unix_ms: None,
+                },
+                open: true,
+                resumed_from: None,
+                needs_adjustment: false,
+                issuing_message_id: "msg-1".into(),
+                goal: None,
+            },
+        ));
+        session.subagent_wait = Some(desk_diagnose_core::subagent::wait::SubAgentWait {
+            wait_id: "w-1".into(),
+            tool_call_id: "call-2".into(),
+            result_message_id: "msg-2".into(),
+            target: desk_diagnose_core::subagent::wait::WaitTarget::Device {
+                target_ref: "dev-alpha".into(),
+            },
+        });
+        let waiting = AgentSessionProjection::from_session(&session);
+        assert!(waiting.has_open_question);
+        assert!(waiting.has_terminal_permission_wait);
+        assert_eq!(waiting.waiting_device_ref.as_deref(), Some("dev-alpha"));
+
+        // Closed question, cleared permission wait, and unmatched numeric device ID all clear.
+        session.owner_question.as_mut().unwrap().open = false;
+        session.terminal_permission_request_id = None;
+        session.subagent_wait.as_mut().unwrap().target =
+            desk_diagnose_core::subagent::wait::WaitTarget::Device {
+                target_ref: "12345".into(),
+            };
+        let cleared = AgentSessionProjection::from_session(&session);
+        assert!(!cleared.has_open_question);
+        assert!(!cleared.has_terminal_permission_wait);
+        assert_eq!(cleared.waiting_device_ref, None);
     }
 }

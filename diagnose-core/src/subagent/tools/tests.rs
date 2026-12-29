@@ -184,6 +184,31 @@ fn task_pages_are_bounded_and_my_tasks_name_no_subagent() {
         .is_err()
     );
     assert!(matches!(
+        parse(crate::tool_names::SUBAGENT_LIST, json!({"target":"agents"})),
+        Ok(Operation::List { subagent_id: None })
+    ));
+    assert!(matches!(
+        parse(
+            crate::tool_names::SUBAGENT_LIST,
+            json!({"target":"agents","subagent_id":"sub-1"})
+        ),
+        Ok(Operation::List { subagent_id: Some(ref id) }) if id == "sub-1"
+    ));
+    assert!(
+        parse(
+            crate::tool_names::SUBAGENT_LIST,
+            json!({"target":"agents","subagent_id":"bad id"})
+        )
+        .is_err()
+    );
+    for forbidden in [
+        json!({"target":"agents","states":["todo"]}),
+        json!({"target":"agents","cursor":"c1"}),
+        json!({"target":"agents","limit":1}),
+    ] {
+        assert!(parse(crate::tool_names::SUBAGENT_LIST, forbidden).is_err());
+    }
+    assert!(matches!(
         parse(crate::tool_names::SUBAGENT_LIST_MY_TASKS, json!({})),
         Ok(Operation::ListMyTasks(_))
     ));
@@ -230,8 +255,26 @@ fn messages_and_waits_are_bounded() {
         )
         .is_err()
     );
+    let exact_wait: Vec<String> = (0..MAX_WAIT_TASKS).map(|i| format!("t{i}")).collect();
+    assert_eq!(MAX_WAIT_TASKS, 64);
+    assert!(matches!(
+        parse(
+            crate::tool_names::SUBAGENT_WAIT,
+            json!({"task_ids": exact_wait})
+        ),
+        Ok(Operation::WaitUpdates { task_ids }) if task_ids.len() == MAX_WAIT_TASKS
+    ));
+    let mut too_many_wait = exact_wait;
+    too_many_wait.push("overflow".into());
+    assert!(
+        parse(
+            crate::tool_names::SUBAGENT_WAIT,
+            json!({"task_ids": too_many_wait})
+        )
+        .is_err()
+    );
     assert!(Operation::WaitUpdates { task_ids: vec![] }.requires_single_call());
-    assert!(!Operation::List.requires_single_call());
+    assert!(!Operation::List { subagent_id: None }.requires_single_call());
 }
 
 #[test]

@@ -60,7 +60,7 @@ The number of automatic continuations per requirement is capped by the limit und
 
 A child's interpretation stays limited to its task and this result, and cannot launch another command. Upgrades neither retroactively authorize completed old tasks nor rerun commands.
 
-On the controlled device, **Settings → Local AI Policy → Command runtime limit** accepts 10–7200 seconds and defaults to 600 seconds. Execution is also bounded by the duration requested on that command's confirmation card. Moving to the background does not reset the clock, and increasing the device ceiling does not extend an already approved command.
+On the controlled device, **Settings → Local AI Policy → Command runtime limit** accepts 10–7200 seconds and defaults to 1800 seconds. Execution is also bounded by the duration requested on that command's confirmation card. Moving to the background does not reset the clock, and increasing the device ceiling does not extend an already approved command.
 
 ### Command file changes and restore {#command-file-changes}
 
@@ -224,7 +224,7 @@ A conversation with a running background service does not expire from inactivity
 
 ### Limit per device
 
-How many background services may run at once is set on each device by **Background task limit** under the host's **Settings → Local AI Policy → Commands on This Device**. The default is 4 and the range is 1–16. It is counted separately from the **Concurrent command limit**, so services do not take slots from ordinary commands. A start over the limit is refused and the agent explains why; ask it to stop services you no longer need, or raise the limit.
+How many background services may run at once is set on each device by **Background task limit** under the host's **Settings → Local AI Policy → Commands on This Device**. The default is 8 and the range is 1–64. It is counted separately from the **Concurrent command limit**, so services do not take slots from ordinary commands. A start over the limit is refused and the agent explains why; ask it to stop services you no longer need, or raise the limit.
 
 ### Limitations
 

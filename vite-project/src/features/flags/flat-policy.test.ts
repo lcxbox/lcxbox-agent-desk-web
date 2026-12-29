@@ -17,6 +17,7 @@ vi.mock('@/services/clients', () => ({
     listBundledSkills: vi.fn(), setBundledSkill: vi.fn(),
     getRedactionRules: vi.fn(), updateRedactionRules: vi.fn(),
     getContextManagement: vi.fn(), updateContextManagement: vi.fn(),
+    getSubagentPolicy: vi.fn(), updateSubagentPolicy: vi.fn(),
 }));
 
 vi.mock('../desk/agent-data-api', async importOriginal => ({
@@ -213,4 +214,20 @@ it('limits custom rules and replaces the revisioned list', async () => {
     expect(row.validate?.([{ ...rules[0], matchType: 'pattern', value: 'x'.repeat(513) }])).toBeTruthy();
     await row.save!([], confirm);
     expect(api.updateRedactionRules).toHaveBeenCalledWith({ expectedRevision: 7, rules: [] });
+});
+
+it('bounds max subagents per root at 64', async () => {
+    const limits = { maxSubagentsPerRoot: 16, activationModelCalls: 100, activationToolCalls: 200 };
+    vi.mocked(api.getSubagentPolicy).mockResolvedValue(ok({ revision: 5, limits }));
+    vi.mocked(api.updateSubagentPolicy).mockResolvedValue(ok({}));
+    const key = 'subagent_policy.limits.max_subagents_per_root';
+    const row = (await fields(key))[key];
+    expect(row).toMatchObject({ kind: 'number', value: 16, min: 1, max: 64, step: 1 });
+    expect(64 >= row.min! && 64 <= row.max!).toBe(true);
+    expect(65 >= row.min! && 65 <= row.max!).toBe(false);
+    await row.save!(64, confirm);
+    expect(api.updateSubagentPolicy).toHaveBeenCalledWith({
+        expectedRevision: 5,
+        limits: { ...limits, maxSubagentsPerRoot: 64 },
+    });
 });

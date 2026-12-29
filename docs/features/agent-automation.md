@@ -137,7 +137,7 @@ The device owner sets subagent limits under **Settings → Subagent policy**:
 
 | Setting | Meaning | Default |
 |---|---|---|
-| Subagents per conversation | How many subagents one main conversation can keep, 1–32. Deleting one makes room. | 2 |
+| Subagents per conversation | How many subagents one main conversation can keep, 1–64. Deleting one makes room. | 16 |
 | Model calls per task or message | Model calls a subagent can make after each task or message it receives. | 1000 |
 | Tool calls per task or message | Tool calls a subagent can make, counted the same way. | 2000 |
 

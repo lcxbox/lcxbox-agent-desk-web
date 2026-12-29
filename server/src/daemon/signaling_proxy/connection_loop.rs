@@ -1099,7 +1099,7 @@ impl RegistrationMetadata {
         Self {
             ai_command_runtime_ms: settings
                 .ai_policy
-                .max_command_runtime_seconds
+                .max_command_runtime_seconds()
                 .saturating_mul(1_000),
             exec_pty: crate::worker::exec_pty::effective_capabilities(&settings.ai_policy),
             ai_agent: settings.ai_agent,

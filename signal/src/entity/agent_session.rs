@@ -34,6 +34,12 @@ pub struct Model {
     /// Projected pause and approval flags for owner attention/approval scans.
     #[sea_orm(default_value = false)]
     pub has_decision_pause: bool,
+    #[sea_orm(default_value = false)]
+    pub has_terminal_permission_wait: bool,
+    #[sea_orm(default_value = false)]
+    pub has_open_question: bool,
+    /// Public device ref a subagent is waiting for, if any (never a raw numeric id).
+    pub waiting_device_ref: Option<String>,
     #[sea_orm(default_value = 0)]
     pub pending_approval_count: i32,
     #[sea_orm(default_value = 0)]

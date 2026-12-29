@@ -65,7 +65,7 @@ export const hostPolicy: Resolver = ({ group, key }, { t }) => {
             };
         }
         for (const [name, min, max] of [
-            ['max_concurrent_executions', 1, 64], ['max_background_executions', 1, 16],
+            ['max_concurrent_executions', 1, 128], ['max_background_executions', 1, 64],
             ['max_command_runtime_seconds', 10, 7200], ['windows_sandbox_label_idle_minutes', 5, 1440],
         ] as const) {
             fields['ai_policy.' + name] = { kind: 'number', value: d[name], min, max,

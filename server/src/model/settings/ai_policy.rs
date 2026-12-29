@@ -17,7 +17,7 @@ use utoipa::ToSchema;
 /// AI-driven execution is interactive and approved one command at a time, so
 /// several at once is already unusual, and the ceiling exists to bound a caller
 /// that ignores that rather than to size normal work.
-pub const DEFAULT_MAX_CONCURRENT_EXECUTIONS: u32 = 4;
+pub const DEFAULT_MAX_CONCURRENT_EXECUTIONS: u32 = 16;
 
 /// Bounds accepted from the settings UI. At least one, or the device could never
 /// run anything and the setting would become an obscure way to disable execution
@@ -25,22 +25,22 @@ pub const DEFAULT_MAX_CONCURRENT_EXECUTIONS: u32 = 4;
 /// bound is a sanity rail, not a capability claim: the point of the ceiling is to
 /// stay well under what the machine can take.
 pub const MIN_MAX_CONCURRENT_EXECUTIONS: u32 = 1;
-pub const MAX_MAX_CONCURRENT_EXECUTIONS: u32 = 64;
+pub const MAX_MAX_CONCURRENT_EXECUTIONS: u32 = 128;
 
 /// Default and accepted range of how many background tasks (resident
 /// processes an AI conversation starts and later stops) may run at once on
 /// this device. Counted apart from the foreground ceiling: that one bounds
 /// short bursts of commands, this one the long-lived processes holding ports
 /// and memory.
-pub const DEFAULT_MAX_BACKGROUND_EXECUTIONS: u32 = 4;
+pub const DEFAULT_MAX_BACKGROUND_EXECUTIONS: u32 = 8;
 pub const MIN_MAX_BACKGROUND_EXECUTIONS: u32 = 1;
-pub const MAX_MAX_BACKGROUND_EXECUTIONS: u32 = 16;
+pub const MAX_MAX_BACKGROUND_EXECUTIONS: u32 = 64;
 
 /// Default and accepted range for one AI command's total wall time. Eight
 /// seconds only controls when an agent stops waiting in the foreground; this
 /// separate ceiling bounds the worker process after it becomes a background
 /// task. The two-hour maximum matches the protocol's absolute fail-safe.
-pub const DEFAULT_MAX_COMMAND_RUNTIME_SECONDS: u32 = 10 * 60;
+pub const DEFAULT_MAX_COMMAND_RUNTIME_SECONDS: u32 = 30 * 60;
 pub const MIN_MAX_COMMAND_RUNTIME_SECONDS: u32 = 10;
 pub const MAX_MAX_COMMAND_RUNTIME_SECONDS: u32 =
     desk_agent_protocol::exec_policy::PRODUCT_MAX_BACKGROUND_MS / 1_000;
@@ -124,9 +124,9 @@ impl AiExecutionPolicy {
     ) -> AiExecutionPolicyPublic {
         AiExecutionPolicyPublic {
             exec_enabled: self.exec_enabled,
-            max_concurrent_executions: self.max_concurrent_executions,
+            max_concurrent_executions: self.max_concurrent_executions(),
             max_background_executions: self.max_background_executions(),
-            max_command_runtime_seconds: self.max_command_runtime_seconds,
+            max_command_runtime_seconds: self.max_command_runtime_seconds(),
             exec_pty_enabled: self.exec_pty_enabled,
             interactive_elevation_enabled: self.interactive_elevation_enabled,
             windows_sandbox_label_idle_minutes: self.windows_sandbox_label_idle_minutes(),
@@ -180,11 +180,27 @@ impl AiExecutionPolicy {
         }
     }
 
+    /// The concurrent command ceiling, clamped: a hand-edited `config.toml`
+    /// value never passes through [`Self::apply_update`].
+    pub fn max_concurrent_executions(&self) -> u32 {
+        self.max_concurrent_executions
+            .clamp(MIN_MAX_CONCURRENT_EXECUTIONS, MAX_MAX_CONCURRENT_EXECUTIONS)
+    }
+
     /// The background task ceiling, clamped: a hand-edited `config.toml`
     /// value never passes through [`Self::apply_update`].
     pub fn max_background_executions(&self) -> u32 {
         self.max_background_executions
             .clamp(MIN_MAX_BACKGROUND_EXECUTIONS, MAX_MAX_BACKGROUND_EXECUTIONS)
+    }
+
+    /// The command runtime ceiling in seconds, clamped: a hand-edited
+    /// `config.toml` value never passes through [`Self::apply_update`].
+    pub fn max_command_runtime_seconds(&self) -> u32 {
+        self.max_command_runtime_seconds.clamp(
+            MIN_MAX_COMMAND_RUNTIME_SECONDS,
+            MAX_MAX_COMMAND_RUNTIME_SECONDS,
+        )
     }
 
     /// The label idle time, clamped: a hand-edited `config.toml` value never
@@ -361,14 +377,14 @@ mod tests {
         assert_eq!(policy.max_concurrent_executions, 3);
     }
 
-    /// The background ceiling defaults to four, also for a config written
-    /// before the field existed, is clamped into 1..=16, is kept when an
+    /// The background ceiling defaults to eight, also for a config written
+    /// before the field existed, is clamped into 1..=64, is kept when an
     /// update omits it, and moves independently of the foreground ceiling.
     #[test]
     fn the_background_ceiling_defaults_clamps_and_is_independent() {
         let legacy: AiExecutionPolicy = toml::from_str("exec_enabled = true").unwrap();
-        assert_eq!(legacy.max_background_executions, 4);
-        assert_eq!(AiExecutionPolicy::default().max_background_executions(), 4);
+        assert_eq!(legacy.max_background_executions, 8);
+        assert_eq!(AiExecutionPolicy::default().max_background_executions(), 8);
 
         let mut policy = AiExecutionPolicy::default();
         policy.apply_update(AiExecutionPolicyUpdate {
@@ -380,7 +396,7 @@ mod tests {
             max_background_executions: Some(99),
             ..Default::default()
         });
-        assert_eq!(policy.max_background_executions, 16);
+        assert_eq!(policy.max_background_executions, 64);
         policy.apply_update(AiExecutionPolicyUpdate {
             max_background_executions: Some(7),
             ..Default::default()
@@ -408,9 +424,9 @@ mod tests {
     }
 
     #[test]
-    fn command_runtime_defaults_to_ten_minutes_and_is_clamped() {
+    fn command_runtime_defaults_to_thirty_minutes_and_is_clamped() {
         let mut policy = AiExecutionPolicy::default();
-        assert_eq!(policy.max_command_runtime_seconds, 600);
+        assert_eq!(policy.max_command_runtime_seconds, 1800);
 
         policy.apply_update(AiExecutionPolicyUpdate {
             max_concurrent_executions: None,
@@ -431,6 +447,37 @@ mod tests {
             policy.max_command_runtime_seconds,
             MAX_MAX_COMMAND_RUNTIME_SECONDS
         );
+    }
+
+    #[test]
+    fn direct_config_deserialization_clamps_all_execution_limits() {
+        for (raw, expected) in [(0, 1), (128, 128), (129, 128)] {
+            let p: AiExecutionPolicy =
+                toml::from_str(&format!("max_concurrent_executions = {raw}")).unwrap();
+            assert_eq!(p.max_concurrent_executions(), expected);
+            assert_eq!(
+                p.public_view(true, false).max_concurrent_executions,
+                expected
+            );
+        }
+        for (raw, expected) in [(0, 1), (64, 64), (65, 64)] {
+            let p: AiExecutionPolicy =
+                toml::from_str(&format!("max_background_executions = {raw}")).unwrap();
+            assert_eq!(p.max_background_executions(), expected);
+            assert_eq!(
+                p.public_view(true, false).max_background_executions,
+                expected
+            );
+        }
+        for (raw, expected) in [(9, 10), (1800, 1800), (7200, 7200), (7201, 7200)] {
+            let p: AiExecutionPolicy =
+                toml::from_str(&format!("max_command_runtime_seconds = {raw}")).unwrap();
+            assert_eq!(p.max_command_runtime_seconds(), expected);
+            assert_eq!(
+                p.public_view(true, false).max_command_runtime_seconds,
+                expected
+            );
+        }
     }
 
     /// The command switch defaults off, also for a config written before the

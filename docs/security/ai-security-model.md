@@ -49,10 +49,10 @@ Instructions in web pages, issues, device files, owner-uploaded files and logs c
 ## The device's own concurrency ceiling
 
 A host also caps how many commands may run **at the same time**
-(`ai_policy.max_concurrent_executions`, default 4). The device enforces this
+(`ai_policy.max_concurrent_executions`, default 16, range 1–128). The device enforces this
 itself rather than trusting the caller to respect it.
 [Commands run in the background](#background-commands) have a separate per-device
-ceiling (`ai_policy.max_background_executions`, default 4, range 1–16); the two
+ceiling (`ai_policy.max_background_executions`, default 8, range 1–64); the two
 ceilings do not share slots.
 
 A central manager schedules against its own quota too, but that only binds work

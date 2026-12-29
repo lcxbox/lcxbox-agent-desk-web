@@ -279,7 +279,7 @@ pub(super) async fn handle_edge_exec_request_inbound(
     desk_diagnose_core::exec_tools::apply_exec_runtime_ceiling(
         &mut validation_input,
         local_policy
-            .max_command_runtime_seconds
+            .max_command_runtime_seconds()
             .saturating_mul(1_000),
     );
     let rejection = validate_agentic_edge_exec(

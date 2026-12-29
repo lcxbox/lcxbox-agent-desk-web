@@ -48,7 +48,7 @@ AI 与远程桌面结合后可以读取系统状态并协助操作，因此必�
 
 ## 设备自己的并发上限
 
-被控端设备还会限制**同时运行的命令数**（`ai_policy.max_concurrent_executions`，默认 4）。这道限制由设备自己执行，不依赖调用方遵守。[后台运行的命令](#background-commands)另有独立上限（`ai_policy.max_background_executions`，默认 4，取值 1–16），同样按设备计算，与前者互不占用。
+被控端设备还会限制**同时运行的命令数**（`ai_policy.max_concurrent_executions`，默认 16，取值 1–128）。这道限制由设备自己执行，不依赖调用方遵守。[后台运行的命令](#background-commands)另有独立上限（`ai_policy.max_background_executions`，默认 8，取值 1–64），同样按设备计算，与前者互不占用。
 
 Manager 也会按平台配额调度任务，但这只约束由 Manager 下发的工作。控制端通过开源信令服务器直连设备时并不经过 Manager，因此设备必须保留自己的并发上限，不能依赖中心调度器保证安全。
 

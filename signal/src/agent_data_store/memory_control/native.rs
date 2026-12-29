@@ -239,6 +239,9 @@ async fn commit_on(
     expected.is_workbench = projection.is_workbench;
     expected.turn_state = projection.turn_state.clone();
     expected.has_decision_pause = projection.has_decision_pause;
+    expected.has_terminal_permission_wait = projection.has_terminal_permission_wait;
+    expected.has_open_question = projection.has_open_question;
+    expected.waiting_device_ref = projection.waiting_device_ref.clone();
     expected.pending_approval_count = projection.pending_approval_count;
     expected.input_revision = projection.input_revision;
     expected.message_count = projection.message_count;

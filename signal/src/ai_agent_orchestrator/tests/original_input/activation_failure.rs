@@ -117,6 +117,7 @@ impl Host {
             crate::control_authorizer::SINGLE_ACCOUNT_USER_ID,
             RemoteDeskTypeEnum::Browser,
         );
+        browser.lifecycle = Default::default();
         connections.insert(id, browser.clone());
         (browser, peer)
     }

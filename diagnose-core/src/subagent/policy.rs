@@ -2,8 +2,8 @@
 //! subagent may do after each message or task it receives.
 use desk_agent_protocol::ai_agent::subagent_policy::{SubAgentLimits, SubAgentPolicy};
 
-pub const DEFAULT_SUBAGENTS_PER_ROOT: u32 = 2;
-pub const MAX_SUBAGENTS_PER_ROOT: u32 = 32;
+pub const DEFAULT_SUBAGENTS_PER_ROOT: u32 = 16;
+pub const MAX_SUBAGENTS_PER_ROOT: u32 = 64;
 pub const DEFAULT_ACTIVATION_MODEL_CALLS: u32 = 1_000;
 pub const DEFAULT_ACTIVATION_TOOL_CALLS: u32 = 2_000;
 pub const MAX_ACTIVATION_CALLS: u32 = 10_000;
@@ -64,7 +64,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(current.limits).unwrap(),
             serde_json::json!({
-                "maxSubagentsPerRoot": 2,
+                "maxSubagentsPerRoot": 16,
                 "activationModelCalls": 1000,
                 "activationToolCalls": 2000
             })

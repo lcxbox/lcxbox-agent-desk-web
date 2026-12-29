@@ -115,9 +115,9 @@ export function HostSecurityStep({
         if (!aiPolicyData || execDirty) return
         setExecPty(aiPolicyData.exec_pty_enabled ?? false)
         setInteractiveElevation(aiPolicyData.interactive_elevation_enabled ?? false)
-        setMaxConcurrent(String(aiPolicyData.max_concurrent_executions ?? 4))
-        setMaxBackground(String(aiPolicyData.max_background_executions ?? 4))
-        setMaxRuntime(String(aiPolicyData.max_command_runtime_seconds ?? 300))
+        setMaxConcurrent(String(aiPolicyData.max_concurrent_executions ?? 16))
+        setMaxBackground(String(aiPolicyData.max_background_executions ?? 8))
+        setMaxRuntime(String(aiPolicyData.max_command_runtime_seconds ?? 1800))
     }, [aiPolicyData, execDirty])
 
     const handleSaveSecurity = async () => {
@@ -217,8 +217,8 @@ export function HostSecurityStep({
         const background = Number(maxBackground)
         const runtime = Number(maxRuntime)
         if (
-            !Number.isInteger(concurrent) || concurrent < 1 || concurrent > 64
-            || !Number.isInteger(background) || background < 1 || background > 16
+            !Number.isInteger(concurrent) || concurrent < 1 || concurrent > 128
+            || !Number.isInteger(background) || background < 1 || background > 64
             || !Number.isInteger(runtime) || runtime < 10 || runtime > 7200
         ) {
             toast({

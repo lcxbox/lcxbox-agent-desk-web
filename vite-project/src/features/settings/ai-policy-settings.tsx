@@ -31,12 +31,14 @@ import { ComputerUseSwitchesSettings } from './computer-use-switches';
 
 import { PageTitle } from '@/features/layout/shell-header';
 const MIN_CONCURRENT_EXECUTIONS = 1
-const MAX_CONCURRENT_EXECUTIONS = 64
+const MAX_CONCURRENT_EXECUTIONS = 128
+const DEFAULT_CONCURRENT_EXECUTIONS = 16
 const MIN_BACKGROUND_EXECUTIONS = 1
-const MAX_BACKGROUND_EXECUTIONS = 16
-const DEFAULT_BACKGROUND_EXECUTIONS = 4
+const MAX_BACKGROUND_EXECUTIONS = 64
+const DEFAULT_BACKGROUND_EXECUTIONS = 8
 const MIN_COMMAND_RUNTIME_SECONDS = 10
 const MAX_COMMAND_RUNTIME_SECONDS = 7200
+const DEFAULT_COMMAND_RUNTIME_SECONDS = 1800
 const MIN_LABEL_IDLE_MINUTES = 5
 const MAX_LABEL_IDLE_MINUTES = 1440
 const DEFAULT_LABEL_IDLE_MINUTES = 30
@@ -160,9 +162,9 @@ function HostAiPolicy() {
         resolver: zodResolver(policySchema),
         defaultValues: {
             exec_enabled: false,
-            max_concurrent_executions: 4,
+            max_concurrent_executions: DEFAULT_CONCURRENT_EXECUTIONS,
             max_background_executions: DEFAULT_BACKGROUND_EXECUTIONS,
-            max_command_runtime_seconds: 600,
+            max_command_runtime_seconds: DEFAULT_COMMAND_RUNTIME_SECONDS,
             exec_pty_enabled: true,
             interactive_elevation_enabled: false,
             windows_sandbox_label_idle_minutes: DEFAULT_LABEL_IDLE_MINUTES,
@@ -181,11 +183,11 @@ function HostAiPolicy() {
             policyForm.reset({
                 exec_enabled: policyResponse.data.exec_enabled ?? false,
                 max_concurrent_executions:
-                    policyResponse.data.max_concurrent_executions ?? 4,
+                    policyResponse.data.max_concurrent_executions ?? DEFAULT_CONCURRENT_EXECUTIONS,
                 max_background_executions:
                     policyResponse.data.max_background_executions ?? DEFAULT_BACKGROUND_EXECUTIONS,
                 max_command_runtime_seconds:
-                    policyResponse.data.max_command_runtime_seconds ?? 600,
+                    policyResponse.data.max_command_runtime_seconds ?? DEFAULT_COMMAND_RUNTIME_SECONDS,
                 exec_pty_enabled: policyResponse.data.exec_pty_enabled ?? true,
                 interactive_elevation_enabled:
                     policyResponse.data.interactive_elevation_enabled ?? false,
