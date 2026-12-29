@@ -156,6 +156,18 @@ fn parse_args(raw: &str) -> Option<Vec<Value>> {
     serde_json::from_str(&format!("[{raw}]")).ok()
 }
 
+// A model may omit the opening bracket around the rows but still close it.
+// Only regroup JSON arrays here. The normal chart validator checks every cell.
+fn chart_with_missing_rows_opener(raw: &str) -> Option<Vec<Value>> {
+    let mut args = parse_args(raw.trim_end().strip_suffix(']')?)?;
+    if !args.get(4)?.as_array()?.first()?.is_string() {
+        return None;
+    }
+    let rows = args.split_off(4);
+    args.push(Value::Array(rows));
+    Some(args)
+}
+
 fn component(
     name: &str,
     args: &[Value],
@@ -268,7 +280,12 @@ pub(super) fn parse(line: &str, finished: bool, sources: &Sources) -> Option<Vec
             }
             return Some(out);
         };
-        let item = parse_args(&tail[..end])
+        let raw = &tail[..end];
+        let item = parse_args(raw)
+            .or_else(|| match name {
+                "GeneratedChart" => chart_with_missing_rows_opener(raw),
+                _ => None,
+            })
             .and_then(|a| component(name, &a, &out, true, sources))
             .unwrap_or_default();
         out.push(item);

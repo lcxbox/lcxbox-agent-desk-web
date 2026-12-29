@@ -299,7 +299,13 @@ impl Serialize for CompactChatMessage<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
         let msg = self.0;
-        let mut s = serializer.serialize_struct("ChatMessage", 26)?;
+        let mut s = serializer.serialize_struct("ChatMessage", 28)?;
+        if let Some(v) = &msg.display {
+            s.serialize_field("display", v)?;
+        }
+        if let Some(v) = &msg.sample {
+            s.serialize_field("sample", v)?;
+        }
         if let Some(v) = &msg.review_feedback {
             s.serialize_field("review_feedback", v)?;
         }
