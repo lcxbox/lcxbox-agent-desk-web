@@ -70,4 +70,4 @@ Changes apply to the next message; message retries retain the original selection
 
 ## Present data with OpenUI
 
-Ask the agent for the chart you want. Chat supports charts, follow-up buttons and short forms by default. You don’t need to select `openui` again for each follow-up. The agent can load the built-in skill when it needs chart instructions. Plotting numbers you provide requires no device. For device readings, specify the device and metric.
+Ask the agent for the chart you want. Chat supports charts, follow-up buttons and short forms by default. The agent loads the built-in `openui` instructions on demand and can reuse them on follow-ups while they remain in context. You don’t need to select the skill again. Plotting numbers you provide requires no device. For device readings, specify the device and metric.

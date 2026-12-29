@@ -67,7 +67,7 @@ impl Body {
         let source = match usage {
             SkillUse::Bundled(snapshot) => {
                 let info = snapshot.verify()?;
-                if info.name == "openui" || info.disable_model_invocation || !snapshot.body_loaded {
+                if info.disable_model_invocation || !snapshot.body_loaded {
                     return Ok(None);
                 }
                 let mut s = snapshot.clone();
@@ -123,7 +123,15 @@ impl Body {
         let mut messages = match &self.source {
             Source::Bundled(snapshot) => {
                 let name = snapshot.name().ok_or_else(invalid)?;
-                if !catalog.bundled_enabled(name) {
+                // Keep the current input's instructions in sync with its renderer
+                // if the administrator disables OpenUI while it is running.
+                let enabled = if name == "openui" && self.revision == session.input_revision {
+                    crate::openui::supports_display(session)
+                        && session.skills.openui_enabled(self.revision, catalog)
+                } else {
+                    catalog.bundled_enabled(name)
+                };
+                if !enabled {
                     return Ok(None);
                 }
                 let mut current = snapshot.clone();
