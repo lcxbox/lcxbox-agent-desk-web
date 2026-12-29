@@ -120,6 +120,43 @@ fn openui_rendering_defaults_on_and_only_loaded_instructions_survive_disabling()
 }
 
 #[test]
+fn explicit_openui_instructions_are_reusable_until_disabled_for_a_new_input() {
+    let mut session = history_session();
+    let mut catalog = bundled();
+    session.input_revision = 1;
+    session.begin_focus_epoch(1, []).unwrap();
+    session
+        .skills
+        .activate_explicit(
+            1,
+            &[ExplicitSkillInvocation {
+                skill_ref: "bundled/openui".into(),
+                arguments: None,
+            }],
+            &catalog,
+        )
+        .unwrap();
+    let mut message = ChatMessage::text("select", ChatRole::User, "Chart");
+    history::capture_explicit(&session, &mut message, &catalog).unwrap();
+    session.conversation.push(message);
+    let projected = |session: &crate::session::PersistedAgentSession, catalog: &SkillCatalog| {
+        let (_, prepared) =
+            history::prepare(session, catalog, owner_proof(), &destination()).unwrap();
+        prepared
+            .values()
+            .flatten()
+            .filter(|m| m.text.contains("GeneratedChart("))
+            .count()
+    };
+    catalog.disabled_bundled.push("openui".into());
+    assert_eq!(projected(&session, &catalog), 1);
+    session.input_revision += 1;
+    session.skills.reset_for_input(session.input_revision);
+    assert_eq!(projected(&session, &catalog), 0);
+    assert_eq!(projected(&session, &bundled()), 1);
+}
+
+#[test]
 fn discovers_metadata_and_loads_instructions_and_reference_separately() {
     let mut state = SkillState::default();
     let before = state

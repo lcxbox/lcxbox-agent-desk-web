@@ -129,6 +129,95 @@ root = Stack([Metrics("msg1",["cpuPct"])])
 }
 
 #[tokio::test]
+async fn openui_instructions_follow_the_load_receipt_across_inputs_and_restart() {
+    use desk_agent_protocol::display::DisplayKind;
+    let sessions = MemSession::default();
+    let mut seed = PersistedAgentSession::new(
+        "conv",
+        "actor",
+        "device",
+        1,
+        scope(),
+        "2026-11-05T00:00:00Z",
+    );
+    seed.surface = crate::session::AgentSessionSurface::AiAgent;
+    *sessions.inner.borrow_mut() = Some(seed);
+    let mut load = tool_use("chart-syntax", crate::tool_names::SKILL_LOAD);
+    load.tool_calls[0].arguments_json = r#"{"skill_ref":"bundled/openui"}"#.into();
+    let chart = r#"```openui
+root = Stack([GeneratedChart("bar","Top","MB",["Used"],[["A",848],["B",831]])])
+```"#;
+    let model = SkillModel(ScriptModel {
+        turns: RefCell::new([load, answer("Ready"), answer(chart)].into()),
+        requests: Rc::new(RefCell::new(vec![])),
+    });
+    let tools = RecordingTools {
+        calls: Rc::new(RefCell::new(vec![])),
+        reply: "unused".into(),
+    };
+    let clock = || "2026-11-05T00:00:00Z".to_string();
+    let mut sink = Collector(Rc::new(RefCell::new(String::new())));
+    let deps = deps(&sessions, &model, &tools, &[], &clock);
+    run_agent_turn(
+        &deps,
+        claim(),
+        ChatMessage::text("start", ChatRole::User, "Load chart instructions"),
+        &mut sink,
+    )
+    .await
+    .unwrap();
+    let stored = sessions
+        .inner
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .encode_json_for_storage()
+        .unwrap();
+    let mut restored = PersistedAgentSession::decode_json(&stored).unwrap();
+    restored.input_revision += 1;
+    restored
+        .begin_focus_epoch(restored.input_revision, [])
+        .unwrap();
+    *sessions.inner.borrow_mut() = Some(restored);
+    let mut follow = claim();
+    follow.turn_id = "turn-2".into();
+    follow.request_id = Some("next".into());
+    run_agent_turn(
+        &deps,
+        follow,
+        ChatMessage::text("next", ChatRole::User, "Plot the data"),
+        &mut sink,
+    )
+    .await
+    .unwrap();
+    let requests = model.0.requests.borrow();
+    assert_eq!(requests.len(), 3);
+    for request in &requests[1..] {
+        let messages = &request.messages;
+        let receipt = messages
+            .iter()
+            .position(|m| m.tool_call_id.as_deref() == Some("chart-syntax"))
+            .unwrap();
+        let instructions = &messages[receipt + 1];
+        assert_eq!(instructions.role, ChatRole::SystemEvent);
+        assert!(instructions.text.contains("GeneratedChart("));
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|m| m.text.contains("GeneratedChart("))
+                .count(),
+            1
+        );
+    }
+    let saved = sessions.inner.borrow();
+    let saved = saved.as_ref().unwrap();
+    assert!(saved.skills.uses(saved.input_revision).is_empty());
+    let parts =
+        crate::openui::Document::project(saved.conversation.last().unwrap(), &Default::default());
+    assert!(parts.iter().any(|p| p.kind == DisplayKind::Bar));
+}
+
+#[tokio::test]
 async fn native_skill_load_persists_first_party_text_and_only_projects_requested_reference() {
     let sessions = MemSession::default();
     let mut seed = PersistedAgentSession::new(
