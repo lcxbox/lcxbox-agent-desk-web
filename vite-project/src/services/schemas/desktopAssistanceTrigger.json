@@ -1,0 +1,1 @@
+{"type":"string","enum":["initial","change","follow_up"],"x-readme-ref-name":"DesktopAssistanceTrigger"}

@@ -44,6 +44,8 @@ pub mod computer_turn;
 pub mod computer_use;
 pub mod content_safety;
 pub mod data_lineage;
+pub mod desktop_assistance;
+pub mod desktop_observation;
 pub mod diagnose;
 pub mod display;
 pub mod document_conversion;

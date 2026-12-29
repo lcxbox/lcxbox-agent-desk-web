@@ -514,6 +514,12 @@ async fn maintain_proxy_connection_inner(
     let mut agent_capability_reconcile = tokio::time::interval(Duration::from_secs(2));
     agent_capability_reconcile.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut ai_policy_changes = router_ctx.settings_coordinator.subscribe_ai_policy();
+    let mut observation_policy_changes = router_ctx
+        .settings_coordinator
+        .subscribe_desktop_observation_policy();
+    let mut observation_revocations = router_ctx
+        .worker_mgr
+        .subscribe_desktop_observation_revocations();
     let mut loop_outcome: Option<ProxyConnectionOutcome> = None;
     let mut credential_expired = false;
 
@@ -961,6 +967,44 @@ async fn maintain_proxy_connection_inner(
                         let _ = sink.send(awc::ws::Message::Close(None)).await;
                         break;
                     }
+                }
+
+                Ok(()) = observation_policy_changes.changed() => {
+                    let allowed = {
+                        let current = settings.read().await;
+                        current.ai_agent.enabled
+                            && current.collection_policy.allow_screen
+                            && current.computer_use.observation_enabled()
+                            && current.computer_use.allowed_application_paths.is_empty()
+                    };
+                    if !allowed {
+                        signaling_router::emit_desktop_observation_revocation_to_central(
+                            router_ctx,
+                            &identity_ref,
+                            desk_agent_protocol::desktop_observation::DesktopObservationRevokeReason::PolicyRevoked,
+                            None,
+                            None,
+                        )
+                        .await;
+                    }
+                }
+
+                revoked = observation_revocations.recv() => {
+                    let reason = match revoked {
+                        Ok(reason) => reason,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            desk_agent_protocol::desktop_observation::DesktopObservationRevokeReason::MediaPaused
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    };
+                    signaling_router::emit_desktop_observation_revocation_to_central(
+                        router_ctx,
+                        &identity_ref,
+                        reason,
+                        None,
+                        None,
+                    )
+                    .await;
                 }
 
                 // Manager / support upstreams only: tear the connection down when the

@@ -1,6 +1,7 @@
 import { useDeskFileUpload } from './use-desk-file-upload';
 import { AiAgentWorkspace } from "./ai-agent-page"
 import { DeskAgentPanel } from "./desk-agent-panel"
+import { DesktopAssistancePanel } from "./desktop-assistance/DesktopAssistancePanel"
 import { hasAiAgentBrowserEntry, type AiAgentFeatureProfile } from "./ai-agent-features"
 import { useQueryServerInfo } from "@/services/hooks/systemController/useQueryServerInfo"
 import { isAiAgentEnabled } from "./ai-agent-switch"
@@ -177,6 +178,7 @@ export default function DeskSession({
     const navigate = useNavigate()
     const [agentOpen, setAgentOpen] = useState(false)
     const [agentMounted, setAgentMounted] = useState(false)
+    const [agentTab, setAgentTab] = useState<'agent' | 'assist'>('agent')
     const agentConnection = target.connection
     const { t } = useTranslation()
     const { toast } = useToast()
@@ -212,7 +214,7 @@ export default function DeskSession({
         timer: null as number | null,
     });
 
-    const { isConnected, lastCloseCode, fatalVersionError, subscribe, sendMessage, sendTracked, cancelQueued, cancelQueuedScope } = useDeskSignaling({ usePrepared: true })
+    const { isConnected, controllerConnectionId, lastCloseCode, fatalVersionError, subscribe, sendMessage, sendTracked, cancelQueued, cancelQueuedScope } = useDeskSignaling({ usePrepared: true })
 
     // Restriction state derived from the redeemed grant (if any) for this target.
     const restricted = useRestrictedSession(deskId);
@@ -2215,12 +2217,40 @@ export default function DeskSession({
                         {agentAvailable && agentMounted && deskId && agentConnection && agentFeatureProfile && (
                             <DeskAgentPanel open={agentOpen}
                                 onClose={() => setAgentOpen(false)} onFocus={releaseAllInputs}>
-                                <AiAgentWorkspace key={deskId}
-                                    deskId={deskId}
-                                    stableDeviceId={agentConnection.device_id ?? ''}
-                                    featureProfile={agentFeatureProfile}
-                                    agentEnabled={true}
+                                <div className="mb-2 flex shrink-0 gap-1 border-b pb-2">
+                                    <Button type="button" size="sm"
+                                        variant={agentTab === 'agent' ? 'secondary' : 'ghost'}
+                                        onClick={() => setAgentTab('agent')}>
+                                        {t('pages.aiAgent.title')}
+                                    </Button>
+                                    <Button type="button" size="sm"
+                                        variant={agentTab === 'assist' ? 'secondary' : 'ghost'}
+                                        onClick={() => setAgentTab('assist')}>
+                                        {t('pages.desktopAssist.tab')}
+                                    </Button>
+                                </div>
+                                <div className={agentTab === 'agent' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+                                    <AiAgentWorkspace key={deskId}
+                                        deskId={deskId}
+                                        stableDeviceId={agentConnection.device_id ?? ''}
+                                        featureProfile={agentFeatureProfile}
+                                        agentEnabled={true}
                                     />
+                                </div>
+                                {agentTab === 'assist' && (
+                                    <DesktopAssistancePanel
+                                        active={agentOpen && agentTab === 'assist'}
+                                        deviceId={agentConnection.device_id ?? ''}
+                                        controllerConnectionId={controllerConnectionId}
+                                        connectionEpoch={initData?.connection_epoch ?? null}
+                                        videoRef={videoRef}
+                                        remoteStream={remoteStream}
+                                        isConnected={isConnected}
+                                        isRtcConnected={isRTCConnected}
+                                        remoteMicActive={microphone.isMicActive}
+                                        orgId={orgId}
+                                    />
+                                )}
                             </DeskAgentPanel>
                         )}
 

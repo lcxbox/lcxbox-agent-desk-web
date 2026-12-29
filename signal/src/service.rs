@@ -194,6 +194,11 @@ pub async fn handle_signaling(
         .with_binary_frame_observer(crate::exec_pty_carrier::global_exec_pty_carriers())
         .with_exec_state_reply_observer(exec_state_reply_observer)
         .with_remote_tool_observer(remote_tool_observer)
+        .with_desktop_observation_observer(std::sync::Arc::new(
+            crate::desktop_assistance::SignalDesktopObservationObserver::new(
+                crate::desktop_assistance::global_desktop_assistance(),
+            ),
+        ))
         .with_computer_action_observer(computer_action_observer)
         .with_file_recovery_observer(desk_signal_facade::service::file_recovery::global_hub())
         .with_remote_access_admission_authorizer(remote_access_control.clone())

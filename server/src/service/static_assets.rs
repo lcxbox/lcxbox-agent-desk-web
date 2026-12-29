@@ -26,6 +26,10 @@ pub(crate) fn files(root: PathBuf, config: PathBuf) -> actix_files::Files {
         })
 }
 
+pub(crate) fn is_vad_asset_path(path: &str) -> bool {
+    path == "/vad" || path.starts_with("/vad/")
+}
+
 pub(crate) fn open_index(path: &Path, config: &Path) -> io::Result<actix_files::NamedFile> {
     actix_files::NamedFile::open(inside(
         path.parent().ok_or(io::ErrorKind::NotFound)?,
@@ -60,5 +64,14 @@ mod tests {
             assert!(!response.status().is_success());
         }
         assert!(open_index(&root.join("index.html"), &secret).is_err());
+    }
+
+    #[test]
+    fn vad_asset_prefix_never_falls_back_to_spa_index() {
+        assert!(is_vad_asset_path("/vad"));
+        assert!(is_vad_asset_path("/vad/"));
+        assert!(is_vad_asset_path("/vad/0.0.31-1.22.0/silero_vad_v5.onnx"));
+        assert!(!is_vad_asset_path("/vad-debug"));
+        assert!(!is_vad_asset_path("/desk/123"));
     }
 }

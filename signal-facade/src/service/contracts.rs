@@ -61,7 +61,8 @@ pub fn signaling_role(t: SignalingType) -> SignalingRole {
         | SignalingType::SealInputSnapshot
         | SignalingType::QueryInputSnapshot
         | SignalingType::ManageFileRecovery
-        | SignalingType::StageComputerActionPayload => Request,
+        | SignalingType::StageComputerActionPayload
+        | SignalingType::VerifyDesktopObservation => Request,
 
         SignalingType::HeartbeatAcknowledged
         | SignalingType::ConnectionsFetched
@@ -104,7 +105,8 @@ pub fn signaling_role(t: SignalingType) -> SignalingRole {
         | SignalingType::InputSnapshotSealed
         | SignalingType::InputSnapshotQueried
         | SignalingType::FileRecoveryManaged
-        | SignalingType::ComputerActionPayloadStaged => Response,
+        | SignalingType::ComputerActionPayloadStaged
+        | SignalingType::DesktopObservationVerified => Response,
 
         SignalingType::RevokeSupportCode
         | SignalingType::RevokeAccessGrant
@@ -131,7 +133,8 @@ pub fn signaling_role(t: SignalingType) -> SignalingRole {
         | SignalingType::DesktopReady
         | SignalingType::ExecutionProgressUpdated
         | SignalingType::AiAgentProgressChanged
-        | SignalingType::ComputerUseReadinessUpdated => Notification,
+        | SignalingType::ComputerUseReadinessUpdated
+        | SignalingType::DesktopObservationStateChanged => Notification,
 
         SignalingType::Offer | SignalingType::Answer | SignalingType::IceCandidate => WebRtc,
         SignalingType::Error | SignalingType::Unknown => Meta,
@@ -180,6 +183,7 @@ pub fn response_type_for_request(t: SignalingType) -> Option<SignalingType> {
         }
         SignalingType::QueryComputerActionTurn => SignalingType::ComputerActionTurnStatus,
         SignalingType::StageComputerActionPayload => SignalingType::ComputerActionPayloadStaged,
+        SignalingType::VerifyDesktopObservation => SignalingType::DesktopObservationVerified,
         SignalingType::AskAiAgent => SignalingType::AiAgentUpdated,
         SignalingType::GetAiAgentCapabilities => SignalingType::AiAgentCapabilitiesUpdated,
         SignalingType::UpdateAiAgentContext => SignalingType::AiAgentContextUpdated,
@@ -236,6 +240,7 @@ pub fn response_types_for_request(t: SignalingType) -> &'static [SignalingType] 
         RequestDocumentPreviewPage => &[DocumentPreviewPageUpdated],
         QueryComputerActionTurn => &[ComputerActionTurnStatus],
         StageComputerActionPayload => &[ComputerActionPayloadStaged],
+        VerifyDesktopObservation => &[DesktopObservationVerified],
         _ => &[],
     }
 }
@@ -669,6 +674,25 @@ pub trait ComputerUseReadinessObserver: Send + Sync {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>>;
 }
 
+// ====== DesktopObservationObserver trait ======
+
+/// Consumes host-internal desktop observation verification responses and active
+/// revocation notifications from an authenticated device connection. Never
+/// relayed to browsers or other peers.
+pub trait DesktopObservationObserver: Send + Sync {
+    fn on_desktop_observation_verified<'a>(
+        &'a self,
+        source: &'a ConnectionState,
+        model: &'a SignalingModel,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>>;
+
+    fn on_desktop_observation_state_changed<'a>(
+        &'a self,
+        source: &'a ConnectionState,
+        model: &'a SignalingModel,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>>;
+}
+
 // ====== ForwardLifecycleObserver trait ======
 
 /// Observes a signaling frame only after it has been delivered to its target.
@@ -745,6 +769,8 @@ pub(crate) fn remote_access_frame_requires_unlocked(t: SignalingType) -> bool {
             | SignalingType::EdgeExecutionCompleted
             | SignalingType::ExecutionStateReported
             | SignalingType::RemoteToolOutputUpdated
+            | SignalingType::DesktopObservationVerified
+            | SignalingType::DesktopObservationStateChanged
             | SignalingType::SyncCommandTemplates
             | SignalingType::SyncCommandBlocklist
             | SignalingType::Error

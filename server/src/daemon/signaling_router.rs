@@ -104,6 +104,7 @@ use crate::model::settings::SharedSettings;
 
 mod access_policy;
 mod agent_protocol;
+mod desktop_observation;
 mod desktop_settings;
 mod edge_exec;
 mod exec_lifecycle;
@@ -114,6 +115,11 @@ mod manager_terminal;
 use access_policy::*;
 pub(crate) use agent_protocol::send_exec_preview;
 use agent_protocol::*;
+use desktop_observation::*;
+pub(crate) use desktop_observation::{
+    emit_revocation_to_all as emit_desktop_observation_revocation,
+    emit_revocation_to_central as emit_desktop_observation_revocation_to_central,
+};
 use desktop_settings::*;
 pub use desktop_settings::{compute_desired_with_active, update_exclusive_after_control_change};
 use edge_exec::*;
@@ -217,7 +223,10 @@ pub fn classify(signaling_type: SignalingType) -> RouteOwnership {
         | SignalingType::ComputerUseReadinessUpdated
         | SignalingType::InputSnapshotPrepared | SignalingType::InputSnapshotSealed | SignalingType::InputSnapshotQueried | SignalingType::FileRecoveryManaged
         | SignalingType::QueryComputerActionTurn
-        | SignalingType::ComputerActionTurnStatus => RouteOwnership::Daemon,
+        | SignalingType::ComputerActionTurnStatus
+        | SignalingType::VerifyDesktopObservation
+        | SignalingType::DesktopObservationVerified
+        | SignalingType::DesktopObservationStateChanged => RouteOwnership::Daemon,
 
         // Browser → daemon media control. This is a local bounded restart of
         // the already-negotiated pipeline and never enters the worker's generic
@@ -1137,6 +1146,11 @@ pub async fn route(model: &SignalingModel, ctx: &RouterContext) -> Result<(), Ro
             Ok(())
         }
         SignalingType::CloseRemoteSession => {
+            let from_conn = model.from_connection_id.clone();
+            let epoch = model
+                .get_data::<desk_signal_facade::model::remote_session::CloseRemoteSessionPayload>()
+                .ok()
+                .map(|p| p.connection_epoch);
             pc_manager::handle_close_remote_session(
                 &ctx.pc_registry,
                 &ctx.worker_mgr,
@@ -1144,9 +1158,17 @@ pub async fn route(model: &SignalingModel, ctx: &RouterContext) -> Result<(), Ro
                 model,
             )
             .await?;
+            emit_desktop_observation_revocation(
+                ctx,
+                desk_agent_protocol::desktop_observation::DesktopObservationRevokeReason::SessionClosed,
+                from_conn,
+                epoch,
+            )
+            .await;
             Ok(())
         }
         SignalingType::ConnectionRemoved => {
+            let from_conn = model.from_connection_id.clone();
             pc_manager::handle_connection_removed(
                 &ctx.pc_registry,
                 &ctx.worker_mgr,
@@ -1154,6 +1176,13 @@ pub async fn route(model: &SignalingModel, ctx: &RouterContext) -> Result<(), Ro
                 model,
             )
             .await?;
+            emit_desktop_observation_revocation(
+                ctx,
+                desk_agent_protocol::desktop_observation::DesktopObservationRevokeReason::SessionClosed,
+                from_conn,
+                None,
+            )
+            .await;
             Ok(())
         }
         SignalingType::RequireControl => {
@@ -1352,6 +1381,11 @@ pub async fn route(model: &SignalingModel, ctx: &RouterContext) -> Result<(), Ro
         SignalingType::UpdateAiAgentSettings => {
             handle_ai_agent_settings_update_inbound(ctx, model).await
         }
+        SignalingType::VerifyDesktopObservation => {
+            handle_verify_desktop_observation_inbound(ctx, model).await
+        }
+        SignalingType::DesktopObservationVerified
+        | SignalingType::DesktopObservationStateChanged => Ok(()),
         SignalingType::SelectAiAgentSession => {
             handle_select_ai_agent_session(ctx, model)
         }
@@ -1509,6 +1543,8 @@ async fn handle_ai_agent_settings_update_inbound(
         )
         .await?;
     let current = gate.snapshot();
+    // Policy revocation is emitted by `connection_loop` via `observation_policy_changes`
+    // when `settings_coordinator` commits the new `ai_agent` snapshot.
     log::info!(
         "[ai-agent] applied trusted central settings update: revision={}, enabled={}",
         current.revision,

@@ -245,6 +245,12 @@ pub async fn run_local_api(
                         let config = index_config.clone();
                         let path = default_path.clone().join("index.html");
                         async move {
+                            if crate::service::static_assets::is_vad_asset_path(http_req.path()) {
+                                return Ok(ServiceResponse::new(
+                                    http_req,
+                                    actix_web::HttpResponse::NotFound().body("404 Not Found"),
+                                ));
+                            }
                             match crate::service::static_assets::open_index(&path, &config) {
                                 Ok(file) => {
                                     let resp = file.into_response(&http_req);

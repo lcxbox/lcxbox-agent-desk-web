@@ -323,6 +323,7 @@ pub fn configure_api_surface(
     if opts.include_signaling {
         cfg.service(open_signaling_handle)
             .service(open_exec_pty_carrier)
+            .service(desk_signal::controller::desktop_assistance::desktop_assistance_tts_ws)
             .service(redeem_code);
     }
 
@@ -358,6 +359,15 @@ pub fn configure_api_surface(
                         .service(desk_signal::controller::ai_agent_session::save_ai_agent_issue_subscription)
                         .service(desk_signal::controller::ai_agent_session::set_ai_agent_issue_subscription_enabled)
                         .service(desk_signal::controller::ai_agent_session::list_ai_agent_main_requests)
+                        .service(desk_signal::controller::desktop_assistance::get_desktop_assistance_capabilities)
+                        .service(desk_signal::controller::desktop_assistance::start_desktop_assistance)
+                        .service(desk_signal::controller::desktop_assistance::renew_desktop_assistance)
+                        .service(desk_signal::controller::desktop_assistance::stop_desktop_assistance)
+                        .service(desk_signal::controller::desktop_assistance::submit_desktop_assistance_frame)
+                        .service(desk_signal::controller::desktop_assistance::transcribe_desktop_assistance_audio)
+                        .service(desk_signal::controller::desktop_assistance::cancel_desktop_assistance_tts)
+                        .service(desk_signal::controller::desktop_assistance::get_speech_gateway)
+                        .service(desk_signal::controller::desktop_assistance::update_speech_gateway)
                         .service(desk_signal::controller::ai_agent_session::cancel_ai_agent_main_request)
                         .service(desk_signal::controller::ai_agent_session::steer_ai_agent_main_request)
                         .service(desk_signal::controller::ai_agent_session::resume_ai_agent_main_requests)
@@ -1293,6 +1303,12 @@ pub async fn run_with_hub(
                             http_req.path()
                         );
                         async move {
+                            if crate::service::static_assets::is_vad_asset_path(http_req.path()) {
+                                return Ok(ServiceResponse::new(
+                                    http_req,
+                                    actix_web::HttpResponse::NotFound().body("404 Not Found"),
+                                ));
+                            }
                             let response =
                                 crate::service::static_assets::open_index(&path,&config)?.into_response(&http_req);
                             Ok(ServiceResponse::new(http_req, response))

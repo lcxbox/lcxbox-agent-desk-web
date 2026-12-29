@@ -527,6 +527,18 @@ pub enum SignalingType {
     QueryInputSnapshot = 660,
     #[wincode(tag = 661)]
     InputSnapshotQueried = 661,
+    /// Trusted central host → device daemon only (`ServerInternal`): verify one
+    /// live remote-desktop session still permits desktop observation.
+    #[wincode(tag = 662)]
+    VerifyDesktopObservation = 662,
+    /// Device daemon → central host only: reply to [`Self::VerifyDesktopObservation`]
+    /// carrying either allowed or a closed deny reason.
+    #[wincode(tag = 663)]
+    DesktopObservationVerified = 663,
+    /// Device daemon → central host only: active revocation when the session closes,
+    /// media pauses, secure desktop activates, video source changes, or policy withdraws.
+    #[wincode(tag = 664)]
+    DesktopObservationStateChanged = 664,
     /// Error
     #[wincode(tag = -1)]
     Error = -1,

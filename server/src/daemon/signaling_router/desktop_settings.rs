@@ -1779,8 +1779,21 @@ pub(super) async fn handle_apply_remote_session_settings_inbound(
             }
             drop(coordinator);
             let host_settings = pc.host_settings.clone();
-            pc.host_settings = baseline.merge_into_host_settings(&host_settings);
+            let updated_host_settings = baseline.merge_into_host_settings(&host_settings);
+            let video_source_changed =
+                updated_host_settings.video_device_name != host_settings.video_device_name;
+            let epoch = pc.connection_epoch.clone();
+            pc.host_settings = updated_host_settings;
             drop(pc);
+            if video_ok && video_source_changed {
+                super::emit_desktop_observation_revocation(
+                    ctx,
+                    desk_agent_protocol::desktop_observation::DesktopObservationRevokeReason::VideoSourceChanged,
+                    Some(connection_id.to_string()),
+                    Some(epoch),
+                )
+                .await;
+            }
 
             // Any video group command carries the user's baseline quality. Preserve a
             // still-valid adaptive override by replaying it after the group reaches its

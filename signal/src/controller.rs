@@ -7,6 +7,7 @@ pub mod approval_model_provider;
 pub mod automation_policy;
 pub mod connection;
 pub mod context_management;
+pub mod desktop_assistance;
 pub mod device_code;
 pub mod device_code_settings;
 pub mod exec_pty;

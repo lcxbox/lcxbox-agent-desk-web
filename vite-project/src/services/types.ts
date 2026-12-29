@@ -7511,6 +7511,25 @@ export type CacheSummary = {
     zero_input: number;
 };
 
+export type CancelDesktopAssistanceTtsRequest = {
+    /**
+     * @type string
+    */
+    observation_id: string;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    play_generation: number;
+};
+
+export type CancelDesktopAssistanceTtsResponse = {
+    /**
+     * @type boolean
+    */
+    cancelled: boolean;
+};
+
 export type CancelWaylandRequest = {
     /**
      * @minLength 0
@@ -8530,6 +8549,12 @@ export const deskErrorCodeEnum = {
     TWO_FACTOR_SETUP_EXPIRED: 133,
     AI_DEVICE_UPLOAD_UNAVAILABLE: 134,
     AI_CONTENT_SAFETY_NOT_CONFIGURED: 135,
+    DESKTOP_ASSISTANCE_UNAVAILABLE: 136,
+    DESKTOP_ASSISTANCE_SESSION_EXPIRED: 137,
+    DESKTOP_ASSISTANCE_RATE_LIMITED: 138,
+    SPEECH_GATEWAY_UNAVAILABLE: 139,
+    SPEECH_BILLING_UNCONFIGURED: 140,
+    SPEECH_CALL_OUTCOME_UNKNOWN: 141,
     ACTION_NEED_RETRY: 1001,
     REMOTE_DESK_OFFLINE: 10003,
     TIMEOUT: 10004,
@@ -8801,6 +8826,185 @@ export type DeskSettings = {
      * @default null
     */
     x264_encoder?: (null | X264EncoderSettings);
+};
+
+export type DesktopAssistanceAsrRequest = {
+    /**
+     * @type string,null
+    */
+    filename?: string | null;
+    /**
+     * @type string,null
+    */
+    observation_id?: string | null;
+    /**
+     * @type string
+    */
+    wav_base64: string;
+};
+
+export type DesktopAssistanceCapabilities = {
+    /**
+     * @type boolean
+    */
+    asr_available: boolean;
+    /**
+     * @type string,null
+    */
+    asr_unavailable_reason?: string | null;
+    /**
+     * @type boolean
+    */
+    available: boolean;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    lease_renew_secs: number;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    lease_ttl_secs: number;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    max_duration_secs: number;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    max_images: number;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    min_image_interval_secs: number;
+    /**
+     * @type boolean
+    */
+    tts_available: boolean;
+    /**
+     * @type string,null
+    */
+    tts_unavailable_reason?: string | null;
+    /**
+     * @type string,null
+    */
+    unavailable_reason?: string | null;
+    /**
+     * @type boolean
+    */
+    vision_available: boolean;
+};
+
+export const desktopAssistanceModeEnum = {
+    ask_once: "ask_once",
+    continuous_observe: "continuous_observe"
+} as const;
+
+export type DesktopAssistanceModeEnumKey = (typeof desktopAssistanceModeEnum)[keyof typeof desktopAssistanceModeEnum];
+
+export type DesktopAssistanceMode = DesktopAssistanceModeEnumKey;
+
+export const desktopAssistanceStatusEnum = {
+    active: "active",
+    completed: "completed",
+    stopped: "stopped",
+    expired: "expired",
+    revoked: "revoked"
+} as const;
+
+export type DesktopAssistanceStatusEnumKey = (typeof desktopAssistanceStatusEnum)[keyof typeof desktopAssistanceStatusEnum];
+
+export type DesktopAssistanceStatus = DesktopAssistanceStatusEnumKey;
+
+export type DesktopAssistanceSessionView = {
+    /**
+     * @type string
+    */
+    device_id: string;
+    /**
+     * @type integer, int64
+    */
+    expires_at_unix_ms: number;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    input_version: number;
+    /**
+     * @type string,null
+    */
+    last_answer_id?: string | null;
+    /**
+     * @type string,null
+    */
+    last_answer_text?: string | null;
+    /**
+     * @type string
+    */
+    mode: DesktopAssistanceMode;
+    /**
+     * @type string
+    */
+    observation_id: string;
+    /**
+     * @type string
+    */
+    prompt: string;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    remaining_images: number;
+    /**
+     * @type string
+    */
+    status: DesktopAssistanceStatus;
+    /**
+     * @type string,null
+    */
+    video_source_key?: string | null;
+};
+
+export const desktopAssistanceTriggerEnum = {
+    initial: "initial",
+    change: "change",
+    follow_up: "follow_up"
+} as const;
+
+export type DesktopAssistanceTriggerEnumKey = (typeof desktopAssistanceTriggerEnum)[keyof typeof desktopAssistanceTriggerEnum];
+
+export type DesktopAssistanceTrigger = DesktopAssistanceTriggerEnumKey;
+
+export type DesktopAssistanceUtteranceResponse = {
+    /**
+     * @type boolean
+    */
+    allow_auto_submit: boolean;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    duration_ms: number;
+    /**
+     * @type boolean
+    */
+    empty: boolean;
+    /**
+     * @type boolean
+    */
+    suspected_echo: boolean;
+    /**
+     * @type string
+    */
+    text: string;
+    /**
+     * @type string
+    */
+    utterance_id: string;
 };
 
 export type DesktopPatch = {
@@ -14612,6 +14816,21 @@ export type RemoteSignalingLinkStatus = {
     message?: string | null;
 };
 
+export type RenewDesktopAssistanceRequest = {
+    /**
+     * @type string
+    */
+    connection_epoch: string;
+    /**
+     * @type string
+    */
+    controller_connection_id: string;
+    /**
+     * @type string
+    */
+    observation_id: string;
+};
+
 /**
  * @description RequestRemoteModel is used to request remote access.\nweb browser -> signaling server -> desk server
 */
@@ -16752,6 +16971,30 @@ export type RestResponseBundledSkillList = {
     success: boolean;
 };
 
+export type RestResponseCancelDesktopAssistanceTtsResponse = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type boolean
+        */
+        cancelled: boolean;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
 export type RestResponseCapabilityGrantDto = {
     /**
      * @type integer, int32
@@ -17226,6 +17469,190 @@ export type RestResponseDeleteAiAgentSessionResponse = {
          * @type boolean
         */
         deleted: boolean;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
+export type RestResponseDesktopAssistanceCapabilities = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type boolean
+        */
+        asr_available: boolean;
+        /**
+         * @type string,null
+        */
+        asr_unavailable_reason?: string | null;
+        /**
+         * @type boolean
+        */
+        available: boolean;
+        /**
+         * @minLength 0
+         * @type integer, int32
+        */
+        lease_renew_secs: number;
+        /**
+         * @minLength 0
+         * @type integer, int32
+        */
+        lease_ttl_secs: number;
+        /**
+         * @minLength 0
+         * @type integer, int32
+        */
+        max_duration_secs: number;
+        /**
+         * @minLength 0
+         * @type integer, int32
+        */
+        max_images: number;
+        /**
+         * @minLength 0
+         * @type integer, int32
+        */
+        min_image_interval_secs: number;
+        /**
+         * @type boolean
+        */
+        tts_available: boolean;
+        /**
+         * @type string,null
+        */
+        tts_unavailable_reason?: string | null;
+        /**
+         * @type string,null
+        */
+        unavailable_reason?: string | null;
+        /**
+         * @type boolean
+        */
+        vision_available: boolean;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
+export type RestResponseDesktopAssistanceSessionView = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type string
+        */
+        device_id: string;
+        /**
+         * @type integer, int64
+        */
+        expires_at_unix_ms: number;
+        /**
+         * @minLength 0
+         * @type integer, int64
+        */
+        input_version: number;
+        /**
+         * @type string,null
+        */
+        last_answer_id?: string | null;
+        /**
+         * @type string,null
+        */
+        last_answer_text?: string | null;
+        /**
+         * @type string
+        */
+        mode: DesktopAssistanceMode;
+        /**
+         * @type string
+        */
+        observation_id: string;
+        /**
+         * @type string
+        */
+        prompt: string;
+        /**
+         * @minLength 0
+         * @type integer, int32
+        */
+        remaining_images: number;
+        /**
+         * @type string
+        */
+        status: DesktopAssistanceStatus;
+        /**
+         * @type string,null
+        */
+        video_source_key?: string | null;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
+export type RestResponseDesktopAssistanceUtteranceResponse = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type boolean
+        */
+        allow_auto_submit: boolean;
+        /**
+         * @minLength 0
+         * @type integer, int64
+        */
+        duration_ms: number;
+        /**
+         * @type boolean
+        */
+        empty: boolean;
+        /**
+         * @type boolean
+        */
+        suspected_echo: boolean;
+        /**
+         * @type string
+        */
+        text: string;
+        /**
+         * @type string
+        */
+        utterance_id: string;
     };
     /**
      * @type string,null
@@ -20282,6 +20709,108 @@ export type RestResponseSkillVersionView = {
     success: boolean;
 };
 
+export type RestResponseSpeechGatewayPublic = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @description Public DTO returned to clients. Never contains `api_key`.
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type boolean
+        */
+        api_key_set: boolean;
+        /**
+         * @type boolean
+        */
+        asr_available: boolean;
+        /**
+         * @type boolean
+        */
+        asr_enabled: boolean;
+        /**
+         * @type string,null
+        */
+        base_url?: string | null;
+        /**
+         * @type string
+        */
+        configuration_revision: string;
+        /**
+         * @type string
+        */
+        connection_revision: string;
+        /**
+         * @type boolean
+        */
+        enabled: boolean;
+        /**
+         * @minLength 0
+         * @type integer, int32
+        */
+        request_timeout_ms: number;
+        /**
+         * @type string,null
+        */
+        speech_wire_protocol?: string | null;
+        /**
+         * @type boolean
+        */
+        tts_available: boolean;
+        /**
+         * @type boolean
+        */
+        tts_enabled: boolean;
+        /**
+         * @type string,null
+        */
+        unavailable_reason?: string | null;
+        /**
+         * @type string,null
+        */
+        voice?: string | null;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
+export type RestResponseStopDesktopAssistanceResponse = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type string
+        */
+        observation_id: string;
+        /**
+         * @type string
+        */
+        status: DesktopAssistanceStatus;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
 export type RestResponseString = {
     /**
      * @type integer, int32
@@ -20345,6 +20874,61 @@ export type RestResponseSubAgentPolicy = {
          * @type integer, int32
         */
         schemaVersion: number;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
+export type RestResponseSubmitDesktopAssistanceFrameResponse = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type string
+        */
+        answer_id: string;
+        /**
+         * @type string
+        */
+        answer_text: string;
+        /**
+         * @type boolean
+        */
+        completed: boolean;
+        /**
+         * @minLength 0
+         * @type integer, int64
+        */
+        input_version: number;
+        /**
+         * @type string
+        */
+        observation_id: string;
+        /**
+         * @minLength 0
+         * @type integer, int64
+        */
+        play_generation: number;
+        /**
+         * @minLength 0
+         * @type integer, int32
+        */
+        remaining_images: number;
+        /**
+         * @type boolean
+        */
+        tts_available: boolean;
     };
     /**
      * @type string,null
@@ -23509,6 +24093,169 @@ export type SkillVersionView = {
     skillMd: string;
 };
 
+/**
+ * @description Public DTO returned to clients. Never contains `api_key`.
+*/
+export type SpeechGatewayPublic = {
+    /**
+     * @type boolean
+    */
+    api_key_set: boolean;
+    /**
+     * @type boolean
+    */
+    asr_available: boolean;
+    /**
+     * @type boolean
+    */
+    asr_enabled: boolean;
+    /**
+     * @type string,null
+    */
+    base_url?: string | null;
+    /**
+     * @type string
+    */
+    configuration_revision: string;
+    /**
+     * @type string
+    */
+    connection_revision: string;
+    /**
+     * @type boolean
+    */
+    enabled: boolean;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    request_timeout_ms: number;
+    /**
+     * @type string,null
+    */
+    speech_wire_protocol?: string | null;
+    /**
+     * @type boolean
+    */
+    tts_available: boolean;
+    /**
+     * @type boolean
+    */
+    tts_enabled: boolean;
+    /**
+     * @type string,null
+    */
+    unavailable_reason?: string | null;
+    /**
+     * @type string,null
+    */
+    voice?: string | null;
+};
+
+/**
+ * @description Write DTO for updating speech gateway configuration with CAS revisions.
+*/
+export type SpeechGatewayUpdate = {
+    /**
+     * @description Write-only: absent keeps current key, empty clears it, non-empty replaces it.
+     * @type string,null
+    */
+    api_key?: string | null;
+    /**
+     * @type boolean,null
+    */
+    asr_enabled?: boolean | null;
+    /**
+     * @type string,null
+    */
+    base_url?: string | null;
+    /**
+     * @type boolean,null
+    */
+    enabled?: boolean | null;
+    /**
+     * @type string
+    */
+    expected_configuration_revision: string;
+    /**
+     * @type string
+    */
+    expected_connection_revision: string;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    request_timeout_ms?: number | null;
+    /**
+     * @type string,null
+    */
+    speech_wire_protocol?: string | null;
+    /**
+     * @type boolean,null
+    */
+    tts_enabled?: boolean | null;
+    /**
+     * @description Absent keeps current voice, empty clears it, non-empty replaces it.
+     * @type string,null
+    */
+    voice?: string | null;
+};
+
+export type StartDesktopAssistanceRequest = {
+    /**
+     * @type string
+    */
+    connection_epoch: string;
+    /**
+     * @type string
+    */
+    controller_connection_id: string;
+    /**
+     * @description Device identifier (`device_id` string for both Manager and OSS signal).
+     * @type string
+    */
+    device_id: string;
+    /**
+     * @minLength 0
+     * @type integer | undefined, int64
+    */
+    input_version?: number;
+    /**
+     * @type string
+    */
+    mode: DesktopAssistanceMode;
+    /**
+     * @type string
+    */
+    prompt: string;
+    /**
+     * @type string,null
+    */
+    utterance_id?: string | null;
+};
+
+export type StopDesktopAssistanceRequest = {
+    /**
+     * @type string
+    */
+    observation_id: string;
+    /**
+     * @type string,null
+    */
+    reason?: string | null;
+};
+
+export type StopDesktopAssistanceResponse = {
+    /**
+     * @type string
+    */
+    observation_id: string;
+    /**
+     * @type string
+    */
+    status: DesktopAssistanceStatus;
+};
+
 export type SubAgentPolicy = {
     /**
      * @type object
@@ -23524,6 +24271,96 @@ export type SubAgentPolicy = {
      * @type integer, int32
     */
     schemaVersion: number;
+};
+
+export type SubmitDesktopAssistanceFrameRequest = {
+    /**
+     * @type string
+    */
+    connection_epoch: string;
+    /**
+     * @type string
+    */
+    controller_connection_id: string;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    frame_seq: number;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    height: number;
+    /**
+     * @description Raw JPEG bytes encoded as standard base64 (no `data:` prefix required, though stripped if present).
+     * @type string
+    */
+    image_base64_jpeg: string;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    input_version: number;
+    /**
+     * @type string
+    */
+    observation_id: string;
+    /**
+     * @type string,null
+    */
+    prompt_override?: string | null;
+    /**
+     * @type string
+    */
+    trigger: DesktopAssistanceTrigger;
+    /**
+     * @type string,null
+    */
+    utterance_id?: string | null;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    width: number;
+};
+
+export type SubmitDesktopAssistanceFrameResponse = {
+    /**
+     * @type string
+    */
+    answer_id: string;
+    /**
+     * @type string
+    */
+    answer_text: string;
+    /**
+     * @type boolean
+    */
+    completed: boolean;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    input_version: number;
+    /**
+     * @type string
+    */
+    observation_id: string;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    play_generation: number;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    remaining_images: number;
+    /**
+     * @type boolean
+    */
+    tts_available: boolean;
 };
 
 export type SupportSessionStatus = {
@@ -26249,6 +27086,99 @@ export type ListTerminalQuery = {
     Response: ListTerminal200;
     PathParams: ListTerminalPathParams;
     QueryParams: ListTerminalQueryParams;
+    Errors: any;
+};
+
+export type TranscribeDesktopAssistanceAudio200 = RestResponseDesktopAssistanceUtteranceResponse;
+
+export type TranscribeDesktopAssistanceAudioMutationRequest = DesktopAssistanceAsrRequest;
+
+export type TranscribeDesktopAssistanceAudioMutationResponse = TranscribeDesktopAssistanceAudio200;
+
+export type TranscribeDesktopAssistanceAudioMutation = {
+    Response: TranscribeDesktopAssistanceAudio200;
+    Request: TranscribeDesktopAssistanceAudioMutationRequest;
+    Errors: any;
+};
+
+export type GetDesktopAssistanceCapabilities200 = RestResponseDesktopAssistanceCapabilities;
+
+export type GetDesktopAssistanceCapabilitiesQueryResponse = GetDesktopAssistanceCapabilities200;
+
+export type GetDesktopAssistanceCapabilitiesQuery = {
+    Response: GetDesktopAssistanceCapabilities200;
+    Errors: any;
+};
+
+export type SubmitDesktopAssistanceFrame200 = RestResponseSubmitDesktopAssistanceFrameResponse;
+
+export type SubmitDesktopAssistanceFrameMutationRequest = SubmitDesktopAssistanceFrameRequest;
+
+export type SubmitDesktopAssistanceFrameMutationResponse = SubmitDesktopAssistanceFrame200;
+
+export type SubmitDesktopAssistanceFrameMutation = {
+    Response: SubmitDesktopAssistanceFrame200;
+    Request: SubmitDesktopAssistanceFrameMutationRequest;
+    Errors: any;
+};
+
+export type RenewDesktopAssistance200 = RestResponseDesktopAssistanceSessionView;
+
+export type RenewDesktopAssistanceMutationRequest = RenewDesktopAssistanceRequest;
+
+export type RenewDesktopAssistanceMutationResponse = RenewDesktopAssistance200;
+
+export type RenewDesktopAssistanceMutation = {
+    Response: RenewDesktopAssistance200;
+    Request: RenewDesktopAssistanceMutationRequest;
+    Errors: any;
+};
+
+export type StartDesktopAssistance200 = RestResponseDesktopAssistanceSessionView;
+
+export type StartDesktopAssistanceMutationRequest = StartDesktopAssistanceRequest;
+
+export type StartDesktopAssistanceMutationResponse = StartDesktopAssistance200;
+
+export type StartDesktopAssistanceMutation = {
+    Response: StartDesktopAssistance200;
+    Request: StartDesktopAssistanceMutationRequest;
+    Errors: any;
+};
+
+export type StopDesktopAssistance200 = RestResponseStopDesktopAssistanceResponse;
+
+export type StopDesktopAssistanceMutationRequest = StopDesktopAssistanceRequest;
+
+export type StopDesktopAssistanceMutationResponse = StopDesktopAssistance200;
+
+export type StopDesktopAssistanceMutation = {
+    Response: StopDesktopAssistance200;
+    Request: StopDesktopAssistanceMutationRequest;
+    Errors: any;
+};
+
+export type CancelDesktopAssistanceTts200 = RestResponseCancelDesktopAssistanceTtsResponse;
+
+export type CancelDesktopAssistanceTtsMutationRequest = CancelDesktopAssistanceTtsRequest;
+
+export type CancelDesktopAssistanceTtsMutationResponse = CancelDesktopAssistanceTts200;
+
+export type CancelDesktopAssistanceTtsMutation = {
+    Response: CancelDesktopAssistanceTts200;
+    Request: CancelDesktopAssistanceTtsMutationRequest;
+    Errors: any;
+};
+
+/**
+ * @description WebSocket 24 kHz mono PCM stream
+*/
+export type DesktopAssistanceTtsWs101 = any;
+
+export type DesktopAssistanceTtsWsQueryResponse = any;
+
+export type DesktopAssistanceTtsWsQuery = {
+    Response: any;
     Errors: any;
 };
 
@@ -29018,6 +29948,27 @@ export type UninstallServiceMutationResponse = UninstallService202;
 export type UninstallServiceMutation = {
     Response: UninstallService202;
     Errors: UninstallService503;
+};
+
+export type GetSpeechGateway200 = RestResponseSpeechGatewayPublic;
+
+export type GetSpeechGatewayQueryResponse = GetSpeechGateway200;
+
+export type GetSpeechGatewayQuery = {
+    Response: GetSpeechGateway200;
+    Errors: any;
+};
+
+export type UpdateSpeechGateway200 = RestResponseSpeechGatewayPublic;
+
+export type UpdateSpeechGatewayMutationRequest = SpeechGatewayUpdate;
+
+export type UpdateSpeechGatewayMutationResponse = UpdateSpeechGateway200;
+
+export type UpdateSpeechGatewayMutation = {
+    Response: UpdateSpeechGateway200;
+    Request: UpdateSpeechGatewayMutationRequest;
+    Errors: any;
 };
 
 /**

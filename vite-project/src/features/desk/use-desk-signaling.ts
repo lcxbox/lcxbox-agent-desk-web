@@ -95,6 +95,7 @@ export type FatalVersionError = {
 export function useDeskSignaling({ usePrepared = false, enabled = true }: { usePrepared?: boolean; enabled?: boolean } = {}) {
     const socketRef = useRef<WebSocket | null>(null);
     const [isConnected, setIsConnected] = useState(false);
+    const [controllerConnectionId, setControllerConnectionId] = useState<string | null>(null);
     /** Close code of the last unexpected socket close (`null` while open).
      *  4002 = the host evicted this peer because its desktop session left
      *  the console (see `SIGNALING_CLOSE_SESSION_CHANGED`). */
@@ -248,6 +249,7 @@ export function useDeskSignaling({ usePrepared = false, enabled = true }: { useP
             // Same render batch as `isConnected`, so effects see both.
             setLastCloseCode(event.code);
             setIsConnected(false);
+            setControllerConnectionId(null);
             clearHeartbeat();
 
             if (!intentionalCloseRef.current && !versionBlockedRef.current) {
@@ -285,11 +287,15 @@ export function useDeskSignaling({ usePrepared = false, enabled = true }: { useP
                         message: message.response_state?.message ?? null,
                     });
                     setIsConnected(false);
+                    setControllerConnectionId(null);
                     if (socketRef.current === ws) {
                         socketRef.current = null;
                     }
                     ws.close();
                     return;
+                }
+                if (message.to_connection_id) {
+                    setControllerConnectionId(prev => prev === message.to_connection_id ? prev : (message.to_connection_id ?? null));
                 }
                 if (needsTargetRefresh(message)) void refreshTarget?.();
 
@@ -459,6 +465,7 @@ export function useDeskSignaling({ usePrepared = false, enabled = true }: { useP
 
     return {
         isConnected,
+        controllerConnectionId,
         lastCloseCode,
         fatalVersionError,
         subscribe,

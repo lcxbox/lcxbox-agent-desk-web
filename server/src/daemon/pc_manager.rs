@@ -1298,6 +1298,57 @@ impl PcRegistry {
             .map(|record| record.class.clone())
     }
 
+    /// Verify that one live remote-desktop session matches the host-internal
+    /// desktop observation gates (origin isolation, `OwnerFull`, exact epoch,
+    /// `remote_desktop` purpose, active video track, and unpaused media).
+    pub async fn verify_desktop_observation_session(
+        &self,
+        controller_connection_id: &str,
+        connection_epoch: &str,
+        origin: &AdmissionOrigin,
+    ) -> Result<
+        Option<String>,
+        desk_agent_protocol::desktop_observation::DesktopObservationDenyReason,
+    > {
+        use desk_agent_protocol::desktop_observation::DesktopObservationDenyReason as Deny;
+
+        let record = self
+            .admissions
+            .read()
+            .await
+            .by_connection
+            .get(controller_connection_id)
+            .cloned()
+            .ok_or(Deny::SessionNotFound)?;
+        if &record.origin != origin {
+            return Err(Deny::UpstreamMismatch);
+        }
+        if !matches!(record.class, Admission::OwnerFull) {
+            return Err(Deny::NotOwnerFull);
+        }
+        let pc_arc = self
+            .get(controller_connection_id)
+            .await
+            .ok_or(Deny::SessionNotFound)?;
+        let pc = pc_arc.read().await;
+        if pc.connection_epoch != connection_epoch {
+            return Err(Deny::EpochMismatch);
+        }
+        let purpose = pc.signaling_state.read().await.purpose;
+        if purpose != desk_signal_facade::model::signal::RemoteSessionPurpose::RemoteDesktop {
+            return Err(Deny::UnsupportedPurpose);
+        }
+        if pc.video_track.is_none() {
+            return Err(Deny::NoActiveVideo);
+        }
+        if pc.media_paused.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(Deny::MediaPaused);
+        }
+        let video_source_key = (!pc.host_settings.video_device_name.is_empty())
+            .then(|| pc.host_settings.video_device_name.clone());
+        Ok(video_source_key)
+    }
+
     pub async fn connections_for_origin(&self, origin: &AdmissionOrigin) -> Vec<String> {
         self.admissions
             .read()

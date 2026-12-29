@@ -1,0 +1,1 @@
+{"type":"string","enum":["ask_once","continuous_observe"],"x-readme-ref-name":"DesktopAssistanceMode"}

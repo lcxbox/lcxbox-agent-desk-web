@@ -41,7 +41,8 @@ pub(super) fn parse_inbound(bytes: &[u8], ctx: &RouterContext) -> Option<Signali
     let admitted = match model.signaling_type {
         SignalingType::HeartbeatAcknowledged
         | SignalingType::RemoteAccessLockUpdated
-        | SignalingType::RemotePeerTerminationResolved => source.is_none(),
+        | SignalingType::RemotePeerTerminationResolved
+        | SignalingType::VerifyDesktopObservation => source.is_none(),
         SignalingType::ConnectionRemoved => source
             .zip(identity)
             .is_some_and(|(id, identity)| ctx.upstreams.end(id, identity)),

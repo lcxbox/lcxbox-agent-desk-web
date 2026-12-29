@@ -1,6 +1,6 @@
 /// <reference types="vitest" />
 import { defineConfig } from 'vite'
-import { desktopPoc } from './build/desktop-poc.ts'
+import { desktopVadAssets } from './build/desktop-vad-assets.ts'
 import react from '@vitejs/plugin-react'
 import path from 'node:path'
 import { filePreviewWorker } from './build/file-preview-worker.ts'
@@ -9,7 +9,7 @@ import { readClientBuild } from './build/client-build'
 // https://vitejs.dev/config/
 export default defineConfig({
     define: { __LCXBOX_CLIENT_BUILD__: JSON.stringify(readClientBuild(import.meta.dirname, process.env)) },
-    plugins: [react(), desktopPoc(), filePreviewWorker(import.meta.dirname)],
+    plugins: [react(), desktopVadAssets(), filePreviewWorker(import.meta.dirname)],
     resolve: {
         alias: {
             "@": path.resolve(import.meta.dirname, "./src"),

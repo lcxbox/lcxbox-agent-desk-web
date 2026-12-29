@@ -573,6 +573,22 @@ desk_error_codes! {
     /// agent-error wire and REST responses, never an HTTP status.
     AI_CONTENT_SAFETY_NOT_CONFIGURED = 135,
 
+    // ---- Desktop assistance & speech gateway ----
+    /// Desktop assistance is unavailable (disabled, missing vision/safety image
+    /// capability, or device policy denies screen observation).
+    DESKTOP_ASSISTANCE_UNAVAILABLE = 136,
+    /// The desktop assistance observation expired, was stopped, revoked, or no
+    /// longer matches the active remote-desktop connection epoch.
+    DESKTOP_ASSISTANCE_SESSION_EXPIRED = 137,
+    /// Frame or observation rate/quota limit was exceeded.
+    DESKTOP_ASSISTANCE_RATE_LIMITED = 138,
+    /// The speech gateway is disabled, misconfigured, or unreachable.
+    SPEECH_GATEWAY_UNAVAILABLE = 139,
+    /// No active `rate_card` price is configured for the requested speech dimension.
+    SPEECH_BILLING_UNCONFIGURED = 140,
+    /// An outbound speech call failed or timed out after dispatch; do not auto-replay.
+    SPEECH_CALL_OUTCOME_UNKNOWN = 141,
+
     ACTION_NEED_RETRY = 1001,
 
     REMOTE_DESK_OFFLINE = 10003,

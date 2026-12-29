@@ -88,6 +88,9 @@ struct CommitState {
     /// Ticks after every commit that moved an outbound signaling target,
     /// credential, enable toggle, or transport-security switch.
     outbound_events: watch::Sender<()>,
+    /// Ticks after every commit that moved any desktop observation policy field
+    /// (`ai_agent`, `collection_policy.allow_screen`, or `computer_use`).
+    desktop_observation_events: watch::Sender<()>,
     /// Where a committed policy is published. Bound once the worker manager
     /// exists; before that (and in a host that never runs one) a commit is
     /// durable and live but has nobody to notify.
@@ -125,6 +128,7 @@ impl SettingsCoordinator {
                 policy_events,
                 ai_policy_events: watch::channel(()).0,
                 outbound_events: watch::channel(()).0,
+                desktop_observation_events: watch::channel(()).0,
                 worker_manager: OnceLock::new(),
                 exec_capacity: OnceLock::new(),
                 commit_lock: TokioMutex::new(()),
@@ -179,6 +183,11 @@ impl SettingsCoordinator {
     /// Changes once per commit that moved any outbound signaling target or policy.
     pub fn subscribe_outbound(&self) -> watch::Receiver<()> {
         self.shared.outbound_events.subscribe()
+    }
+
+    /// Changes once per commit that moved any desktop observation policy gate.
+    pub fn subscribe_desktop_observation_policy(&self) -> watch::Receiver<()> {
+        self.shared.desktop_observation_events.subscribe()
     }
 
     pub fn seq(&self) -> u64 {
@@ -396,6 +405,7 @@ impl SettingsCoordinator {
             upload_dir_moved,
             ai_policy_moved,
             outbound_moved,
+            observation_policy_moved,
             durability,
             stopped_background,
         ) = tokio::task::spawn_blocking(move || {
@@ -442,6 +452,9 @@ impl SettingsCoordinator {
                 != live.system.agent_session_upload_dir)
                 .then(|| candidate.system.agent_session_upload_dir.clone());
             let ai_policy_moved = candidate.ai_policy != live.ai_policy;
+            let observation_policy_moved = candidate.ai_agent != live.ai_agent
+                || candidate.collection_policy.allow_screen != live.collection_policy.allow_screen
+                || candidate.computer_use != live.computer_use;
             let outbound_moved = candidate.system.manager_url != live.system.manager_url
                 || candidate.system.manager_api_token != live.system.manager_api_token
                 || candidate.system.manager_enabled != live.system.manager_enabled
@@ -508,6 +521,7 @@ impl SettingsCoordinator {
                 upload_dir_moved,
                 ai_policy_moved,
                 outbound_moved,
+                observation_policy_moved,
                 durability,
                 stopped_background,
             ))
@@ -523,6 +537,9 @@ impl SettingsCoordinator {
         }
         if outbound_moved {
             self.shared.outbound_events.send_replace(());
+        }
+        if observation_policy_moved {
+            self.shared.desktop_observation_events.send_replace(());
         }
         self.cancel_background(stopped_background).await;
         if let Some(snapshot) = published {

@@ -43,7 +43,7 @@ impl serde::Serialize for ChangeDisplaySettingsPayload {
     }
 }
 
-async fn make_ctx() -> RouterContext {
+pub(super) async fn make_ctx() -> RouterContext {
     let mut initial_settings = crate::model::settings::Settings::default();
     // Most router tests exercise the capability beneath the product gate. Tests
     // for the gate itself explicitly turn this back off.

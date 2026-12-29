@@ -110,9 +110,9 @@ fn enforce_public_tls_from_env_value(raw: Option<&str>) -> bool {
 /// certificate validation is unaffected.
 #[derive(Clone, Copy)]
 pub(crate) struct SsrfResolver {
-    mode: desk_utils::ssrf::ProviderSsrfMode,
-    scheme_is_tls: bool,
-    enforce_public_tls: bool,
+    pub(crate) mode: desk_utils::ssrf::ProviderSsrfMode,
+    pub(crate) scheme_is_tls: bool,
+    pub(crate) enforce_public_tls: bool,
 }
 
 impl actix_tls::connect::Resolve for SsrfResolver {

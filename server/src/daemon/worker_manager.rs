@@ -364,6 +364,13 @@ pub struct WorkerManager {
     desktop_observations:
         Arc<StdMutex<HashMap<desk_ipc_protocol::message::SessionKey, SessionDesktopObservations>>>,
     desktop_observation_seq: Arc<std::sync::atomic::AtomicU64>,
+    /// Broadcasts device-wide desktop observation revocations when media pauses
+    /// or a Windows session switches onto the restricted Winlogon desktop.
+    desktop_observation_revocations: Arc<
+        tokio::sync::broadcast::Sender<
+            desk_agent_protocol::desktop_observation::DesktopObservationRevokeReason,
+        >,
+    >,
     /// Sessions whose input desktop no worker may serve right now: their
     /// route stays fenced and no capability refresh reactivates it.
     frozen_sessions:
@@ -749,6 +756,7 @@ impl WorkerManager {
             signed_out_sessions: Arc::new(StdMutex::new(std::collections::HashSet::new())),
             desktop_observations: Arc::new(StdMutex::new(HashMap::new())),
             desktop_observation_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            desktop_observation_revocations: Arc::new(tokio::sync::broadcast::channel(32).0),
             frozen_sessions: Arc::new(StdMutex::new(std::collections::HashSet::new())),
             resident_start_backoff: Arc::new(StdMutex::new(ResidentStartBackoff::default())),
             starting_resident_workers: Arc::new(StdMutex::new(std::collections::HashSet::new())),
@@ -2597,6 +2605,11 @@ impl WorkerManager {
             .lock()
             .unwrap()
             .insert(session.clone(), desktop);
+        if desktop == DesktopTarget::WindowsWinlogon {
+            let _ = self.desktop_observation_revocations.send(
+                desk_agent_protocol::desktop_observation::DesktopObservationRevokeReason::SecureDesktopActive,
+            );
+        }
         let already_serving = self
             .active_interactive_routes
             .lock()
@@ -4269,11 +4282,37 @@ impl WorkerManager {
     /// no per-connection accept-state shipped to the next worker —
     /// `SignalingState` lives next to the PC in the daemon and is never
     /// torn down on a worker swap.
+    pub fn subscribe_desktop_observation_revocations(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<
+        desk_agent_protocol::desktop_observation::DesktopObservationRevokeReason,
+    > {
+        self.desktop_observation_revocations.subscribe()
+    }
+
+    pub fn is_secure_desktop_active(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            self.desired_interactive_desktops
+                .lock()
+                .unwrap()
+                .values()
+                .any(|desktop| *desktop == DesktopTarget::WindowsWinlogon)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            false
+        }
+    }
+
     // macOS single worker (and its tests); unreachable on Windows.
     #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub async fn notify_desktop_switch(&self) {
         self.pc_registry.clear_worker_activity();
         self.pc_registry.pause_all_media().await;
+        let _ = self.desktop_observation_revocations.send(
+            desk_agent_protocol::desktop_observation::DesktopObservationRevokeReason::MediaPaused,
+        );
     }
 
     /// Restart the worker named by `incarnation` because it stopped serving.

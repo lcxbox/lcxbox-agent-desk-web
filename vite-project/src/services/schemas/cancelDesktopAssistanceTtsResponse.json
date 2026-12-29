@@ -1,0 +1,1 @@
+{"type":"object","required":["cancelled"],"properties":{"cancelled":{"type":"boolean"}},"x-readme-ref-name":"CancelDesktopAssistanceTtsResponse"}

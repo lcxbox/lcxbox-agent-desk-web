@@ -269,6 +269,8 @@ pub struct SignalingHandler<U: SignalingUser> {
     /// presence-fenced Redis snapshot; OSS Signal keeps a connection-scoped
     /// in-process snapshot.
     pub computer_use_readiness_observer: Option<Arc<dyn ComputerUseReadinessObserver>>,
+    /// Host-internal desktop observation verification and revocation consumer.
+    pub desktop_observation_observer: Option<Arc<dyn DesktopObservationObserver>>,
     /// Post-delivery lifecycle observer. Manager-only and wire-neutral.
     pub forward_lifecycle_observer: Option<Arc<dyn ForwardLifecycleObserver>>,
     /// Support-code minter for inbound `RequestSupportCode` frames. `Some` only in
@@ -514,6 +516,7 @@ impl<U: SignalingUser> SignalingHandler<U> {
             computer_action_observer: None,
             file_recovery_observer: None,
             computer_use_readiness_observer: None,
+            desktop_observation_observer: None,
             forward_lifecycle_observer: None,
             support_code_minter: None,
             remote_access_admission_authorizer: None,
@@ -609,6 +612,14 @@ impl<U: SignalingUser> SignalingHandler<U> {
         observer: Arc<dyn ComputerUseReadinessObserver>,
     ) -> Self {
         self.computer_use_readiness_observer = Some(observer);
+        self
+    }
+
+    pub fn with_desktop_observation_observer(
+        mut self,
+        observer: Arc<dyn DesktopObservationObserver>,
+    ) -> Self {
+        self.desktop_observation_observer = Some(observer);
         self
     }
 
@@ -1411,6 +1422,34 @@ impl<U: SignalingUser> SignalingHandler<U> {
                 if let Some(observer) = self.computer_use_readiness_observer.clone() {
                     observer
                         .on_computer_use_readiness(
+                            &self.connection_state,
+                            &signaling_model,
+                        )
+                        .await;
+                }
+            }
+            SignalingType::VerifyDesktopObservation => {
+                // Central host → daemon only (`ServerInternal`). A client sending
+                // it inbound is a protocol error and is dropped fail closed.
+                log::warn!(
+                    "Received VerifyDesktopObservation from client {}, ignoring",
+                    self.connection_state.model.connection_id
+                );
+            }
+            SignalingType::DesktopObservationVerified => {
+                if let Some(observer) = self.desktop_observation_observer.clone() {
+                    observer
+                        .on_desktop_observation_verified(
+                            &self.connection_state,
+                            &signaling_model,
+                        )
+                        .await;
+                }
+            }
+            SignalingType::DesktopObservationStateChanged => {
+                if let Some(observer) = self.desktop_observation_observer.clone() {
+                    observer
+                        .on_desktop_observation_state_changed(
                             &self.connection_state,
                             &signaling_model,
                         )

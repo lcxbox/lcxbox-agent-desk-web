@@ -64,6 +64,7 @@ pub mod conversation_history;
 pub mod conversation_key;
 pub mod conversation_title;
 pub mod data_policy;
+pub mod desktop_assistance;
 pub mod device_display;
 pub mod device_privacy_prompt;
 pub mod directory_review;
