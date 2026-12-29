@@ -1109,7 +1109,7 @@ export function AiAgentWorkspace({
                                 <StreamingReasoningPreview
                                     key={`${chat.conversationKey}:${chat.draftState.kind === 'streaming' || chat.draftState.kind === 'awaiting_snapshot' ? chat.draftState.stepId : 0}`}
                                     text={chat.reasoningPartial}
-                                    streaming={chat.draftState.kind === 'streaming' && !chat.partial}
+                                    streaming={chat.isReasoningStreaming}
                                 />
                             </div>
                         )}

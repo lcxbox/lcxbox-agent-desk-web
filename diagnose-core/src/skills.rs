@@ -629,8 +629,10 @@ impl SkillState {
         }
     }
 
-    pub(crate) fn openui(&self, revision: u64) -> bool {
-        self.uses(revision).iter().any(|entry|
+    pub(crate) fn openui_enabled(&self, revision: u64, catalog: &SkillCatalog) -> bool {
+        // Rendering is independent of instruction loading. A loaded snapshot
+        // remains valid for its own input if the catalog changes mid-turn.
+        catalog.bundled_enabled("openui") || self.uses(revision).iter().any(|entry|
             matches!(entry, SkillUse::Bundled(snapshot) if snapshot.body_loaded && snapshot.name()==Some("openui")))
     }
 
