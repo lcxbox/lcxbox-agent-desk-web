@@ -394,7 +394,7 @@ fn authoring_needs_owner_data_but_not_a_model_archive() {
 fn a_decision_is_projected_onto_the_original_call_for_the_model() {
     let mut session = waiting_session();
     let text = json!({"event":crate::proposal_review::SKILL_DECIDED_EVENT,"proposal_id":"p1",
-        "status":"approved","version":2,"note":"This request keeps using the loaded version 1; new owner messages use version 2."})
+        "status":"approved","version":2,"note":"This request keeps using the loaded version 1; only an explicit reload switches to version 2."})
     .to_string();
     let mut receipt = ChatMessage::system_event("decision", &text);
     // A decision receipt derives from the proposing output.

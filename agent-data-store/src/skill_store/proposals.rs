@@ -189,6 +189,13 @@ pub async fn propose_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
         (None, None) => None,
         (None, Some(_)) => return Err(rejected(authoring::NAME_TAKEN)),
         (Some(version), Some(row)) if row.current_version as u64 == version => {
+            desk_diagnose_core::skills::history::check_candidate(
+                session,
+                &format!("personal/{}", draft.name),
+                &row.skill_id,
+                version,
+            )
+            .map_err(|_| rejected(authoring::BASE_CHANGED))?;
             let current = current_of(txn, &row).await?;
             let package = package_of(&row.name, &current)?;
             Some((row, package))
@@ -953,7 +960,7 @@ async fn write_receipt_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     });
     let note = match (loaded, &version) {
         (Some(loaded), Some((_, current))) => Some(format!(
-            "This request keeps using the loaded version {loaded}; new owner messages use version {current}."
+            "This request keeps using the loaded version {loaded}; only an explicit reload switches to version {current}."
         )),
         (None, Some(_)) => {
             Some("The skill appears in the skill catalogue from the next model call.".to_owned())

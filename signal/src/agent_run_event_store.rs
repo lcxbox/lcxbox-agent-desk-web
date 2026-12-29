@@ -625,7 +625,21 @@ impl SignalAgentRunEventStore {
                 .last_event_seq
                 .checked_add(1)
                 .ok_or_else(|| internal("agent run event sequence exhausted"))?;
-            session.conversation.push(params.message.clone());
+            let mut message = params.message.clone();
+            if owner_sourced && !params.explicit_skills.is_empty() {
+                let request = desk_diagnose_core::skills::catalog_request(&session);
+                let catalog = desk_diagnose_core::future::boxed(|| {
+                    crate::agent_skills::catalog(&txn, &params.actor_id, &request)
+                })
+                .await
+                .map_err(|error| internal(format!("skill catalog unavailable: {error}")))?;
+                desk_diagnose_core::skills::history::capture_explicit(
+                    &session,
+                    &mut message,
+                    &catalog,
+                )?;
+            }
+            session.conversation.push(message);
             session.updated_at = params.created_at.clone();
 
             let envelope = params
@@ -5386,6 +5400,42 @@ pub(crate) mod tests {
         let mut changed = east.clone();
         changed.client_timezone = "America/Los_Angeles".into();
         assert!(store.append_user_followup(&changed).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn explicit_skill_body_survives_followup_in_private_history_only() {
+        let db = crate::config::test_support::Database::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::initialize_schema(&db).await.unwrap();
+        let store = SignalAgentRunEventStore::new(db);
+        let mut first = params("evt-first", "first", "analysis");
+        first.explicit_skills = vec![desk_agent_protocol::ai_agent::ExplicitSkillInvocation {
+            skill_ref: "bundled/issue-analysis".into(),
+            arguments: Some("one-time-only".into()),
+        }];
+        store.append_user_followup(&first).await.unwrap();
+        store
+            .append_user_followup(&params("evt-next", "next", "continue"))
+            .await
+            .unwrap();
+        let row = agent_session::Entity::find()
+            .filter(agent_session::Column::ConversationId.eq(&first.run_id))
+            .one(&store.db)
+            .await
+            .unwrap()
+            .unwrap();
+        let restored = PersistedAgentSession::decode_json(&row.state_json).unwrap();
+        assert!(restored.skills.uses(restored.input_revision).is_empty());
+        assert!(
+            !serde_json::to_string(&restored.conversation)
+                .unwrap()
+                .contains("# Issue analysis")
+        );
+        let history =
+            desk_diagnose_core::session::encode_history_chunk(&restored.conversation).unwrap();
+        assert_eq!(history.matches("# Issue analysis").count(), 1);
+        assert!(!history.contains("one-time-only"));
     }
 
     #[tokio::test]

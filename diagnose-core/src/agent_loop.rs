@@ -1838,6 +1838,7 @@ fn assemble_context_request(
                 })
         });
     }
+    let start = history.len();
     let display = crate::goal_projection::display_summary_ids(&session.conversation);
     history.extend(
         view.messages
@@ -1845,6 +1846,13 @@ fn assemble_context_request(
             .filter(|message| !display.contains(&message.message_id))
             .cloned(),
     );
+    if let Some(prepared) = request
+        .messages
+        .iter_mut()
+        .find_map(|m| m.prepared_skills.take())
+    {
+        crate::skills::history::insert(&mut history, start, &prepared);
+    }
     crate::proposal_review::projection::project_decisions(&mut history)?;
     let mut at = usize::from(
         request

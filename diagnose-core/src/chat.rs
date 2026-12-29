@@ -297,6 +297,12 @@ pub struct ChatMessage {
     pub display: Option<Box<crate::openui::Document>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample: Option<Box<crate::openui::Stamp>>,
+    /// Only the private session and cold chunk codecs serialize these bodies.
+    #[serde(default, skip_serializing)]
+    pub(crate) skill_bodies: Vec<crate::skills::history::Body>,
+    /// Request-local instructions keyed by the original message, on the catalogue only.
+    #[serde(skip)]
+    pub(crate) prepared_skills: Option<std::sync::Arc<crate::skills::history::Prepared>>,
     /// Private decision data, projected only into a matching, authorized tool result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) review_feedback: Option<Box<str>>,
@@ -534,6 +540,8 @@ impl ChatMessage {
             pending_delivery_format: None,
             display: None,
             sample: None,
+            skill_bodies: vec![],
+            prepared_skills: None,
             review_feedback: None,
             resolved_result: None,
             runtime_context: None,
@@ -616,6 +624,8 @@ impl ChatMessage {
             pending_delivery_format: None,
             display: None,
             sample: None,
+            skill_bodies: vec![],
+            prepared_skills: None,
             review_feedback: None,
             resolved_result: None,
             runtime_context: None,
@@ -784,6 +794,8 @@ impl ChatMessage {
             pending_delivery_format: None,
             display: None,
             sample: None,
+            skill_bodies: vec![],
+            prepared_skills: None,
             review_feedback: None,
             resolved_result: None,
             runtime_context: None,
@@ -828,6 +840,8 @@ impl ChatMessage {
             pending_delivery_format: None,
             display: None,
             sample: None,
+            skill_bodies: vec![],
+            prepared_skills: None,
             review_feedback: None,
             resolved_result: None,
             runtime_context: None,
@@ -877,6 +891,8 @@ impl ChatMessage {
             pending_delivery_format: None,
             display: None,
             sample: None,
+            skill_bodies: vec![],
+            prepared_skills: None,
             review_feedback: None,
             resolved_result: None,
             runtime_context: None,

@@ -1935,7 +1935,34 @@ pub(super) async fn run<M: FnMut() -> String>(
                 crate::future::phase(|| async {
                     sink.on_tool_started(&call.name, &call.id, &call.arguments_json);
                     let mut next = session.skills.clone();
-                    let mut result = next.apply(session.input_revision, call, skill_catalog);
+                    let mut body = None;
+                    let mut result = match next.apply_to(
+                        session.input_revision,
+                        call,
+                        skill_catalog,
+                        Some(session),
+                    ) {
+                        Ok(load) => {
+                            let captured = if let Some(index) = load.body {
+                                crate::future::boxed(|| {
+                                    crate::skills::history::capture_load(
+                                        session,
+                                        deps.session_seam,
+                                        &next.uses(session.input_revision)[index],
+                                        skill_catalog,
+                                    )
+                                })
+                                .await
+                            } else {
+                                Ok(None)
+                            };
+                            captured.map(|snapshot| {
+                                body = snapshot;
+                                (load.receipt, load.root)
+                            })
+                        }
+                        Err(error) => Err(error),
+                    };
                     if result.is_ok() && next.has_pending_fork() && calls.len() != 1 {
                         result = Err(crate::subagent::invalid(
                             "Load a fork skill in a separate step without other calls.",
@@ -1979,13 +2006,14 @@ pub(super) async fn run<M: FnMut() -> String>(
                                 .map(|policy| policy.destination);
                             let content =
                                 load_skill_content(call, parent, text, root, destination.as_ref())?;
-                            let message = ChatMessage::tool_result_from(
+                            let mut message = ChatMessage::tool_result_from(
                                 (state.mint)(),
                                 &call.id,
                                 &content,
                                 parent,
                                 ServerResultSource::LoadSkill,
                             )?;
+                            message.skill_bodies.extend(body);
                             session.conversation.push(message);
                         }
                         // Skill loading reads only the call and the frozen catalogue.

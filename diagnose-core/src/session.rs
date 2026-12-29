@@ -48,7 +48,7 @@ use crate::context_attachment::{
 use crate::model_context::{ContextNotice, MAX_CONTEXT_NOTICES, ModelContextState};
 use crate::replay::{ReplayDisposition, ReplayUnavailableReason};
 
-pub const CONVERSATION_SCHEMA_VERSION: u16 = 74;
+pub const CONVERSATION_SCHEMA_VERSION: u16 = 75;
 /// Opaque replay is bounded independently from visible transcript text.
 pub const MAX_REPLAY_ENVELOPE_BYTES: usize = 256 * 1024;
 pub const MAX_SESSION_REPLAY_BYTES: usize = 2 * 1024 * 1024;
@@ -2541,6 +2541,12 @@ impl PersistedAgentSession {
                     | TriggerOrigin::WorkContinuation
                     | TriggerOrigin::SubAgentCompletion
             ) || crate::owner_question::owner_answer_turn(self))
+    }
+
+    pub(crate) fn owner_proposal_resume(&self) -> bool {
+        self.owner_request
+            && self.trigger_origin == TriggerOrigin::ProposalDecision
+            && !self.main_stopped
     }
 
     /// Keeps the owner request identity across a scheduled run, whose claim
@@ -8220,7 +8226,7 @@ mod turn_state_name_tests {
         }]);
         let json = session.encode_json_for_storage().unwrap();
         let decoded = super::PersistedAgentSession::decode_json(&json).unwrap();
-        assert_eq!(decoded.conversation_schema_version, 74);
+        assert_eq!(decoded.conversation_schema_version, 75);
         assert_eq!(decoded.pending_owner_images, session.pending_owner_images);
         assert_eq!(decoded.device_uploads, session.device_uploads);
     }

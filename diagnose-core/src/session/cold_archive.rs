@@ -31,6 +31,8 @@ pub struct ArchivedChunkRef {
     pub message_count: u32,
     pub first_message_id: String,
     pub last_message_id: String,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) skill_refs: BTreeSet<(Option<String>, String)>,
 }
 
 /// Cumulative metadata-only evidence counts for archived history prefixes.
@@ -647,6 +649,7 @@ impl PersistedAgentSession {
             .nodes
             .saturating_add(retired_evidence_nodes);
 
+        let skill_refs = crate::skills::history::archived_refs(&self.conversation[..archive_len]);
         self.conversation.drain(..archive_len);
         self.archived_message_count = self
             .archived_message_count
@@ -657,6 +660,7 @@ impl PersistedAgentSession {
             message_count: u32::try_from(archive_len).unwrap_or(u32::MAX),
             first_message_id,
             last_message_id,
+            skill_refs,
         };
         self.archived_chunks.push(meta.clone());
 

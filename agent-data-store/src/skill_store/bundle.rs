@@ -94,6 +94,7 @@ async fn resolve_target<C: ConnectionTrait>(
         let ver_i64 = i64::try_from(pinned_version).map_err(|_| SkillStoreError::NotFound)?;
         let row = skill::Entity::find()
             .filter(skill::Column::SkillId.eq(pinned_id))
+            .filter(skill::Column::Enabled.eq(true))
             .filter(skill::Column::ScopeKey.is_in(scope_keys.iter().cloned()))
             .one(db)
             .await?
@@ -585,7 +586,7 @@ mod tests {
                 &port,
                 &SkillMaterializePreflightInput {
                     paths: vec!["assets/missing.ttf".into()],
-                    ..req
+                    ..req.clone()
                 },
             )
             .await,
@@ -611,6 +612,29 @@ mod tests {
                 },
             )
             .await,
+            Err(SkillStoreError::NotFound)
+        ));
+
+        crate::skill_store::update_on(
+            &db,
+            PLATFORM_SCOPE,
+            &platform_summary.skill_id,
+            platform_summary.revision,
+            Some(false),
+            None,
+            None,
+            &port,
+            102,
+        )
+        .await
+        .unwrap();
+        let pinned = SkillMaterializePreflightInput {
+            pinned_skill_id: Some(first.skill_id.clone()),
+            pinned_version: Some(1),
+            ..req
+        };
+        assert!(matches!(
+            resolve_materialize_bundle_on(&db, &scopes, &[], &port, &pinned).await,
             Err(SkillStoreError::NotFound)
         ));
     }

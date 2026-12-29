@@ -1427,6 +1427,71 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             }
         }
         crate::future::boxed(|| deliver_pending_results(deps, session)).await?;
+        let mut skill_messages = Vec::new();
+        if session.surface == AgentSessionSurface::AiAgent
+            && deps.model.command_completion_event_id().is_none()
+            && let Some(policy) = deps.model.model_egress_policy()?
+        {
+            let owner_proof = (!session
+                .agent_data
+                .as_ref()
+                .is_some_and(|scope| scope.temporary))
+            .then(|| u64::try_from(session.policy_revision).ok())
+            .flatten()
+            .map(|rev| (session.actor_id.as_str(), rev));
+            let available = |name: &str| {
+                exposed
+                    .iter()
+                    .copied()
+                    .chain(deferred_builtin_tools)
+                    .any(|tool| tool.name() == name)
+            };
+            let recommendations = crate::skills::Recommendations {
+                history_bundled: crate::skills::history::bundled_names_in_history(
+                    session,
+                    &skill_catalog,
+                ),
+                proposals: available(crate::tool_names::SKILL_PROPOSE)
+                    || available(crate::tool_names::SKILL_PROPOSE_REMOVAL),
+                issue_read: available(crate::tool_names::ISSUE_READ),
+                issue_reply: available(crate::tool_names::ISSUE_PREPARE_REPLY),
+                web_devices: request_devices
+                    .iter()
+                    .filter(|device| {
+                        allow_device_reads
+                            && !adjustment
+                            && device.online
+                            && device.read_target.is_some()
+                            && crate::skills::Recommendations::browser_ready(
+                                &device.ready_provider_ids,
+                            )
+                    })
+                    .filter_map(|device| {
+                        session
+                            .ui_references
+                            .device_alias(&device.target_ref)
+                            .map(str::to_owned)
+                    })
+                    .collect(),
+            };
+            let (state, prepared) = crate::skills::history::prepare(
+                session,
+                &skill_catalog,
+                owner_proof,
+                &policy.destination,
+            )?;
+            skill_messages = state.project_with_runtime(
+                session.input_revision,
+                owner_proof,
+                &policy.destination,
+                &skill_catalog,
+                &recommendations,
+                &mut system_prompt,
+            )?;
+            if !prepared.is_empty() {
+                skill_messages[0].prepared_skills = Some(std::sync::Arc::new(prepared));
+            }
+        }
         if split_runtime && system_prompt.data_envelope.is_none() {
             let parent = crate::permission_resume::latest_user_requirement(&session.conversation)
                 .and_then(|message| message.data_envelope.as_ref());
@@ -1458,54 +1523,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 "The owner has replied to your adjustment question. If their reply changes the goal itself, propose the complete revised goal with goal_request. If it only clarifies how to proceed, acknowledge it briefly in ordinary text and the existing goal will resume.",
             ));
         }
-        if session.surface == AgentSessionSurface::AiAgent
-            && deps.model.command_completion_event_id().is_none()
-            && let Some(policy) = deps.model.model_egress_policy()?
-        {
-            let owner_proof = (!session
-                .agent_data
-                .as_ref()
-                .is_some_and(|scope| scope.temporary))
-            .then(|| u64::try_from(session.policy_revision).ok())
-            .flatten()
-            .map(|rev| (session.actor_id.as_str(), rev));
-            let available = |name: &str| {
-                exposed
-                    .iter()
-                    .copied()
-                    .chain(deferred_builtin_tools)
-                    .any(|tool| tool.name() == name)
-            };
-            let recommendations = crate::skills::Recommendations {
-                issue_read: available(crate::tool_names::ISSUE_READ),
-                issue_reply: available(crate::tool_names::ISSUE_PREPARE_REPLY),
-                web_devices: request_devices
-                    .iter()
-                    .filter(|device| {
-                        allow_device_reads
-                            && !adjustment
-                            && device.online
-                            && device.read_target.is_some()
-                            && crate::skills::Recommendations::browser_ready(
-                                &device.ready_provider_ids,
-                            )
-                    })
-                    .filter_map(|device| {
-                        session
-                            .ui_references
-                            .device_alias(&device.target_ref)
-                            .map(str::to_owned)
-                    })
-                    .collect(),
-            };
-            messages.extend(session.skills.project_for_request(
-                session.input_revision,
-                owner_proof,
-                &policy.destination,
-                &skill_catalog,
-                &recommendations,
-            )?);
-        }
+        messages.extend(skill_messages);
         if session.surface == AgentSessionSurface::AiAgent
             && let Some(data) = &session.agent_data
             && !data.instructions.content.is_empty()
@@ -1885,6 +1903,9 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             };
             {
                 let locator_index = crate::result_model_ids::LocatorIndex::new(&result_locators);
+                let guidance = messages
+                    .iter()
+                    .find_map(|msg| msg.prepared_skills.as_deref());
                 for source in &mut session.conversation[cost_start..] {
                     if display.contains(&source.message_id) {
                         source.prepared_context_cost.0 = Some(crate::trim::PreparedMessageCost {
@@ -1924,7 +1945,8 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         );
                     }
                     source.prepared_context_cost.0 = Some(crate::trim::PreparedMessageCost {
-                        tokens: crate::trim::model_context_cost(&projected),
+                        tokens: crate::trim::model_context_cost(&projected)
+                            .saturating_add(crate::skills::history::cost(source, guidance)),
                         replay_tokens: crate::trim::model_replay_cost(&projected),
                     });
                 }
@@ -2361,6 +2383,16 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 {
                     reused_preparation = None;
                 }
+                let historical_skill_tokens = request
+                    .messages
+                    .iter()
+                    .filter(|m| {
+                        m.message_id.starts_with("skill-history-")
+                            || m.message_id.starts_with("skill-authored-")
+                                && m.message_id.contains("-load-")
+                    })
+                    .map(crate::trim::model_context_cost)
+                    .sum::<usize>();
                 let mut usage_policy = history_policy.clone();
                 usage_policy.ephemeral_input_limit_tokens = None;
                 usage_policy.request_overhead_tokens = usage_policy
@@ -2370,6 +2402,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     .checked_add(actual_tool_spec_bytes)
                     .and_then(|value| value.checked_add(added_work_state_bytes))
                     .and_then(|value| value.checked_add(current_memory_bytes))
+                    .and_then(|value| value.checked_add(historical_skill_tokens))
                     .ok_or_else(|| {
                         model_context_error(
                             crate::model_context::ModelContextError::ContextCostOverflow,
@@ -2377,6 +2410,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     })?;
                 let mut request_budget = request_budget;
                 if let Some(budget) = request_budget.as_mut() {
+                    budget.skill_tokens += historical_skill_tokens;
                     budget.tool_definitions_tokens = actual_tool_spec_bytes;
                     budget.other_overhead_tokens = budget
                         .other_overhead_tokens
@@ -2514,7 +2548,8 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         let other_tokens = overhead
                             .saturating_sub(base.system_prompt_tokens)
                             .saturating_sub(tool_tokens);
-                        let other_without_skills = other_tokens.saturating_sub(skill_other_bytes);
+                        let other_without_skills = other_tokens
+                            .saturating_sub(skill_other_bytes + historical_skill_tokens);
                         basis = basis
                             .with_wire_projection(prepared)
                             .with_request_budget(Some(
