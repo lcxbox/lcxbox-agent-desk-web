@@ -306,6 +306,9 @@ impl Serialize for CompactChatMessage<'_> {
         if let Some(v) = &msg.sample {
             s.serialize_field("sample", v)?;
         }
+        if !msg.skill_bodies.is_empty() {
+            s.serialize_field("skill_bodies", &msg.skill_bodies)?;
+        }
         if let Some(v) = &msg.review_feedback {
             s.serialize_field("review_feedback", v)?;
         }

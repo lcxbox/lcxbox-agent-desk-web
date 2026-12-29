@@ -363,7 +363,7 @@ fn platform_and_personal_skills_use_their_own_roles_and_registered_labels() {
 }
 
 #[test]
-fn a_loaded_version_is_kept_for_the_input_and_the_catalogue_names_the_new_one() {
+fn a_loaded_version_is_kept_without_changing_the_catalogue_prefix() {
     let v1 = SkillCatalog {
         stored: vec![entry(SkillScope::Personal, "notes", 1)],
         loaded: vec![],
@@ -379,7 +379,18 @@ fn a_loaded_version_is_kept_for_the_input_and_the_catalogue_names_the_new_one() 
     let messages = state
         .project(1, owner_proof(), &destination(), &v2)
         .unwrap();
-    assert!(messages[0].text.contains("keeps the loaded version 1"));
+    assert_eq!(
+        messages[0].text,
+        SkillState::default()
+            .project(1, owner_proof(), &destination(), &v1)
+            .unwrap()[0]
+            .text
+    );
+    assert!(!messages[0].text.contains("\"version\""));
+    assert_eq!(
+        state.tool(1, &v2).spec.description,
+        state.tool(2, &bundled()).spec.description
+    );
     assert!(messages[1].text.contains("# notes v1"));
     // Without the pinned content the skill is reported unavailable.
     let gone = SkillCatalog {
@@ -1258,13 +1269,15 @@ fn recommendations_need_one_viable_device_and_do_not_revoke_explicit_use() {
     assert!(Recommendations::browser_ready(&[open, observe]));
     let mut state = SkillState::default();
     state.apply(1, &call(None), &bundled()).unwrap();
+    let mut runtime = ChatMessage::system_event("runtime", "");
     let messages = state
-        .project_for_request(
+        .project_with_runtime(
             1,
             owner_proof(),
             &destination(),
             &bundled(),
             &Recommendations::default(),
+            &mut runtime,
         )
         .unwrap();
     for name in bundled_names() {
@@ -1273,6 +1286,327 @@ fn recommendations_need_one_viable_device_and_do_not_revoke_explicit_use() {
             *name == "openui"
         );
     }
-    assert!(messages[0].text.contains("No issue access"));
+    assert!(!messages[0].text.contains("No issue access"));
+    assert!(runtime.text.contains("No issue access"));
     assert!(messages[1].text.contains("# Issue analysis"));
+}
+
+fn history_session() -> crate::session::PersistedAgentSession {
+    let mut session = crate::session::PersistedAgentSession::new(
+        "c",
+        "owner",
+        "device",
+        1,
+        desk_agent_protocol::AgentScope {
+            granted: vec![],
+            expires_at: None,
+            policy_name: None,
+        },
+        "2026-11-05T00:00:00Z",
+    );
+    session.surface = crate::session::AgentSessionSurface::AiAgent;
+    session
+}
+
+fn notes_catalog(version: u64) -> SkillCatalog {
+    SkillCatalog {
+        stored: vec![entry(SkillScope::Personal, "notes", version)],
+        loaded: vec![content("notes", version)],
+        ..Default::default()
+    }
+}
+
+fn select_notes(session: &mut crate::session::PersistedAgentSession, catalog: &SkillCatalog) {
+    session.input_revision += 1;
+    session
+        .begin_focus_epoch(session.input_revision, [])
+        .unwrap();
+    session
+        .skills
+        .activate_explicit(
+            session.input_revision,
+            &[ExplicitSkillInvocation {
+                skill_ref: "personal/notes".into(),
+                arguments: Some("input-only".into()),
+            }],
+            catalog,
+        )
+        .unwrap();
+    let mut m = ChatMessage::text(
+        format!("user-{}", session.input_revision),
+        ChatRole::User,
+        "notes",
+    );
+    history::capture_explicit(session, &mut m, catalog).unwrap();
+    session.conversation.push(m);
+}
+
+#[test]
+fn history_persists_all_versions_without_arguments_and_keeps_proposals_separate() {
+    let mut session = history_session();
+    let catalog = notes_catalog(3);
+    for version in [1, 2, 3, 3] {
+        select_notes(&mut session, &notes_catalog(version));
+        let (state, prepared) =
+            history::prepare(&session, &catalog, owner_proof(), &destination()).unwrap();
+        assert!(
+            state
+                .project(
+                    session.input_revision,
+                    owner_proof(),
+                    &destination(),
+                    &notes_catalog(version)
+                )
+                .unwrap()
+                .len()
+                == 1
+        );
+        assert_eq!(
+            prepared
+                .values()
+                .flatten()
+                .filter(|m| m.text.contains("input-only"))
+                .count(),
+            1
+        );
+    }
+    session.input_revision += 1;
+    session
+        .begin_focus_epoch(session.input_revision, [])
+        .unwrap();
+    session.skills.reset_for_input(session.input_revision);
+    let storage = session.encode_json_for_storage().unwrap();
+    assert!(!storage.contains("input-only"));
+    assert!(
+        !serde_json::to_string(&session.conversation)
+            .unwrap()
+            .contains("# notes")
+    );
+    let mut restored = crate::session::PersistedAgentSession::decode_json(&storage).unwrap();
+    let (state, prepared) =
+        history::prepare(&restored, &catalog, owner_proof(), &destination()).unwrap();
+    let chunk = crate::session::encode_history_chunk(&restored.conversation).unwrap();
+    let mut history = crate::session::decode_history_chunk(&chunk).unwrap();
+    assert_eq!(history, restored.conversation);
+    history::insert(&mut history, 0, &prepared);
+    assert_eq!(history.len(), 8);
+    for (i, version) in [1, 2, 3, 3].iter().enumerate() {
+        let body = &history[i * 2 + 1];
+        assert!(body.text.contains(&format!("# notes v{version}")));
+        assert!(!body.text.contains("input-only"));
+        assert_eq!(body.role, ChatRole::User);
+        assert!(body.data_envelope.is_some());
+    }
+    let mut runtime = ChatMessage::system_event("runtime", "");
+    let prefix = state
+        .project_with_runtime(
+            5,
+            owner_proof(),
+            &destination(),
+            &catalog,
+            &Recommendations {
+                proposals: true,
+                ..Default::default()
+            },
+            &mut runtime,
+        )
+        .unwrap();
+    assert!(!prefix[0].text.contains("\"version\""));
+    assert!(runtime.text.contains("\"version\":3"));
+    let mut disabled = catalog.clone();
+    disabled.stored[0].disable_model_invocation = true;
+    assert!(
+        history::prepare(&restored, &disabled, owner_proof(), &destination())
+            .unwrap()
+            .1
+            .is_empty()
+    );
+    restored.trigger_origin = crate::session::TriggerOrigin::ScheduledTask;
+    assert!(
+        history::prepare(&restored, &catalog, owner_proof(), &destination())
+            .unwrap()
+            .1
+            .is_empty()
+    );
+}
+
+#[test]
+fn stale_resources_and_materialization_require_explicit_reload() {
+    let mut session = history_session();
+    select_notes(&mut session, &notes_catalog(1));
+    session.input_revision += 1;
+    session
+        .begin_focus_epoch(session.input_revision, [])
+        .unwrap();
+    let new = notes_catalog(2);
+    let read = load("personal/notes", Some("scripts/run.py"));
+    assert!(
+        session
+            .skills
+            .clone()
+            .apply_to(session.input_revision, &read, &new, Some(&session))
+            .is_err()
+    );
+    assert!(history::check_candidate(&session, "personal/notes", "id-notes", 2).is_err());
+    assert!(history::check_candidate(&session, "personal/notes", "id-notes", 1).is_ok());
+    select_notes(&mut session, &new);
+    assert!(
+        session
+            .skills
+            .clone()
+            .apply_to(session.input_revision, &read, &new, Some(&session))
+            .is_ok()
+    );
+    assert!(history::check_candidate(&session, "personal/notes", "id-notes", 2).is_ok());
+    let refs = history::archived_refs(&session.conversation);
+    session.input_revision += 1;
+    session.skills.reset_for_input(session.input_revision);
+    session.conversation.clear();
+    session
+        .archived_chunks
+        .push(crate::session::ArchivedChunkRef {
+            skill_refs: refs,
+            ..Default::default()
+        });
+    assert!(history::check_candidate(&session, "personal/notes", "id-notes", 2).is_err());
+}
+
+#[test]
+fn one_shot_selection_cannot_be_promoted_by_a_later_catalogue() {
+    let mut session = history_session();
+    select_notes(&mut session, &notes_catalog(1));
+    let mut restricted = notes_catalog(2);
+    restricted.stored[0].disable_model_invocation = true;
+    select_notes(&mut session, &restricted);
+    assert!(session.conversation.last().unwrap().skill_bodies.is_empty());
+    let read = load("personal/notes", Some("scripts/run.py"));
+    assert!(
+        session
+            .skills
+            .clone()
+            .apply_to(session.input_revision, &read, &restricted, Some(&session))
+            .is_ok()
+    );
+    assert!(history::check_candidate(&session, "personal/notes", "id-notes", 2).is_ok());
+    let mut changed = notes_catalog(3);
+    changed.loaded.push(content("notes", 2));
+    let repeated = session
+        .skills
+        .clone()
+        .apply_to(
+            session.input_revision,
+            &load("personal/notes", None),
+            &changed,
+            Some(&session),
+        )
+        .unwrap();
+    assert!(repeated.body.is_none());
+    let mut other = ChatMessage::text("other", ChatRole::User, "same request");
+    history::capture_explicit(&session, &mut other, &changed).unwrap();
+    assert!(other.skill_bodies.is_empty());
+}
+
+#[test]
+fn same_batch_cannot_double_load_or_exceed_the_skill_budget() {
+    let mut state = SkillState::default();
+    let mut catalog = SkillCatalog::default();
+    for name in ["first", "second"] {
+        let mut item = entry(SkillScope::Platform, name, 1);
+        item.size_bytes = 128 * 1024;
+        catalog.stored.push(item);
+    }
+    let first = load("first", None);
+    assert!(
+        state
+            .apply_to(1, &first, &catalog, None)
+            .unwrap()
+            .body
+            .is_some()
+    );
+    assert!(
+        state
+            .apply_to(1, &first, &catalog, None)
+            .unwrap()
+            .body
+            .is_none()
+    );
+    let second = state
+        .apply_to(1, &load("second", None), &catalog, None)
+        .unwrap();
+    assert!(second.receipt.contains("exceeds_budget"));
+    assert!(second.body.is_none());
+}
+
+#[test]
+fn repeated_loads_are_individually_authorized_and_charged_once() {
+    let mut session = history_session();
+    let mut catalog = notes_catalog(1);
+    catalog.stored[0].skill_id = "idnotes".into();
+    catalog.loaded[0].skill_id = "idnotes".into();
+    catalog.stored[0].origin = SkillOrigin::AiAuthored;
+    let mut platform = entry(SkillScope::Platform, "guide", 1);
+    platform.skill_id = "idguide".into();
+    let mut guide = content("guide", 1);
+    guide.skill_id = platform.skill_id.clone();
+    catalog.stored.push(platform);
+    catalog.loaded.push(guide);
+    for revision in 1..=2 {
+        session.input_revision = revision;
+        let invocations =
+            ["bundled/issue-analysis", "personal/notes", "platform/guide"].map(|name| {
+                ExplicitSkillInvocation {
+                    skill_ref: name.into(),
+                    arguments: None,
+                }
+            });
+        session
+            .skills
+            .activate_explicit(revision, &invocations, &catalog)
+            .unwrap();
+        let mut message = ChatMessage::text(format!("m{revision}"), ChatRole::User, "selected");
+        history::capture_explicit(&session, &mut message, &catalog).unwrap();
+        session.conversation.push(message);
+    }
+    let (_, prepared) =
+        history::prepare(&session, &catalog, owner_proof(), &destination()).unwrap();
+    let mut projected = session.conversation.clone();
+    let base = crate::trim::model_context_cost(&projected[0]);
+    let cost = history::cost(&projected[0], Some(&prepared));
+    assert!(cost > base);
+    projected[0].prepared_context_cost.0 = Some(crate::trim::PreparedMessageCost {
+        tokens: cost + base,
+        replay_tokens: 0,
+    });
+    history::insert(&mut projected, 0, &prepared);
+    assert_eq!(crate::trim::model_context_cost(&projected[0]), base);
+    assert_eq!(projected.len(), 8);
+    let messages: Vec<_> = projected.into_iter().filter(is_projection).collect();
+    assert_eq!(messages.len(), 6);
+    for msg in messages.iter().filter(|m| m.text.contains("# notes")) {
+        let provenance = &msg.data_envelope.as_ref().unwrap().provenance;
+        assert_eq!(
+            authored_version_of(
+                &provenance.source_provider_id,
+                &provenance.source_tool_name,
+                provenance.source_object_id.as_ref().unwrap()
+            ),
+            Some(("idnotes".to_owned(), 1))
+        );
+    }
+    let request =
+        crate::seam::ModelRequest::text_only(messages, crate::prompt::ResponseFormatSpec::None);
+    let policy = ModelEgressPolicy {
+        destination: destination(),
+        selected_source_tools: Default::default(),
+        export_authorization_id: "export".into(),
+        now_unix_ms: 1,
+        byte_cap: crate::sink_authorizer::MAX_SINK_BYTES,
+        permission_resume: false,
+    };
+    policy.authorize_request(request).unwrap();
+    crate::content_safety::retract_message_in_place(
+        &mut session.conversation[0],
+        crate::chat::SafetyRetractionKind::PolicyBlocked,
+    );
+    assert!(session.conversation[0].skill_bodies.is_empty());
 }

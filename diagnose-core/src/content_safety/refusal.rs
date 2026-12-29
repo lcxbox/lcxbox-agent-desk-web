@@ -161,6 +161,8 @@ pub fn retract_message_in_place(
     message.pending_delivery_format = None;
     message.ui_retirements.clear();
     message.review_feedback = None;
+    message.skill_bodies.clear();
+    message.prepared_skills = None;
     message.content_sources = Default::default();
     message.public_instructions = false;
     message.denial_notices.clear();

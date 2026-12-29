@@ -215,6 +215,12 @@ pub async fn bind_permission_request(
             .resolve_skill_materialize_candidate(session, &preflight_input)
             .await?;
         validate_confirmation(&conf)?;
+        crate::skills::history::check_candidate(
+            session,
+            &preflight_input.skill_ref,
+            &conf.skill_id,
+            conf.confirmation.skill_version,
+        )?;
         item.resource_scope = fresh_object_resource_scope(std::slice::from_ref(&dir_ref));
         item.suggested_max_uses = 1;
         item.skill_materialize_confirmation = Some(conf);

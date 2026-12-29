@@ -34,7 +34,11 @@ The issue analysis skill helps organize reproduction conditions, select suitable
 
 Scripts and reference files are saved as readable material on the server. To run a single script (up to 64 KiB), the agent writes it unchanged into an approved directory and runs it, each step with its normal approval. When multiple skill files or binary assets are needed on the device, the agent can request writing the selected skill package into a new non-overwriting, non-executable subdirectory (`.skill-bundles/<name>-v<version>-...`) under a conversation-approved directory, presenting the bundle digest and counts for one-shot approval.
 
-After a skill update, the current message keeps the version it loaded and your next message uses the new version. The **Skills** row in context usage shows the context share; loaded skill content is limited to 192 KiB per request.
+The agent can reuse instructions from an ordinary skill in the same conversation. Publishing an update leaves the loaded instructions in place. To switch, select the skill again or say “Reload disk-usage and continue with the new version.” The most recent successful load takes precedence. If the load fails, the previous instructions still apply while available.
+
+Arguments and reference files apply only to the current request. You may need to reload the skill if earlier instructions leave the context window or the files no longer match the loaded version.
+
+The **Skills** row in context usage shows the context share; loaded skill content is limited to 192 KiB per request.
 
 ### Import from GitHub and share a skill
 

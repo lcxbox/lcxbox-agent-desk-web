@@ -168,82 +168,130 @@ async fn native_skill_load_persists_first_party_text_and_only_projects_requested
     .unwrap();
     assert_eq!(result, LoopOutcome::Answered("done".into()));
     assert!(tools.calls.borrow().is_empty());
-    let requests = model.0.requests.borrow();
-    assert_eq!(requests.len(), 3);
-    assert!(
-        requests[0]
-            .tools
-            .iter()
-            .any(|tool| tool.name == crate::tool_names::SKILL_LOAD)
-    );
-    assert!(
-        requests[0]
-            .messages
-            .iter()
-            .any(|message| message.text.contains("SKILL CATALOGUE"))
-    );
-    assert!(
-        !requests[0]
-            .messages
-            .iter()
-            .any(|message| message.text.contains("# Issue analysis"))
-    );
-    assert!(requests[1].messages.iter().any(
-        |message| message.role == ChatRole::System && message.text.contains("# Issue analysis")
-    ));
-    // Skill projections stay ahead of the conversation history and the latest input.
-    for request in &requests[1..] {
-        let last_skill = request
-            .messages
-            .iter()
-            .rposition(crate::skills::is_projection)
-            .unwrap();
-        let first_history = request
-            .messages
-            .iter()
-            .position(|message| matches!(message.role, ChatRole::User | ChatRole::Tool))
-            .unwrap();
+    {
+        let requests = model.0.requests.borrow();
+        assert_eq!(requests.len(), 3);
         assert!(
-            last_skill < first_history,
-            "{:?}",
-            request
+            requests[0]
+                .tools
+                .iter()
+                .any(|tool| tool.name == crate::tool_names::SKILL_LOAD)
+        );
+        assert!(
+            requests[0]
                 .messages
                 .iter()
-                .map(|m| (m.role, m.message_id.clone()))
-                .collect::<Vec<_>>()
+                .any(|message| message.text.contains("SKILL CATALOGUE"))
+        );
+        assert!(
+            !requests[0]
+                .messages
+                .iter()
+                .any(|message| message.text.contains("# Issue analysis"))
+        );
+        for request in &requests[1..] {
+            let receipt = request
+                .messages
+                .iter()
+                .position(|m| m.tool_call_id.as_deref() == Some("skill-body"))
+                .unwrap();
+            let bodies = request
+                .messages
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.text.contains("# Issue analysis"))
+                .collect::<Vec<_>>();
+            assert_eq!(bodies.len(), 1);
+            assert_eq!(bodies[0].0, receipt + 1);
+            assert_eq!(bodies[0].1.role, ChatRole::SystemEvent);
+            let catalogue = |r: &ModelRequest| {
+                r.messages
+                    .iter()
+                    .find(|m| m.message_id == "skill-catalogue")
+                    .unwrap()
+                    .text
+                    .clone()
+            };
+            assert_eq!(catalogue(request), catalogue(&requests[0]));
+        }
+        assert!(
+            !requests[1]
+                .messages
+                .iter()
+                .any(|message| message.role == ChatRole::UntrustedOutput
+                    && message.text.contains("# Investigation and reply checklist"))
+        );
+        assert!(
+            requests[2]
+                .messages
+                .iter()
+                .any(|message| message.role == ChatRole::UntrustedOutput
+                    && message.text.contains("# Investigation and reply checklist"))
         );
     }
-    assert!(
-        !requests[1]
-            .messages
-            .iter()
-            .any(|message| message.role == ChatRole::UntrustedOutput
-                && message.text.contains("# Investigation and reply checklist"))
-    );
-    assert!(
-        requests[2]
-            .messages
-            .iter()
-            .any(|message| message.role == ChatRole::UntrustedOutput
-                && message.text.contains("# Investigation and reply checklist"))
-    );
-    let saved = sessions.inner.borrow();
-    let saved = saved.as_ref().unwrap();
-    assert!(!saved.skills.uses(saved.input_revision).is_empty());
-    assert!(
-        !saved
-            .conversation
-            .iter()
-            .any(|message| message.text.contains("# Issue analysis"))
-    );
+    let restored = {
+        let saved = sessions.inner.borrow();
+        let saved = saved.as_ref().unwrap();
+        assert!(!saved.skills.uses(saved.input_revision).is_empty());
+        assert!(
+            !saved
+                .conversation
+                .iter()
+                .any(|message| message.text.contains("# Issue analysis"))
+        );
+        assert_eq!(
+            saved
+                .conversation
+                .iter()
+                .filter(|message| message.role == ChatRole::Tool
+                    && message.text.contains("\"status\":\"loaded\""))
+                .count(),
+            2
+        );
+        PersistedAgentSession::decode_json(&saved.encode_json_for_storage().unwrap()).unwrap()
+    };
+    // Production admission advances the input separately from turn claims.
+    let mut restored = restored;
+    restored.input_revision += 1;
+    restored
+        .begin_focus_epoch(restored.input_revision, [])
+        .unwrap();
+    *sessions.inner.borrow_mut() = Some(restored);
+    let mut follow = claim();
+    follow.turn_id = "turn-2".into();
+    follow.request_id = Some("next".into());
+    model.0.turns.borrow_mut().push_back(answer("again"));
+    run_agent_turn(
+        &deps(&sessions, &model, &tools, &[], &clock),
+        follow,
+        ChatMessage::text("next", ChatRole::User, "Continue"),
+        &mut sink,
+    )
+    .await
+    .unwrap();
+    let requests = model.0.requests.borrow();
+    let last = &requests.last().unwrap().messages;
+    assert!(last.iter().any(|m| m.text.contains("No issue access")));
     assert_eq!(
-        saved
-            .conversation
-            .iter()
-            .filter(|message| message.role == ChatRole::Tool
-                && message.text.contains("\"status\":\"loaded\""))
+        last.iter()
+            .filter(|m| m.text.contains("# Issue analysis"))
             .count(),
-        2
+        1
+    );
+    assert!(
+        !last
+            .iter()
+            .any(|m| m.text.contains("# Investigation and reply checklist"))
+    );
+    assert!(
+        sessions
+            .inner
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .skills
+            .uses(sessions.inner.borrow().as_ref().unwrap().input_revision)
+            .is_empty()
     );
 }
 

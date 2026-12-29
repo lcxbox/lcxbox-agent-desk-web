@@ -597,12 +597,9 @@ async fn updating_a_loaded_skill_keeps_the_old_version_for_this_input() {
         serde_json::from_str(&turn.conversation.last().unwrap().text).unwrap();
     assert_eq!(receipt["decided_by"], "owner");
     assert_eq!(receipt["version"], 2);
-    assert!(
-        receipt["note"]
-            .as_str()
-            .unwrap()
-            .contains("keeps using the loaded version 1; new owner messages use version 2")
-    );
+    assert!(receipt["note"].as_str().unwrap().contains(
+        "keeps using the loaded version 1; only an explicit reload switches to version 2"
+    ));
     assert_eq!(turn.skills.loaded_stored(1), [(skill.skill_id.clone(), 1)]);
 }
 
