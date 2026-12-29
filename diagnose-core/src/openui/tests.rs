@@ -7,6 +7,35 @@ fn render(raw: &str) -> Vec<Part> {
 }
 
 #[test]
+fn chart_rows_missing_only_the_outer_open_bracket_still_require_valid_data() {
+    for kind in ["bar", "pie"] {
+        let valid = format!(
+            "```openui\nroot = Stack([GeneratedChart(\"{kind}\",\"使用量\",\"GB\",[\"大小\"],[[\"已用\",18.05],[\"可用\",16.31]])])\n```"
+        );
+        let missing = valid.replace("[[", "[");
+        let expected = render(&valid);
+        assert_eq!(expected[0].rows.len(), 2);
+        assert_eq!(render(&missing), expected);
+        let mut preview = Preview::new("answer".into(), "t", Some(Sources::default()));
+        let mut frames = Vec::new();
+        for ch in missing.chars() {
+            frames.extend(preview.push(&ch.to_string(), None, 250));
+        }
+        frames.extend(preview.push("", Some(&missing), 500));
+        assert_eq!(frames.last().unwrap().part, expected[0]);
+        for bad in [
+            missing.replace("16.31", "null"),
+            missing.replace("16.31", "16.31,99"),
+            missing.replace("16.31", "fn()"),
+            missing.replace("16.31", "16.31]"),
+            missing.replace("16.31]]", "16.31]"),
+        ] {
+            assert_eq!(render(&bad)[0].kind, Kind::Unavailable);
+        }
+    }
+}
+
+#[test]
 fn first_row_before_fence_close_and_terminal_replay() {
     let mut preview = Preview::new("answer".into(), "t", Some(Sources::default()));
     let (a, b) = BODY.split_once("120").unwrap();
@@ -128,6 +157,11 @@ fn only_the_reviewed_idle_response_can_start_a_followup() {
     answer.turn_id = s.current_turn_id.clone();
     Document::bind(&mut answer, Some(&Sources::default()));
     s.conversation = vec![input, answer];
+    let encoded = s.encode_json_for_storage().unwrap();
+    s = *PersistedAgentSession::decode_boxed_json(&encoded).unwrap();
+    let parts = Document::project(&s.conversation[1], &Sources::default());
+    assert_eq!(parts, render(BODY));
+    assert_eq!(parts[1].rows.len(), 2);
     assert_eq!(interactive_id(&s).as_deref(), Some("a"));
     let Some(LoopOutcome::Answered(replayed)) = committed_input_outcome(&s, "q") else {
         panic!("expected answer")

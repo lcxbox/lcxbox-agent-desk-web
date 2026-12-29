@@ -517,11 +517,34 @@ mod tests {
             ),
         );
         Document::bind(&mut answer, Some(&sources));
-        let mut history = vec![r, answer.clone()];
+        let mut session = PersistedAgentSession::new(
+            "chat",
+            "owner",
+            "device",
+            1,
+            desk_agent_protocol::AgentScope {
+                granted: vec![],
+                expires_at: None,
+                policy_name: None,
+            },
+            "2026-12-28T00:00:00Z",
+        );
+        session.conversation = vec![r, answer.clone()];
+        let saved = session.encode_json_for_storage().unwrap();
+        let restored = PersistedAgentSession::decode_boxed_json(&saved).unwrap();
+        let cold = crate::session::encode_history_chunk(&session.conversation).unwrap();
+        let archived = crate::session::decode_history_chunk(&cold).unwrap();
+        for messages in [&restored.conversation, &archived] {
+            assert_eq!(messages[0].sample, session.conversation[0].sample);
+            assert_eq!(messages[1].display, answer.display);
+            assert_eq!(messages[1].text, answer.text);
+        }
+        let mut history = restored.conversation;
         hydrate(&mut history);
         let projected = Document::project(&history[1], &Sources::default());
         assert_eq!(projected[0].kind, Kind::Metrics);
         assert_eq!(projected[0].rows[0].values, [Some("13.5".into())]);
+        assert_eq!(projected[1].action, "details");
         assert!(
             Document::project(&answer, &Sources::default())
                 .iter()
