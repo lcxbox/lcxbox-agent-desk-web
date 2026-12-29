@@ -71,3 +71,5 @@ Changes apply to the next message; message retries retain the original selection
 ## Present data with OpenUI
 
 Ask the agent for the chart you want. Chat supports charts, follow-up buttons and short forms by default. The agent loads the built-in `openui` instructions on demand and can reuse them on follow-ups while they remain in context. You don’t need to select the skill again. Plotting numbers you provide requires no device. For device readings, specify the device and metric.
+
+On the web and desktop, the first column stays in view as you scroll across a wide table. Filter processes by name or PID and select a column heading to sort. Device samples show CPU usage to two decimal places and changes in percentage points. Memory values use automatically selected units. Sorting uses the original values.

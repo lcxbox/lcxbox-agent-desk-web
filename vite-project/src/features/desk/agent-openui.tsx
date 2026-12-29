@@ -1,12 +1,53 @@
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { formatBytes } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { formText, type DisplayPart as Part, type Interaction } from './openui';
 
 const colors = ['#0284c7', '#d97706', '#059669', '#9333ea', '#e11d48', '#64748b'];
-function Plot({ part: p }: { part: Part }) {
+function sampleTitle(field: string, zh: boolean) {
+    switch (field) {
+        case 'name':
+            return zh ? '进程名称' : 'Process';
+        case 'pid':
+            return 'PID';
+        case 'cpuPct':
+            return 'CPU';
+        case 'memoryBytes':
+            return zh ? '内存' : 'Memory';
+        case 'usedBytes':
+            return zh ? '已用内存' : 'Used memory';
+        case 'totalBytes':
+            return zh ? '总内存' : 'Total memory';
+        case 'Processes':
+            return zh ? '进程' : field;
+        case 'System':
+            return zh ? '系统' : field;
+        default:
+            return field;
+    }
+}
+
+function displayValue(p: Part, column: number, raw: string | null, zh: boolean, delta = false) {
+    if (raw == null) return '—';
+    if (!p.sampled) return raw;
+    switch (p.series[column]) {
+        case 'cpuPct':
+            return Number(raw).toFixed(2) + (delta ? (zh ? ' 个百分点' : ' pp') : '%');
+        case 'memoryBytes':
+        case 'usedBytes':
+        case 'totalBytes': {
+            const bytes = Number(raw);
+            return (bytes < 0 ? '-' : '') + formatBytes(Math.abs(bytes));
+        }
+        default:
+            return raw;
+    }
+}
+
+function Plot({ part: p, zh }: { part: Part; zh: boolean }) {
     const { rows, series } = p;
     const [point, highlight] = useState(0);
     const selected = rows[point] ?? rows[0];
@@ -19,7 +60,12 @@ function Plot({ part: p }: { part: Part }) {
     let offset = 0;
     return (
         <>
-            <svg viewBox="0 0 460 175" role="img" aria-label={p.text} className="w-full max-h-64">
+            <svg
+                viewBox="0 0 460 175"
+                role="img"
+                aria-label={p.sampled ? sampleTitle(p.text, zh) : p.text}
+                className="w-full max-h-64"
+            >
                 {p.kind === 'pie' ? (
                     rows.map((row, i) => {
                         const size = Number(row.values[1] ?? 0);
@@ -93,12 +139,17 @@ function Plot({ part: p }: { part: Part }) {
             {selected && (
                 <div className="flex flex-wrap gap-3 text-xs tabular-nums">
                     <strong>{selected.label}</strong>
-                    {series.map((name, i) => (
-                        <span key={name}>
-                            <span style={{ color: colors[i] }}>● </span>
-                            {name} {selected.values[i]} {i === 1 && p.kind === 'pie' ? '' : p.unit}
-                        </span>
-                    ))}
+                    {series.map((name, i) => {
+                        const share = p.kind === 'pie' && i === 1;
+                        const title = p.sampled ? sampleTitle(name, zh) : name;
+                        return (
+                            <span key={name}>
+                                <span style={{ color: colors[i] }}>● </span>
+                                {share ? (zh ? '占比' : 'Share') : title} {displayValue(p, i, selected.values[i], zh)}
+                                {share ? '%' : !p.sampled && p.unit && ' ' + p.unit}
+                            </span>
+                        );
+                    })}
                 </div>
             )}
         </>
@@ -108,59 +159,100 @@ function Plot({ part: p }: { part: Part }) {
 function Data({ part: p, zh }: { part: Part; zh: boolean }) {
     const [query, filter] = useState('');
     const [order, sort] = useState(0);
+    const processes = p.kind === 'processes';
+    const nameIndex = processes ? p.series.indexOf('name') : -1;
+    const pidIndex = processes ? p.series.indexOf('pid') : -1;
+    const columns = p.series.map((_, i) => i).filter((i) => i !== nameIndex);
     const rows = p.rows.filter((r) => r.label.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
     const index = Math.abs(order) - 1;
-    if (order)
-        rows.sort(
-            (a, b) =>
-                String(a.values[index] ?? '').localeCompare(String(b.values[index] ?? ''), undefined, {
-                    numeric: true,
-                }) * Math.sign(order),
+    if (order) {
+        rows.sort((a, b) => {
+            const x = a.values[index],
+                y = b.values[index];
+            if (x == null || y == null) return Number(x == null) - Number(y == null);
+            const result =
+                index === nameIndex ? x.localeCompare(y, undefined, { numeric: true }) : Number(x) - Number(y);
+            return result * Math.sign(order);
+        });
+    }
+
+    function rowTitle(row: Part['rows'][number], delta: boolean) {
+        if (delta) return zh ? '变化' : 'Change';
+        if (pidIndex < 0) return row.label;
+        if (nameIndex >= 0) return row.values[nameIndex];
+        // A process label includes its PID even when the name field was omitted.
+        const suffix = ' (' + row.values[pidIndex] + ')';
+        return row.label.endsWith(suffix) ? row.label.slice(0, -suffix.length) : row.label;
+    }
+
+    function heading(i: number, title: string) {
+        if (!processes || i < 0) return title;
+        return (
+            <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-7 px-1 text-xs"
+                onClick={() => sort(order === i + 1 ? -order : i + 1)}
+            >
+                {title} {index === i ? (order > 0 ? '↑' : '↓') : ''}
+            </Button>
         );
+    }
+
+    const processLabels = processes || (p.kind === 'bar' && p.sampled);
+    const sampleHeading = processLabels ? sampleTitle('name', zh) : zh ? '采样时间' : 'Sample time';
+    const first = p.sampled ? sampleHeading : p.unit;
     return (
-        <div className="overflow-auto max-h-72">
-            {p.kind === 'processes' && (
+        <div className="min-w-0 space-y-2">
+            {processes && (
                 <Input
                     value={query}
                     onChange={(e) => filter(e.target.value)}
                     placeholder={zh ? '筛选进程' : 'Filter processes'}
                 />
             )}
-            <table className="w-full text-xs tabular-nums">
-                <thead>
-                    <tr>
-                        <th>{p.unit}</th>
-                        {p.series.map((name, i) => (
-                            <th className="p-2 text-right" key={name}>
-                                {p.kind === 'processes' ? (
-                                    <Button
-                                        type="button"
-                                        variant="ghost"
-                                        size="sm"
-                                        onClick={() => sort(order === i + 1 ? -order : i + 1)}
-                                    >
-                                        {name} {index === i ? (order > 0 ? '↑' : '↓') : ''}
-                                    </Button>
-                                ) : (
-                                    name
-                                )}
+            <div className="max-h-72 overflow-auto [container-type:inline-size]">
+                <table className="w-max min-w-full border-separate border-spacing-0 whitespace-nowrap text-right text-xs tabular-nums">
+                    <thead>
+                        <tr>
+                            <th scope="col" className="sticky left-0 top-0 z-20 bg-card p-2 text-left">
+                                <div className="w-max min-w-[min(6rem,44cqw)] max-w-[min(15rem,44cqw)] whitespace-normal [overflow-wrap:anywhere]">
+                                    {heading(nameIndex, first)}
+                                </div>
                             </th>
-                        ))}
-                    </tr>
-                </thead>
-                <tbody>
-                    {rows.map((row, i) => (
-                        <tr className="border-t" key={i}>
-                            <th className="text-left font-medium p-2">{row.label}</th>
-                            {row.values.map((v, j) => (
-                                <td key={j} className="text-right p-2">
-                                    {v ?? '—'}
-                                </td>
+                            {columns.map((i) => (
+                                <th scope="col" className="sticky top-0 z-10 bg-card p-2 text-right" key={i}>
+                                    {heading(i, p.sampled ? sampleTitle(p.series[i], zh) : p.series[i])}
+                                </th>
                             ))}
                         </tr>
-                    ))}
-                </tbody>
-            </table>
+                    </thead>
+                    <tbody>
+                        {rows.map((row, i) => {
+                            // A comparison contains the two samples followed by their difference.
+                            const delta = p.kind === 'compare' && i === 2;
+                            return (
+                                <tr key={i}>
+                                    <th
+                                        scope="row"
+                                        className="sticky left-0 z-[1] border-t bg-card p-2 text-left font-medium"
+                                    >
+                                        <div className="w-max min-w-[min(6rem,44cqw)] max-w-[min(15rem,44cqw)] whitespace-normal [overflow-wrap:anywhere]">
+                                            {rowTitle(row, delta)}
+                                        </div>
+                                    </th>
+                                    {columns.map((j) => (
+                                        <td key={j} className="min-w-16 border-t p-2">
+                                            {displayValue(p, j, row.values[j], zh, delta)}
+                                        </td>
+                                    ))}
+                                </tr>
+                            );
+                        })}
+                    </tbody>
+                </table>
+            </div>
         </div>
     );
 }
@@ -324,7 +416,7 @@ export function AgentOpenUI({
                     return <small key={id}>{zh ? '此内容无法展示' : 'Content unavailable'}</small>;
                 if (p.kind === 'button' && ['data', 'details'].includes(p.action))
                     return (
-                        <div key={id}>
+                        <div className="min-w-0" key={id}>
                             <Button
                                 aria-expanded={p.action === 'details' ? Boolean(expanded[id]) : undefined}
                                 type="button"
@@ -370,7 +462,7 @@ export function AgentOpenUI({
                 return (
                     <section key={id} className="rounded-xl border bg-card text-card-foreground p-4 space-y-3 min-w-0">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                            <strong>{p.text}</strong>
+                            <strong>{p.sampled ? sampleTitle(p.text, zh) : p.text}</strong>
                             <span className="text-xs text-muted-foreground">
                                 {p.sampled
                                     ? (zh ? '设备采样' : 'Device sample') + ' · ' + p.device
@@ -390,7 +482,7 @@ export function AgentOpenUI({
                             </small>
                         )}
                         {streaming && p.kind === 'pie' && <small>{zh ? '占比暂定' : 'Provisional shares'}</small>}
-                        {chart && !expanded[id] ? <Plot part={p} /> : <Data part={p} zh={zh} />}
+                        {chart && !expanded[id] ? <Plot part={p} zh={zh} /> : <Data part={p} zh={zh} />}
                         {p.truncated && <small>{zh ? '仅展示部分结果' : 'Partial results'}</small>}
                     </section>
                 );
