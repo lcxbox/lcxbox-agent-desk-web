@@ -139,6 +139,43 @@ pub(super) fn append(config: &GlobalConfig, mut add: impl FnMut(&str, &str, Sett
         storage_budget_bytes
     );
     fields!("approval", approval_runtime, format_retry_count);
+    fields!(
+        "gateway",
+        speech_gateway,
+        enabled,
+        asr_enabled,
+        tts_enabled,
+        request_timeout_ms
+    );
+    for (field, present) in [
+        (
+            "speech_wire_protocol",
+            config.speech_gateway.speech_wire_protocol.is_some(),
+        ),
+        (
+            "base_url",
+            config
+                .speech_gateway
+                .base_url
+                .as_deref()
+                .is_some_and(|v| !v.trim().is_empty()),
+        ),
+        (
+            "voice",
+            config
+                .speech_gateway
+                .voice
+                .as_deref()
+                .is_some_and(|v| !v.trim().is_empty()),
+        ),
+        ("api_key", config.speech_gateway.api_key_set()),
+    ] {
+        add(
+            "gateway",
+            &format!("speech_gateway.{field}"),
+            from_override(present),
+        );
+    }
     fields!("completion", terminal_completion, max_output_tokens);
     fields!("usage", usage_retention, turn_days, agent_session_days);
     add(
@@ -313,6 +350,8 @@ mod tests {
         c.ai_gateway_profiles.revision += 1;
         c.approval_gateway.configuration_revision += 1;
         c.approval_gateway_profiles.revision += 1;
+        c.speech_gateway.connection_revision += 1;
+        c.speech_gateway.configuration_revision += 1;
         c.automation_policy.revision += 1;
         c.agent_data_settings.explanation_version += 1;
         assert!(customized(&s).is_empty());
@@ -323,6 +362,9 @@ mod tests {
         c.ai_gateway.exec_enabled = false;
         c.ai_gateway.model = Some("private-model-name".into());
         c.approval_gateway.gateway.max_context_tokens = Some(65536);
+        c.speech_gateway.base_url = Some("   ".into());
+        c.speech_gateway.voice = Some("   ".into());
+        c.speech_gateway.api_key = Some("synthetic-speech-catalog-secret".into());
         c.automation_policy.auto_trigger_enabled = false;
         c.context_management.summary_max_output_tokens += 1;
         c.goal_budget_policy.limits.model_calls = None;
@@ -339,6 +381,7 @@ mod tests {
             "ai_gateway.exec_enabled",
             "ai_gateway.model",
             "approval_gateway.max_context_tokens",
+            "speech_gateway.api_key",
             "automation_policy.auto_trigger_enabled",
             "context_management.summary_max_output_tokens",
             "goal_budget_policy.limits.model_calls",

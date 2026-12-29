@@ -29,6 +29,7 @@ fn raw(config: &GlobalConfig) -> Result<Map<String, Value>, DbErr> {
         ),
         ("approval_trace".into(), value(&config.approval_trace)?),
         ("approval_runtime".into(), value(&config.approval_runtime)?),
+        ("speech_gateway".into(), value(&config.speech_gateway)?),
         ("web_search".into(), value(&config.web_search)?),
         (
             "issue_connections".into(),
@@ -251,6 +252,8 @@ impl<'de> Deserialize<'de> for GlobalConfig {
                 .map_err(serde::de::Error::custom)?,
             approval_runtime: decode(take("approval_runtime"), "approval_runtime")
                 .map_err(serde::de::Error::custom)?,
+            speech_gateway: decode(take("speech_gateway"), "speech_gateway")
+                .map_err(serde::de::Error::custom)?,
             web_search: decode(take("web_search"), "web_search")
                 .map_err(serde::de::Error::custom)?,
             issue_connections: decode(take("issue_connections"), "issue_connections")
@@ -377,11 +380,32 @@ pub(super) fn business_values(config: &GlobalConfig) -> Result<BTreeMap<String, 
             "profile": values["approval_gateway.profile"],
         }),
     );
+    let speech_raw = value(&config.speech_gateway)?;
+    values.insert(
+        "speech_gateway.connection".into(),
+        serde_json::json!({
+            "speech_wire_protocol": speech_raw["speech_wire_protocol"],
+            "base_url": speech_raw["base_url"],
+            "api_key": speech_raw["api_key"],
+        }),
+    );
+    values.insert(
+        "speech_gateway.configuration".into(),
+        serde_json::json!({
+            "enabled": config.speech_gateway.enabled,
+            "asr_enabled": config.speech_gateway.asr_enabled,
+            "tts_enabled": config.speech_gateway.tts_enabled,
+            "connection": values["speech_gateway.connection"],
+            "voice": config.speech_gateway.voice,
+            "request_timeout_ms": config.speech_gateway.request_timeout_ms,
+        }),
+    );
     for (name, mut section) in raw(config)? {
         if matches!(
             name.as_str(),
             "ai_gateway"
                 | "approval_gateway"
+                | "speech_gateway"
                 | "oss_config_metadata"
                 | "usage_retention"
                 | SECRET_STORE_SECTION
@@ -413,6 +437,8 @@ pub(super) fn revision(config: &GlobalConfig, key: &str) -> String {
             config.approval_gateway.configuration_revision.to_string()
         }
         "approval_gateway_profiles" => config.approval_gateway_profiles.revision.to_string(),
+        "speech_gateway.connection" => config.speech_gateway.connection_revision.to_string(),
+        "speech_gateway.configuration" => config.speech_gateway.configuration_revision.to_string(),
         "web_search" => config.web_search.revision.to_string(),
         "issue_connections" => config.issue_connections.revision.to_string(),
         "context_management" => config.context_management.revision.to_string(),
@@ -442,7 +468,10 @@ pub(super) fn advance_revision(
     key: &str,
     previous: &str,
 ) -> Result<(), DbErr> {
-    if key.starts_with("ai_gateway.") || key.starts_with("approval_gateway.") {
+    if key.starts_with("ai_gateway.")
+        || key.starts_with("approval_gateway.")
+        || key.starts_with("speech_gateway.")
+    {
         let prev =
             crate::gateway_profiles::parse_canonical_i64(previous).map_err(|_| invalid(key))?;
         let next = prev.checked_add(1).ok_or_else(|| invalid(key))?;
@@ -457,6 +486,8 @@ pub(super) fn advance_revision(
             "approval_gateway.configuration" => {
                 config.approval_gateway.configuration_revision = next
             }
+            "speech_gateway.connection" => config.speech_gateway.connection_revision = next,
+            "speech_gateway.configuration" => config.speech_gateway.configuration_revision = next,
             _ => unreachable!("known gateway revision"),
         }
     } else if matches!(key, "ai_gateway_profiles" | "approval_gateway_profiles") {

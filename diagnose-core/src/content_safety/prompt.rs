@@ -129,6 +129,16 @@ mod tests {
     }
 
     #[test]
+    fn desktop_assistance_surface_uses_the_frozen_wire_token() {
+        let prompt = build_input_prompt(&SafetyInput {
+            surface: ContentSafetySurface::DesktopAssistance,
+            text: "What is shown on the remote desktop?".into(),
+            trusted_context: None,
+        });
+        assert!(prompt.user.contains("\"surface\":\"desktop_assistance\""));
+    }
+
+    #[test]
     fn image_prompt_never_serializes_the_data_url() {
         let request = SafetyImage {
             surface: ContentSafetySurface::AgentAnswer,

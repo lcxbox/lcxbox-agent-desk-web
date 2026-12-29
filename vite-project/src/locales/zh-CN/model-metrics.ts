@@ -859,6 +859,7 @@ export default {
     "modelMetrics.runtimeValue.automation": "自动化",
     "modelMetrics.runtimeValue.provider_probe": "供应商探测",
     "modelMetrics.runtimeValue.documentation_support": "文档支持",
+    "modelMetrics.runtimeValue.desktop_assistance": "桌面协作",
     "modelMetrics.runtimeValue.input": "输入",
     "modelMetrics.runtimeValue.action": "动作",
     "modelMetrics.runtimeValue.output": "输出",

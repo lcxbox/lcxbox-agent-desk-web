@@ -859,6 +859,7 @@ export default {
     "modelMetrics.runtimeValue.automation": "Automation",
     "modelMetrics.runtimeValue.provider_probe": "Provider probe",
     "modelMetrics.runtimeValue.documentation_support": "Documentation support",
+    "modelMetrics.runtimeValue.desktop_assistance": "Desktop assistance",
     "modelMetrics.runtimeValue.input": "Input",
     "modelMetrics.runtimeValue.action": "Action",
     "modelMetrics.runtimeValue.output": "Output",

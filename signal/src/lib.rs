@@ -65,6 +65,7 @@ pub mod schedule_budget_policy;
 pub mod schedule_executor;
 pub mod schedule_store;
 pub mod service;
+pub mod speech_gateway;
 pub mod subagent_policy;
 pub mod terminal_completion_config;
 pub mod terminal_orchestrator;

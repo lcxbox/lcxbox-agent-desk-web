@@ -29,6 +29,7 @@ pub enum ContentSafetySurface {
     Automation,
     ProviderProbe,
     DocumentationSupport,
+    DesktopAssistance,
 }
 
 /// Trust boundary at which a safety verdict applies.
@@ -176,6 +177,14 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&ContentSafetySurface::DocumentationSupport).unwrap(),
             "\"documentation_support\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ContentSafetySurface::DesktopAssistance).unwrap(),
+            "\"desktop_assistance\""
+        );
+        assert_eq!(
+            serde_json::from_str::<ContentSafetySurface>("\"desktop_assistance\"").unwrap(),
+            ContentSafetySurface::DesktopAssistance
         );
         assert!(
             serde_json::from_str::<ContentSafetyDecision>("\"review\"").is_err(),

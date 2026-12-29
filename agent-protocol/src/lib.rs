@@ -62,6 +62,7 @@ pub mod remote_tool;
 pub mod schedule;
 pub mod service_status;
 pub use service_status::{ServiceEntry, ServiceStatusOutput, ServiceStatusParams};
+pub mod speech;
 pub mod terminal_complete;
 pub mod tool_names;
 pub mod visual_evidence;

@@ -1255,3 +1255,71 @@ fn configuration_layer_is_isolated_from_connection_and_profile_revisions_while_r
         base.ai_gateway.profile_revision + 1
     );
 }
+
+#[test]
+fn speech_gateway_toml_round_trips_and_manual_edits_bump_matching_revisions() {
+    let mut config = GlobalConfig::default();
+    config.speech_gateway.enabled = true;
+    config.speech_gateway.asr_enabled = true;
+    config.speech_gateway.tts_enabled = true;
+    config.speech_gateway.speech_wire_protocol =
+        Some(desk_agent_protocol::speech::SpeechWireProtocol::DeepseekSpeechV1);
+    config.speech_gateway.base_url = Some("https://api.example.com/v1".into());
+    config.speech_gateway.api_key = Some("synthetic-speech-key".into());
+    config.speech_gateway.voice = Some("voice-a".into());
+    config.speech_gateway.request_timeout_ms = 20_000;
+    config.initialize_metadata().unwrap();
+
+    let encoded = toml::to_string(&config).unwrap();
+    assert!(encoded.contains("[speech_gateway]"));
+    assert!(encoded.contains("connection_revision = \"1\""));
+    assert!(encoded.contains("configuration_revision = \"1\""));
+
+    let mut reopened: GlobalConfig = toml::from_str(&encoded).unwrap();
+    assert!(!reopened.initialize_metadata().unwrap());
+    assert_eq!(reopened.speech_gateway, config.speech_gateway);
+    assert!(!format!("{:?}", reopened.speech_gateway).contains("synthetic-speech-key"));
+
+    // Editing a non-connection field bumps only configuration_revision.
+    let edited_cfg = encoded.replace("request_timeout_ms = 20000", "request_timeout_ms = 25000");
+    let mut reopened_cfg: GlobalConfig = toml::from_str(&edited_cfg).unwrap();
+    assert!(reopened_cfg.initialize_metadata().unwrap());
+    assert_eq!(reopened_cfg.speech_gateway.connection_revision, 1);
+    assert_eq!(reopened_cfg.speech_gateway.configuration_revision, 2);
+
+    // Editing a connection field bumps both connection_revision and configuration_revision.
+    let edited_conn = encoded.replace(
+        "base_url = \"https://api.example.com/v1\"",
+        "base_url = \"https://api2.example.com/v1\"",
+    );
+    let mut reopened_conn: GlobalConfig = toml::from_str(&edited_conn).unwrap();
+    assert!(reopened_conn.initialize_metadata().unwrap());
+    assert_eq!(reopened_conn.speech_gateway.connection_revision, 2);
+    assert_eq!(reopened_conn.speech_gateway.configuration_revision, 2);
+
+    // Missing [speech_gateway] in an older config file defaults cleanly without bumping.
+    let mut legacy_value: toml::Value = toml::from_str(&encoded).unwrap();
+    legacy_value
+        .as_table_mut()
+        .unwrap()
+        .remove("speech_gateway");
+    if let Some(meta) = legacy_value
+        .get_mut("oss_config_metadata")
+        .and_then(toml::Value::as_table_mut)
+    {
+        for map_key in ["fingerprints", "revisions"] {
+            if let Some(m) = meta.get_mut(map_key).and_then(toml::Value::as_table_mut) {
+                m.remove("speech_gateway.connection");
+                m.remove("speech_gateway.configuration");
+            }
+        }
+    }
+    let mut legacy: GlobalConfig =
+        toml::from_str(&toml::to_string(&legacy_value).unwrap()).unwrap();
+    // Adding missing section metadata asks to save once, while revisions stay at default 1.
+    assert!(legacy.initialize_metadata().unwrap());
+    assert_eq!(legacy.speech_gateway, SpeechGatewayConfig::default());
+    assert_eq!(legacy.speech_gateway.connection_revision, 1);
+    assert_eq!(legacy.speech_gateway.configuration_revision, 1);
+    assert!(!legacy.initialize_metadata().unwrap());
+}

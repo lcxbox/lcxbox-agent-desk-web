@@ -25,16 +25,17 @@ use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 
 use crate::{
     approval_model_provider::ApprovalModelConfig, model_provider::ModelProviderConfig,
-    usage_retention::UsageRetentionConfig,
+    speech_gateway::SpeechGatewayConfig, usage_retention::UsageRetentionConfig,
 };
 
-pub const SECTION_NAMES: [&str; 26] = [
+pub const SECTION_NAMES: [&str; 27] = [
     "ai_gateway",
     "ai_gateway_profiles",
     "approval_gateway",
     "approval_gateway_profiles",
     "approval_trace",
     "approval_runtime",
+    "speech_gateway",
     "web_search",
     "issue_connections",
     "context_management",
@@ -132,6 +133,7 @@ pub struct GlobalConfig {
     pub approval_gateway_profiles: crate::gateway_profiles::ApprovalGatewayProfilesConfig,
     pub approval_trace: desk_signal_facade::model::approval_trace::ApprovalTraceSettings,
     pub approval_runtime: desk_signal_facade::model::approval_runtime::ApprovalRuntimeSettings,
+    pub speech_gateway: SpeechGatewayConfig,
     pub web_search: SearchConfig,
     pub issue_connections: desk_signal_facade::mcp_client::settings::IssueConnectionsConfig,
     pub context_management: PlatformContextPolicy,
@@ -171,6 +173,7 @@ impl Default for GlobalConfig {
             approval_trace:
                 desk_signal_facade::model::approval_trace::ApprovalTraceSettings::defaults(false),
             approval_runtime: Default::default(),
+            speech_gateway: SpeechGatewayConfig::default(),
             web_search: SearchConfig::default(),
             issue_connections: Default::default(),
             context_management: PlatformContextPolicy::default(),
@@ -229,6 +232,9 @@ impl GlobalConfig {
             return Err(invalid("approval_gateway"));
         }
         self.approval_gateway_profiles.validate()?;
+        self.speech_gateway
+            .validate()
+            .map_err(|_| invalid("speech_gateway"))?;
         self.web_search
             .validate()
             .map_err(|_| invalid("web_search"))?;
