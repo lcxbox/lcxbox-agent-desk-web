@@ -1136,10 +1136,10 @@ impl TraceBackend for Store {
         let session = agent_session::Entity::find()
             .filter(agent_session::Column::ConversationId.eq(&id.conversation_id))
             .filter(agent_session::Column::ActorId.eq(&id.owner_id))
-            .filter(agent_session::Column::DeviceId.eq(&id.device_id))
             .one(&txn)
             .await
-            .map_err(|_| ())?;
+            .map_err(|_| ())?
+            .filter(|row| row.device_id.is_empty() || row.device_id == id.device_id);
         if session.is_none() {
             return Err(());
         }
@@ -1218,11 +1218,10 @@ impl TraceBackend for Store {
         let alive = agent_session::Entity::find()
             .filter(agent_session::Column::ConversationId.eq(&id.conversation_id))
             .filter(agent_session::Column::ActorId.eq(&id.owner_id))
-            .filter(agent_session::Column::DeviceId.eq(&id.device_id))
             .one(&txn)
             .await
             .map_err(|_| TraceAppendError::Unavailable)?
-            .is_some();
+            .is_some_and(|row| row.device_id.is_empty() || row.device_id == id.device_id);
         let root_alive = id.root_conversation_id == id.conversation_id
             || agent_session::Entity::find()
                 .filter(agent_session::Column::ConversationId.eq(&id.root_conversation_id))

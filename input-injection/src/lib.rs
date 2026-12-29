@@ -5,7 +5,7 @@
 //! This crate provides platform-abstracted interfaces and implementations for:
 //! - Mouse event injection (Windows, Linux/uinput, Linux/Wayland Portal, macOS)
 //! - Keyboard event injection (Windows, Linux/uinput, Linux/Wayland Portal, macOS)
-//! - Host control (display settings, block input, private screen, clipboard)
+//! - Host control (private screen, clipboard)
 //!
 //! It is a pure library crate with no dependency on web frameworks (actix-web)
 //! or WebRTC. Both `web/server` and `desk-worker` depend on this crate.

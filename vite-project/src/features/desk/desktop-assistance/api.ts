@@ -1,4 +1,8 @@
 import { deskErrorCodeEnum } from '@/services/types';
+import type {
+    DesktopAssistanceAnnotation,
+    DesktopAssistanceHandoffProposal,
+} from './annotation-state';
 
 export type DesktopAssistanceMode = 'ask_once' | 'continuous_observe';
 export type DesktopAssistanceStatus = 'active' | 'completed' | 'stopped' | 'expired' | 'revoked';
@@ -17,6 +21,7 @@ export interface DesktopAssistanceCapabilities {
     min_image_interval_secs: number;
     lease_renew_secs: number;
     lease_ttl_secs: number;
+    annotations_supported?: boolean;
 }
 
 export interface DesktopAssistanceSessionView {
@@ -42,6 +47,12 @@ export interface SubmitFrameResponse {
     completed: boolean;
     tts_available: boolean;
     play_generation: number;
+    frame_seq?: number;
+    frame_width?: number;
+    frame_height?: number;
+    video_source_key?: string | null;
+    annotations?: DesktopAssistanceAnnotation[];
+    handoff_proposal?: DesktopAssistanceHandoffProposal | null;
 }
 
 export interface UtteranceResponse {
@@ -162,6 +173,7 @@ export function submitObservationFrame(
         image_base64_jpeg: string;
         width: number;
         height: number;
+        include_annotations?: boolean;
     },
     signal?: AbortSignal,
 ) {

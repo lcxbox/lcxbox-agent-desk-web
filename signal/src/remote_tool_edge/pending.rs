@@ -165,6 +165,17 @@ impl SignalComputerActionPendingStore {
             .clone()
     }
 
+    /// Drop a waiter entry when no other subscriber holds the same `Notify`,
+    /// preventing unbounded `waiters` growth after timeouts or cancellations.
+    pub fn release(&self, generation: &str, notify: &Arc<tokio::sync::Notify>) {
+        let mut waiters = self.waiters.lock().expect("computer action waiter lock");
+        if waiters.get(generation).is_some_and(|existing| {
+            Arc::ptr_eq(existing, notify) && Arc::strong_count(existing) == 2
+        }) {
+            waiters.remove(generation);
+        }
+    }
+
     pub fn notify_waiters(&self, generation: &str) {
         let notify = self
             .waiters

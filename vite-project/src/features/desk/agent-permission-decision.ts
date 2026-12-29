@@ -73,11 +73,11 @@ export function permissionDecisionItems(
         return {
             itemId: item.itemId,
             decision: 'approve' as const,
-            resource_scope: edit.resourceScope ?? item.resourceScope,
-            operation_scope: edit.operationScope ?? item.operationScope,
-            export_destinations: item.exportDestinations.filter((_, index) =>
+            resourceScope: edit.resourceScope ?? item.resourceScope,
+            operationScope: edit.operationScope ?? item.operationScope,
+            exportDestinations: item.exportDestinations.filter((_, index) =>
                 destinationIndexes.includes(index)),
-            max_uses: isReusableWebHost(item) || isOutputInput(item) || isLaunchApp(item)
+            maxUses: isReusableWebHost(item) || isOutputInput(item) || isLaunchApp(item)
                 ? 1
                 : (edit.maxUses ?? item.suggestedMaxUses),
         };

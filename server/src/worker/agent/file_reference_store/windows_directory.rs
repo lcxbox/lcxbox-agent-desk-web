@@ -171,7 +171,18 @@ pub(super) fn enumerate_directory_from(
                     rows.push(DirectoryEntryProjection {
                         object_ref: match exact_name.as_deref() {
                             Some(name) if !is_directory => {
-                                Some(issue_child(stored, name, info.FileId as u64)?)
+                                match issue_child(stored, name, info.FileId as u64) {
+                                    Ok(object_ref) => Some(object_ref),
+                                    Err(err) => {
+                                        // A single locked or unreadable child must not
+                                        // abort enumeration of the rest of the directory.
+                                        log::debug!(
+                                            "skipping reference issuance for directory child: {}",
+                                            err.message
+                                        );
+                                        None
+                                    }
+                                }
                             }
                             _ => None,
                         },

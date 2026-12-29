@@ -186,7 +186,7 @@ pub struct DeskSession {
     pub session: DeskSessionSender,
     pub user: CurrentUser,
     /// Terminal map: from_connection_id -> RunningTerminal
-    pub terminal_map: HashMap<String, RunningTerminal>,
+    pub terminal_map: Arc<std::sync::Mutex<HashMap<String, RunningTerminal>>>,
     /// System setting helper
     pub host_control_helper: Box<dyn HostControlHelper + Send + Sync>,
     /// Whiteboard command sender bridged onto the host control hub. Always
@@ -305,7 +305,7 @@ impl DeskSession {
             settings,
             session,
             user,
-            terminal_map: HashMap::new(),
+            terminal_map: Arc::new(std::sync::Mutex::new(HashMap::new())),
             host_control_helper: helper,
             whiteboard_cmd_sender,
             host_control_hub,
@@ -465,7 +465,15 @@ impl DeskSession {
     /// `daemon::pc_manager` and their teardown happens through
     /// `StopMedia` / `daemon::worker_manager` instead.
     pub async fn shutdown(self) -> Result<(), DeskError> {
-        for terminal in self.terminal_map.into_values() {
+        let terminals = self
+            .terminal_map
+            .lock()
+            .map(|mut map| std::mem::take(&mut *map))
+            .unwrap_or_default();
+        for terminal in terminals.into_values() {
+            terminal
+                .replaced
+                .store(true, std::sync::atomic::Ordering::Release);
             let child_arc = terminal.child.clone();
             drop(terminal);
             if let Ok(mut child) = child_arc.lock() {
@@ -482,9 +490,16 @@ impl DeskSession {
     /// Cancel all worker-owned remote activity while keeping the session object
     /// reusable for a later authenticated unlock.
     pub async fn cancel_all_remote_activity(&mut self) -> u32 {
-        let terminals = std::mem::take(&mut self.terminal_map);
+        let terminals = self
+            .terminal_map
+            .lock()
+            .map(|mut map| std::mem::take(&mut *map))
+            .unwrap_or_default();
         let cancelled = terminals.len().min(u32::MAX as usize) as u32;
         for terminal in terminals.into_values() {
+            terminal
+                .replaced
+                .store(true, std::sync::atomic::Ordering::Release);
             let child_arc = terminal.child.clone();
             drop(terminal);
             if let Ok(mut child) = child_arc.lock() {

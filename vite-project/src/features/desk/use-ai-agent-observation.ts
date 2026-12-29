@@ -20,20 +20,14 @@ export type AgentOutcome =
     | { status: 'ok'; data: unknown }
     | { status: 'err'; data: AgentError };
 
-type WireAgentOutcome = AgentOutcome
+type WireAgentOutcome =
     | { status: 'Ok'; data: unknown }
-    | { status: 'Err'; data: AgentError }
-    | { Ok: unknown }
-    | { Err: AgentError };
+    | { status: 'Err'; data: AgentError };
 
 export function normalizeAgentOutcome(raw: WireAgentOutcome): AgentOutcome {
-    if ('status' in raw) {
-        return raw.status.toLowerCase() === 'ok'
-            ? { status: 'ok', data: raw.data }
-            : { status: 'err', data: raw.data as AgentError };
-    }
-    if ('Ok' in raw) return { status: 'ok', data: raw.Ok };
-    return { status: 'err', data: raw.Err };
+    return raw.status === 'Ok'
+        ? { status: 'ok', data: raw.data }
+        : { status: 'err', data: raw.data };
 }
 
 export type ObservationEntry = {

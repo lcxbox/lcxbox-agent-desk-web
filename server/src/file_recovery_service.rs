@@ -216,23 +216,25 @@ pub(crate) fn execute(
             Some((used, reserved))
         };
         let now = jiff::Timestamp::now().as_millisecond().max(1) as u64;
-        let mut outcome = execute_locked(&mut locked, &scope, &payload.request.command, now)?;
-        match &payload.request.command {
-            FileRecoveryCommand::RetryCleanup => {
-                locked
-                    .reconcile(&os_user, &mut quota.clone())
-                    .map_err(storage_failure)?;
-                locked
-                    .maintain_epoch_indexes(&os_user, &mut quota.clone(), 1)
-                    .map_err(storage_failure)?;
-            }
-            FileRecoveryCommand::DeleteConversation { .. }
-            | FileRecoveryCommand::Discard { .. } => {
-                if let Err(error) = quota.settle_vault(&mut locked, None) {
-                    tracing::warn!(error_kind = ?error.kind(), "File recovery quota settlement unconfirmed; deletion stays pending");
-                }
-            }
-            _ => (),
+        let outcome = execute_locked(&mut locked, &scope, &payload.request.command, now);
+        let command_settled_vault = matches!(
+            &payload.request.command,
+            FileRecoveryCommand::DeleteConversation { .. } | FileRecoveryCommand::Discard { .. }
+        );
+        if command_settled_vault
+            && (outcome.is_ok() || matches!(outcome, Err(FileRecoveryFailure::IdentityChanged)))
+            && let Err(error) = quota.settle_vault(&mut locked, None)
+        {
+            tracing::warn!(error_kind = ?error.kind(), "File recovery quota settlement unconfirmed; deletion stays pending");
+        }
+        let mut outcome = outcome?;
+        if matches!(&payload.request.command, FileRecoveryCommand::RetryCleanup) {
+            locked
+                .reconcile(&os_user, &mut quota.clone())
+                .map_err(storage_failure)?;
+            locked
+                .maintain_epoch_indexes(&os_user, &mut quota.clone(), 1)
+                .map_err(storage_failure)?;
         }
         match &mut outcome {
             FileRecoveryOutcome::Page { page } => {

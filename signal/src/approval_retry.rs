@@ -153,7 +153,9 @@ pub(crate) async fn advance(
         .await?
         .ok_or_else(invalid)?;
     let mut value = crate::agent_approval_store::decode(&stored)?;
-    value.reserve_tokens(tokens).map_err(|_| invalid())?;
+    value
+        .reserve_tokens(tokens)
+        .map_err(|_| sea_orm::DbErr::Custom("approval review budget exhausted".into()))?;
     save_delegation(&txn, &stored, &value, now).await?;
     let changed = review::Entity::update_many()
         .set(review::ActiveModel {

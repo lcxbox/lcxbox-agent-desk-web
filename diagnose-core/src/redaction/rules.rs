@@ -7,7 +7,7 @@
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
-use regex::Regex;
+use regex::{Regex, RegexSet};
 
 use super::custom::CustomRules;
 
@@ -189,103 +189,181 @@ struct FormatRule {
 
 struct Rules {
     format: Vec<FormatRule>,
+    format_set: RegexSet,
     full_only: Vec<FormatRule>,
+    full_only_set: RegexSet,
     assignment: Regex,
     env: Regex,
 }
 
 static RULES: LazyLock<Rules> = LazyLock::new(|| {
-    let rule = |kind, source: &str, group, high_confidence| FormatRule {
-        kind,
-        re: Regex::new(source)
-            .unwrap_or_else(|error| panic!("redaction pattern `{kind}` is invalid: {error}")),
-        group,
-        high_confidence,
+    let mut format_sources = Vec::new();
+    let mut full_only_sources = Vec::new();
+    let rule = |sources: &mut Vec<String>, kind, source: &str, group, high_confidence| {
+        sources.push(source.to_owned());
+        FormatRule {
+            kind,
+            re: Regex::new(source)
+                .unwrap_or_else(|error| panic!("redaction pattern `{kind}` is invalid: {error}")),
+            group,
+            high_confidence,
+        }
     };
     // A line break inside a PEM body may be literal or still escaped.
     const BREAK: &str = r"[ \t]*(?:\r?\n|\\r\\n|\\n)[ \t]*";
+    let format = vec![
+        // A PEM private key up to its END line, or to the end of the
+        // base64 body when the block is truncated. Legacy encrypted keys
+        // carry `Proc-Type:` and `DEK-Info:` header lines.
+        rule(
+            &mut format_sources,
+            "private_key",
+            &format!(
+                r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:{BREAK}(?:Proc-Type|DEK-Info):[^\r\n\\]*)*(?:[A-Za-z0-9+/=]+|{BREAK})*(?:-----END [A-Z0-9 ]*PRIVATE KEY-----)?"
+            ),
+            0,
+            true,
+        ),
+        // The tail of a key whose BEGIN line is in another fragment.
+        rule(
+            &mut format_sources,
+            "private_key",
+            &format!(r"(?:[A-Za-z0-9+/=]+{BREAK})*-----END [A-Z0-9 ]*PRIVATE KEY-----"),
+            0,
+            true,
+        ),
+        // Base64-encoded private keys (kubeconfig `client-key-data`, ...).
+        // Only private-key headers match, never public certificates.
+        rule(
+            &mut format_sources,
+            "private_key",
+            r"(?:LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0t|LS0tLS1CRUdJTiBSU0EgUFJJVkFURSBLRVktLS0t|LS0tLS1CRUdJTiBFQyBQUklWQVRFIEtFWS0tLS0t|LS0tLS1CRUdJTiBEU0EgUFJJVkFURSBLRVktLS0t|LS0tLS1CRUdJTiBPUEVOU1NIIFBSSVZBVEUgS0VZLS0t|LS0tLS1CRUdJTiBFTkNSWVBURUQgUFJJVkFURSBLRVktLS0t)[A-Za-z0-9+/=]*",
+            0,
+            true,
+        ),
+        rule(
+            &mut format_sources,
+            "aws_access_key",
+            r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
+            0,
+            true,
+        ),
+        rule(
+            &mut format_sources,
+            "gcp_api_key",
+            r"\bAIza[0-9A-Za-z_\-]{35}\b",
+            0,
+            true,
+        ),
+        rule(
+            &mut format_sources,
+            "google_oauth_token",
+            r"\bya29\.[0-9A-Za-z_\-]{20,}",
+            0,
+            true,
+        ),
+        rule(
+            &mut format_sources,
+            "github_token",
+            r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})",
+            0,
+            true,
+        ),
+        rule(
+            &mut format_sources,
+            "gitlab_token",
+            r"\bglpat-[A-Za-z0-9_\-]{20,}",
+            0,
+            true,
+        ),
+        rule(
+            &mut format_sources,
+            "slack_token",
+            r"\bxox[baprs]-[A-Za-z0-9\-]{10,}",
+            0,
+            true,
+        ),
+        rule(
+            &mut format_sources,
+            "stripe_key",
+            r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}",
+            0,
+            true,
+        ),
+        rule(
+            &mut format_sources,
+            "api_key",
+            r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_\-]{20,}",
+            0,
+            true,
+        ),
+        rule(
+            &mut format_sources,
+            "manager_api_token",
+            r"\bladm_[0-9a-f]{32}\b",
+            0,
+            true,
+        ),
+        rule(
+            &mut format_sources,
+            "bearer",
+            r"(?i)\bbearer\s+([A-Za-z0-9\-._~+/=]{8,})",
+            1,
+            false,
+        ),
+        rule(
+            &mut format_sources,
+            "basic_auth",
+            r"(?i)\bbasic[ \t]+([A-Za-z0-9+/=]{8,})",
+            1,
+            false,
+        ),
+        rule(
+            &mut format_sources,
+            "jwt",
+            r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}",
+            0,
+            true,
+        ),
+        rule(
+            &mut format_sources,
+            "cookie",
+            r#"(?i)\b(?:set-)?cookie:[ \t]*([^\s"\\<][^\r\n"\\]*)"#,
+            1,
+            false,
+        ),
+        rule(
+            &mut format_sources,
+            "url_password",
+            r#"\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@<>"'\\]+:([^\s/@<>"'\\]+)@"#,
+            1,
+            false,
+        ),
+    ];
+    let full_only = vec![
+        // Keep `C:\Users\`, hide the account name segment.
+        rule(
+            &mut full_only_sources,
+            "windows_user_dir",
+            r#"(?i)[A-Z]:\\Users\\([^\\/:*?"<>|\r\n]+)"#,
+            1,
+            false,
+        ),
+        rule(
+            &mut full_only_sources,
+            "ssh_key_path",
+            r"(?i)[\w./\\~-]*[\\/]\.ssh[\\/]id_[a-z0-9_]+",
+            0,
+            false,
+        ),
+    ];
+    let format_set = RegexSet::new(&format_sources).expect("static redaction format set");
+    let full_only_set = RegexSet::new(&full_only_sources).expect("static redaction full_only set");
     Rules {
-        format: vec![
-            // A PEM private key up to its END line, or to the end of the
-            // base64 body when the block is truncated. Legacy encrypted keys
-            // carry `Proc-Type:` and `DEK-Info:` header lines.
-            rule(
-                "private_key",
-                &format!(
-                    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:{BREAK}(?:Proc-Type|DEK-Info):[^\r\n\\]*)*(?:[A-Za-z0-9+/=]+|{BREAK})*(?:-----END [A-Z0-9 ]*PRIVATE KEY-----)?"
-                ),
-                0,
-                true,
-            ),
-            // The tail of a key whose BEGIN line is in another fragment.
-            rule(
-                "private_key",
-                &format!(r"(?:[A-Za-z0-9+/=]+{BREAK})*-----END [A-Z0-9 ]*PRIVATE KEY-----"),
-                0,
-                true,
-            ),
-            // Base64-encoded private keys (kubeconfig `client-key-data`, ...).
-            // Only private-key headers match, never public certificates.
-            rule(
-                "private_key",
-                r"(?:LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0t|LS0tLS1CRUdJTiBSU0EgUFJJVkFURSBLRVktLS0t|LS0tLS1CRUdJTiBFQyBQUklWQVRFIEtFWS0tLS0t|LS0tLS1CRUdJTiBEU0EgUFJJVkFURSBLRVktLS0t|LS0tLS1CRUdJTiBPUEVOU1NIIFBSSVZBVEUgS0VZLS0t|LS0tLS1CRUdJTiBFTkNSWVBURUQgUFJJVkFURSBLRVktLS0t)[A-Za-z0-9+/=]*",
-                0,
-                true,
-            ),
-            rule("aws_access_key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", 0, true),
-            rule("gcp_api_key", r"\bAIza[0-9A-Za-z_\-]{35}\b", 0, true),
-            rule("google_oauth_token", r"\bya29\.[0-9A-Za-z_\-]{20,}", 0, true),
-            rule(
-                "github_token",
-                r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})",
-                0,
-                true,
-            ),
-            rule("gitlab_token", r"\bglpat-[A-Za-z0-9_\-]{20,}", 0, true),
-            rule("slack_token", r"\bxox[baprs]-[A-Za-z0-9\-]{10,}", 0, true),
-            rule(
-                "stripe_key",
-                r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}",
-                0,
-                true,
-            ),
-            rule("api_key", r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_\-]{20,}", 0, true),
-            rule("manager_api_token", r"\bladm_[0-9a-f]{32}\b", 0, true),
-            rule("bearer", r"(?i)\bbearer\s+([A-Za-z0-9\-._~+/=]{8,})", 1, false),
-            rule(
-                "jwt",
-                r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}",
-                0,
-                true,
-            ),
-            rule(
-                "cookie",
-                r#"(?i)\b(?:set-)?cookie:[ \t]*([^\s"\\<][^\r\n"\\]*)"#,
-                1,
-                false,
-            ),
-            rule(
-                "url_password",
-                r#"\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@<>"'\\]+:([^\s/@<>"'\\]+)@"#,
-                1,
-                false,
-            ),
-        ],
-        full_only: vec![
-            // Keep `C:\Users\`, hide the account name segment.
-            rule(
-                "windows_user_dir",
-                r#"(?i)[A-Z]:\\Users\\([^\\/:*?"<>|\r\n]+)"#,
-                1,
-                false,
-            ),
-            rule(
-                "ssh_key_path",
-                r"(?i)[\w./\\~-]*[\\/]\.ssh[\\/]id_[a-z0-9_]+",
-                0,
-                false,
-            ),
-        ],
+        format,
+        format_set,
+        full_only,
+        full_only_set,
         // A field name (bare, single- or double-quoted) and its separator; the
         // value is located by `value_span`.
         assignment: Regex::new(
@@ -294,7 +372,7 @@ static RULES: LazyLock<Rules> = LazyLock::new(|| {
         .expect("static assignment pattern"),
         // `.env` / `export` lines whose variable name marks a credential.
         env: Regex::new(
-            r"(?mi)^[ \t]*(?:export[ \t]+)?([A-Z_][A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIAL)[A-Z0-9_]*)=",
+            r"(?mi)^[ \t]*(?:export[ \t]+)?((?:[A-Z_][A-Z0-9_]*)?(?:SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIAL)[A-Z0-9_]*)=",
         )
         .expect("static env pattern"),
     }
@@ -346,9 +424,12 @@ pub fn private_key_line(line: &str) -> PrivateKeyLine {
 
 /// Formats recognizable without a field name. Member names run only these.
 pub(super) fn format_rules<'a>(text: &'a str, kinds: &mut Vec<&'static str>) -> Cow<'a, str> {
+    let matches = RULES.format_set.matches(text);
     let mut text = Cow::Borrowed(text);
-    for rule in &RULES.format {
-        apply(&mut text, rule, kinds);
+    if matches.matched_any() {
+        for index in matches {
+            apply(&mut text, &RULES.format[index], kinds);
+        }
     }
     text
 }
@@ -372,8 +453,9 @@ pub(super) fn plain_text<'a>(
         text = Cow::Owned(changed);
     }
     if group == Group::Full {
-        for rule in &RULES.full_only {
-            apply(&mut text, rule, kinds);
+        let matched: Vec<usize> = RULES.full_only_set.matches(&text).into_iter().collect();
+        for index in matched {
+            apply(&mut text, &RULES.full_only[index], kinds);
         }
     }
     custom.apply_formats(text)
@@ -408,7 +490,8 @@ pub(super) fn segment_hits(
             });
         }
     };
-    for rule in &RULES.format {
+    for index in RULES.format_set.matches(text) {
+        let rule = &RULES.format[index];
         for captures in rule.re.captures_iter(text) {
             if let Some(target) = captures.get(rule.group) {
                 push(target.start(), target.end(), rule.kind);
@@ -446,7 +529,8 @@ pub(super) fn segment_hits(
 
 pub(super) fn classify_plain_text(text: &str, formats_only: bool) -> CredentialSeverity {
     let mut severity = CredentialSeverity::Clean;
-    for rule in &RULES.format {
+    for index in RULES.format_set.matches(text) {
+        let rule = &RULES.format[index];
         for captures in rule.re.captures_iter(text) {
             let Some(target) = captures.get(rule.group) else {
                 continue;

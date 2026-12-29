@@ -7,9 +7,10 @@ use desk_signal_facade::model::terminal::{
 };
 use desk_utils::error::DeskErrorCode;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use actix_web::web;
@@ -100,11 +101,101 @@ pub async fn fetch_terminal_list(
     inner_fetch_terminal_list(settings, &shell_list, &shell_regexe_list).await
 }
 
+static NEXT_TERMINAL_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Incremental UTF-8 decoder that buffers trailing incomplete multibyte code
+/// points across PTY `read()` boundaries so CJK/emoji characters never split
+/// into replacement characters.
+struct Utf8StreamDecoder {
+    pending: Vec<u8>,
+}
+
+impl Utf8StreamDecoder {
+    fn new() -> Self {
+        Self {
+            pending: Vec::with_capacity(4),
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8]) -> String {
+        self.pending.extend_from_slice(chunk);
+        let mut out = String::new();
+        loop {
+            match std::str::from_utf8(&self.pending) {
+                Ok(valid) => {
+                    out.push_str(valid);
+                    self.pending.clear();
+                    break;
+                }
+                Err(error) => {
+                    let valid_up_to = error.valid_up_to();
+                    if valid_up_to > 0 {
+                        // Safe because `from_utf8` verified the prefix.
+                        let valid =
+                            std::str::from_utf8(&self.pending[..valid_up_to]).unwrap_or_default();
+                        out.push_str(valid);
+                    }
+                    match error.error_len() {
+                        Some(invalid_len) => {
+                            out.push('\u{FFFD}');
+                            self.pending.drain(..valid_up_to + invalid_len);
+                        }
+                        None => {
+                            self.pending.drain(..valid_up_to);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn finish(&mut self) -> String {
+        if self.pending.is_empty() {
+            return String::new();
+        }
+        let flushed = String::from_utf8_lossy(&self.pending).into_owned();
+        self.pending.clear();
+        flushed
+    }
+}
+
 /// Running terminal model
 pub struct RunningTerminal {
+    pub instance_id: u64,
+    pub replaced: Arc<AtomicBool>,
     pub master: Box<dyn MasterPty + Send>,
     pub child: Arc<std::sync::Mutex<Box<dyn Child + Send + Sync>>>,
     pub writer: Box<dyn Write + Send>,
+}
+
+fn terminate_terminal(terminal: RunningTerminal) {
+    terminal.replaced.store(true, Ordering::Release);
+    let child_arc = terminal.child.clone();
+    drop(terminal);
+    if let Ok(mut child) = child_arc.lock() {
+        if let Some(pid) = child.process_id() {
+            force_kill_terminal_process(pid);
+        }
+        let _ = child.kill();
+    }
+}
+
+fn remove_terminal_if_instance(
+    map: &std::sync::Mutex<HashMap<String, RunningTerminal>>,
+    connection_id: &str,
+    instance_id: u64,
+) -> Option<RunningTerminal> {
+    let mut guard = map.lock().ok()?;
+    if guard
+        .get(connection_id)
+        .is_some_and(|entry| entry.instance_id == instance_id)
+    {
+        guard.remove(connection_id)
+    } else {
+        None
+    }
 }
 
 /// Helper function to kill a terminal process and all its descendants grouped by OS session ID.
@@ -184,6 +275,21 @@ pub async fn handle_manager_terminal_start(
     let execute_file_path = terminal_command_list[0];
     let args_list = &terminal_command_list[1..];
 
+    // Kill any existing terminal for this connection before starting its replacement
+    // so the old monitor/reader cannot linger or collide with the new instance.
+    let previous = desk_session
+        .terminal_map
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(from_connection_id));
+    if let Some(old_terminal) = previous {
+        terminate_terminal(old_terminal);
+    }
+
+    let instance_id = NEXT_TERMINAL_INSTANCE_ID.fetch_add(1, Ordering::Relaxed);
+    let replaced = Arc::new(AtomicBool::new(false));
+    let terminal_map = Arc::clone(&desk_session.terminal_map);
+
     // PTY setup
     let pty_system = native_pty_system();
     let pair = pty_system.openpty(PtySize {
@@ -207,6 +313,20 @@ pub async fn handle_manager_terminal_start(
 
     // Spawn reader
     let mut reader = pair.master.try_clone_reader()?;
+    let writer = pair.master.take_writer()?;
+    if let Ok(mut map) = terminal_map.lock() {
+        map.insert(
+            from_connection_id.to_owned(),
+            RunningTerminal {
+                instance_id,
+                replaced: Arc::clone(&replaced),
+                master: pair.master,
+                child,
+                writer,
+            },
+        );
+    }
+
     let session_sender = desk_session.session.clone();
     let terminal_connection_id = from_connection_id.to_owned();
     crate::worker::agent::terminal_reference_store::reset_terminal(&terminal_connection_id);
@@ -214,9 +334,14 @@ pub async fn handle_manager_terminal_start(
     // Monitor task for process exit (using tokio::spawn for coroutine)
     let monitor_sender = desk_session.session.clone();
     let monitor_connection_id = from_connection_id.to_owned();
+    let monitor_replaced = Arc::clone(&replaced);
+    let monitor_map = Arc::clone(&terminal_map);
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_millis(100)).await;
+            if monitor_replaced.load(Ordering::Acquire) {
+                break;
+            }
             let exited = {
                 if let Ok(mut child) = child_clone.lock() {
                     match child.try_wait() {
@@ -233,6 +358,14 @@ pub async fn handle_manager_terminal_start(
             };
 
             if exited {
+                // Free PTY master/writer FDs only if this exact instance is still
+                // registered, so exiting an old shell never deletes a replacement.
+                let removed =
+                    remove_terminal_if_instance(&monitor_map, &monitor_connection_id, instance_id);
+                drop(removed);
+                if monitor_replaced.load(Ordering::Acquire) {
+                    break;
+                }
                 log::info!(
                     "Process exited, sending TerminalClosed to {}",
                     monitor_connection_id
@@ -259,15 +392,46 @@ pub async fn handle_manager_terminal_start(
         }
     });
 
+    let reader_replaced = Arc::clone(&replaced);
     std::thread::spawn(move || {
         let mut buf = [0u8; 1024];
+        let mut decoder = Utf8StreamDecoder::new();
         loop {
             match reader.read(&mut buf) {
                 Ok(n) => {
                     if n == 0 {
+                        let tail = decoder.finish();
+                        if !tail.is_empty() && !reader_replaced.load(Ordering::Acquire) {
+                            let agent_object_ref =
+                                crate::worker::agent::terminal_reference_store::append_and_issue(
+                                    &terminal_connection_id,
+                                    &tail,
+                                )
+                                .ok();
+                            let data = TerminalOutputData {
+                                content: tail,
+                                agent_object_ref,
+                            };
+                            if let Ok(model) = SignalingModel::new_request(
+                                SignalingType::TerminalOutputProduced,
+                                Some(terminal_connection_id.to_owned()),
+                                Some(&data),
+                            ) && let Ok(text) = serde_json::to_string(&model)
+                            {
+                                let _ = session_sender
+                                    .sender
+                                    .send(DeskSessionMessage::Text(ByteString::from(text)));
+                            }
+                        }
                         break;
                     }
-                    let content = String::from_utf8_lossy(&buf[..n]).to_string();
+                    if reader_replaced.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let content = decoder.push(&buf[..n]);
+                    if content.is_empty() {
+                        continue;
+                    }
                     let agent_object_ref =
                         crate::worker::agent::terminal_reference_store::append_and_issue(
                             &terminal_connection_id,
@@ -301,38 +465,29 @@ pub async fn handle_manager_terminal_start(
                 }
             }
         }
-        // Send close message
-        let data = TerminalOutputData {
-            content: "\r\n\x1b[33m[Process exited]\x1b[0m\r\n".to_string(),
-            agent_object_ref: None,
-        };
+        if !reader_replaced.load(Ordering::Acquire) {
+            // Send close message
+            let data = TerminalOutputData {
+                content: "\r\n\x1b[33m[Process exited]\x1b[0m\r\n".to_string(),
+                agent_object_ref: None,
+            };
 
-        let model = SignalingModel::new_request(
-            SignalingType::TerminalOutputProduced,
-            Some(terminal_connection_id.to_owned()),
-            Some(&data),
-        );
+            let model = SignalingModel::new_request(
+                SignalingType::TerminalOutputProduced,
+                Some(terminal_connection_id.to_owned()),
+                Some(&data),
+            );
 
-        if let Ok(model) = model
-            && let Ok(text) = serde_json::to_string(&model)
-        {
-            let _ = session_sender
-                .sender
-                .send(DeskSessionMessage::Text(ByteString::from(text)));
+            if let Ok(model) = model
+                && let Ok(text) = serde_json::to_string(&model)
+            {
+                let _ = session_sender
+                    .sender
+                    .send(DeskSessionMessage::Text(ByteString::from(text)));
+            }
+            crate::worker::agent::terminal_reference_store::close_terminal(&terminal_connection_id);
         }
-        crate::worker::agent::terminal_reference_store::close_terminal(&terminal_connection_id);
     });
-
-    let writer = pair.master.take_writer()?;
-
-    desk_session.terminal_map.insert(
-        from_connection_id.to_owned(),
-        RunningTerminal {
-            master: pair.master,
-            child,
-            writer,
-        },
-    );
 
     // send terminal started signal
     let model = SignalingModel::success_response::<()>(
@@ -364,7 +519,9 @@ pub async fn handle_manager_terminal_data(
         return Ok(()); // Ignore empty
     };
 
-    if let Some(terminal) = desk_session.terminal_map.get_mut(from_connection_id) {
+    if let Ok(mut map) = desk_session.terminal_map.lock()
+        && let Some(terminal) = map.get_mut(from_connection_id)
+    {
         let writer = &mut terminal.writer;
         if let Err(e) = writer.write_all(data_value.content.as_bytes()) {
             log::warn!("Failed to write to pty: {}", e);
@@ -384,7 +541,9 @@ pub async fn handle_manager_terminal_resize(
         return Ok(());
     };
 
-    if let Some(terminal) = desk_session.terminal_map.get_mut(from_connection_id) {
+    if let Ok(mut map) = desk_session.terminal_map.lock()
+        && let Some(terminal) = map.get_mut(from_connection_id)
+    {
         let rows = data_value.rows;
         let cols = data_value.cols;
         if let Err(e) = terminal.master.resize(PtySize {
@@ -408,15 +567,13 @@ pub async fn handle_manager_terminal_close(
         signaling_model
     );
     let from_connection_id = signaling_model.check_and_get_from_connection_id()?;
-    if let Some(terminal) = desk_session.terminal_map.remove(from_connection_id) {
-        let child_arc = terminal.child.clone();
-        drop(terminal);
-        if let Ok(mut child) = child_arc.lock() {
-            if let Some(pid) = child.process_id() {
-                force_kill_terminal_process(pid);
-            }
-            let _ = child.kill();
-        }
+    let removed = desk_session
+        .terminal_map
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(from_connection_id));
+    if let Some(terminal) = removed {
+        terminate_terminal(terminal);
     }
     Ok(())
 }
@@ -565,5 +722,111 @@ mod tests {
         assert_eq!(unique.len(), result.commands.len());
         assert!(!result.commands.is_empty()); // Ensure that the terminal list is not empty
         Ok(())
+    }
+
+    #[test]
+    fn utf8_stream_decoder_preserves_split_cjk_and_emoji_and_recovers_from_invalid_bytes() {
+        let sample = "你好世界🚀ok";
+        let bytes = sample.as_bytes();
+        let mut dec = Utf8StreamDecoder::new();
+        let mut rebuilt = String::new();
+        for chunk in bytes.chunks(1) {
+            rebuilt.push_str(&dec.push(chunk));
+        }
+        rebuilt.push_str(&dec.finish());
+        assert_eq!(rebuilt, sample);
+
+        let mut dec2 = Utf8StreamDecoder::new();
+        let mut mixed = String::new();
+        // Invalid lone continuation byte followed by split 3-byte CJK character.
+        mixed.push_str(&dec2.push(&[0x80, 0xE4, 0xBD]));
+        mixed.push_str(&dec2.push(&[0xA0]));
+        mixed.push_str(&dec2.finish());
+        assert_eq!(mixed, "\u{FFFD}你");
+    }
+
+    #[test]
+    fn stale_terminal_exit_does_not_remove_rebuilt_instance() {
+        use std::io::Write;
+        struct DummyChild;
+        impl portable_pty::ChildKiller for DummyChild {
+            fn kill(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
+                Box::new(DummyKiller)
+            }
+        }
+        #[derive(Debug)]
+        struct DummyKiller;
+        impl portable_pty::ChildKiller for DummyKiller {
+            fn kill(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
+                Box::new(DummyKiller)
+            }
+        }
+        impl std::fmt::Debug for DummyChild {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("DummyChild")
+            }
+        }
+        impl portable_pty::Child for DummyChild {
+            fn try_wait(&mut self) -> std::io::Result<Option<portable_pty::ExitStatus>> {
+                Ok(None)
+            }
+            fn wait(&mut self) -> std::io::Result<portable_pty::ExitStatus> {
+                Ok(portable_pty::ExitStatus::with_exit_code(0))
+            }
+            fn process_id(&self) -> Option<u32> {
+                None
+            }
+        }
+        struct DummyMaster;
+        impl portable_pty::MasterPty for DummyMaster {
+            fn resize(&self, _size: PtySize) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn get_size(&self) -> anyhow::Result<PtySize> {
+                Ok(PtySize::default())
+            }
+            fn try_clone_reader(&self) -> anyhow::Result<Box<dyn std::io::Read + Send>> {
+                Ok(Box::new(std::io::empty()))
+            }
+            fn take_writer(&self) -> anyhow::Result<Box<dyn Write + Send>> {
+                Ok(Box::new(std::io::sink()))
+            }
+            #[cfg(unix)]
+            fn process_group_leader(&self) -> Option<i32> {
+                None
+            }
+            #[cfg(unix)]
+            fn as_raw_fd(&self) -> Option<std::os::fd::RawFd> {
+                None
+            }
+            #[cfg(unix)]
+            fn tty_name(&self) -> Option<std::path::PathBuf> {
+                None
+            }
+        }
+
+        let map = std::sync::Mutex::new(HashMap::new());
+        map.lock().unwrap().insert(
+            "conn-1".to_string(),
+            RunningTerminal {
+                instance_id: 2,
+                replaced: Arc::new(AtomicBool::new(false)),
+                master: Box::new(DummyMaster),
+                child: Arc::new(std::sync::Mutex::new(Box::new(DummyChild))),
+                writer: Box::new(std::io::sink()),
+            },
+        );
+        // Old instance 1 exiting must leave instance 2 untouched.
+        assert!(remove_terminal_if_instance(&map, "conn-1", 1).is_none());
+        assert_eq!(map.lock().unwrap().len(), 1);
+        // Matching instance 2 is removed so its FDs are released.
+        assert!(remove_terminal_if_instance(&map, "conn-1", 2).is_some());
+        assert!(map.lock().unwrap().is_empty());
     }
 }

@@ -156,11 +156,13 @@ impl Collector {
     }
 
     fn refresh(&self, settings: MetricsSettings) {
-        if let Ok(mut cache) = self.cache.try_write() {
-            cache.settings = Some(settings);
-            cache.loaded = Some(Instant::now());
-            self.storage_failed.store(false, Ordering::Relaxed);
-        }
+        let mut cache = self
+            .cache
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        cache.settings = Some(settings);
+        cache.loaded = Some(Instant::now());
+        self.storage_failed.store(false, Ordering::Relaxed);
     }
 
     pub fn state(&self) -> ComponentState {

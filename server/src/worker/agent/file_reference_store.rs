@@ -239,8 +239,8 @@ pub fn configure_durable_artifact_store(data_root: Option<&Path>) {
 }
 
 /// Mint a worker-local reference from the exact filesystem object currently
-/// opened at `path`. Failure only removes the Agent affordance from that
-/// row; it must not break ordinary file-manager browsing.
+/// opened at `path`. Restricted to tests; production code uses `publication::*`.
+#[cfg(test)]
 pub fn issue(path: &Path) -> Result<ObjectRef, AgentError> {
     issue_path(path, Retention::Worker)
 }

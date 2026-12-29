@@ -354,65 +354,76 @@ impl DecisionResumeExecutor {
 
     /// A started record is done once its resumed turn is no longer running.
     async fn settle_started(&self) -> Result<(), DbErr> {
+        const MAX_PAGES: usize = 64;
         let now = desk_agent_data_store::datetime::utc_now();
-        for record in decision_resume::started_on(&self.db.read(), BATCH_SIZE)
-            .await
-            .map_err(store_error)?
-        {
-            let row = agent_session::Entity::find()
-                .filter(agent_session::Column::ConversationId.eq(&record.conversation_id))
-                .filter(agent_session::Column::ActorId.eq(&record.actor_id))
-                .one(&self.db.read())
-                .await?;
-            let running = row.as_ref().is_some_and(|row| {
-                PersistedAgentSession::decode_json(&row.state_json)
-                    .is_ok_and(|session| session.turn_state.is_active())
-                    && row.lease_deadline.is_some_and(|deadline| deadline > now)
-            });
-            if !running {
-                if record.kind == "owner_question" {
-                    let txn = crate::db::begin_write(&self.db, agent_session::Entity).await?;
-                    let handled = desk_agent_data_store::owner_question::recover_unpublished_on(
-                        &crate::schedule_store::SignalScheduleHost,
-                        &txn,
-                        &record,
-                        jiff::Timestamp::now().as_millisecond(),
-                    )
-                    .await
-                    .map_err(store_error)?;
-                    if handled
-                        && let Some(r) = &row
-                        && let Ok(snapshot) =
-                            PersistedAgentSession::decode_boxed_json(&r.state_json)
-                        && let Some(identity) = snapshot.agent_role.subagent()
-                    {
-                        desk_agent_data_store::agent_view_clock::bump_on(
-                            &txn,
-                            &identity.root_conversation_id,
-                        )
-                        .await?;
-                    }
-                    txn.commit().await?;
-                    if handled {
-                        continue;
-                    }
-                    if let Some(snapshot) = row
-                        .as_ref()
-                        .and_then(|r| PersistedAgentSession::decode_boxed_json(&r.state_json).ok())
-                        && desk_diagnose_core::owner_question::finished_goal_clarification(
+        let mut after_id = 0_i64;
+        for _ in 0..MAX_PAGES {
+            let records = decision_resume::started_on(&self.db.read(), after_id, BATCH_SIZE)
+                .await
+                .map_err(store_error)?;
+            let page_full = records.len() as u64 == BATCH_SIZE;
+            let Some(last) = records.last() else {
+                break;
+            };
+            after_id = last.id;
+            for record in records {
+                let row = agent_session::Entity::find()
+                    .filter(agent_session::Column::ConversationId.eq(&record.conversation_id))
+                    .filter(agent_session::Column::ActorId.eq(&record.actor_id))
+                    .one(&self.db.read())
+                    .await?;
+                let running = row.as_ref().is_some_and(|row| {
+                    PersistedAgentSession::decode_json(&row.state_json)
+                        .is_ok_and(|session| session.turn_state.is_active())
+                        && row.lease_deadline.is_some_and(|deadline| deadline > now)
+                });
+                if !running {
+                    if record.kind == "owner_question" {
+                        let txn = crate::db::begin_write(&self.db, agent_session::Entity).await?;
+                        let handled =
+                            desk_agent_data_store::owner_question::recover_unpublished_on(
+                                &crate::schedule_store::SignalScheduleHost,
+                                &txn,
+                                &record,
+                                jiff::Timestamp::now().as_millisecond(),
+                            )
+                            .await
+                            .map_err(store_error)?;
+                        if handled
+                            && let Some(r) = &row
+                            && let Ok(snapshot) =
+                                PersistedAgentSession::decode_boxed_json(&r.state_json)
+                            && let Some(identity) = snapshot.agent_role.subagent()
+                        {
+                            desk_agent_data_store::agent_view_clock::bump_on(
+                                &txn,
+                                &identity.root_conversation_id,
+                            )
+                            .await?;
+                        }
+                        txn.commit().await?;
+                        if handled {
+                            continue;
+                        }
+                        if let Some(snapshot) = row.as_ref().and_then(|r| {
+                            PersistedAgentSession::decode_boxed_json(&r.state_json).ok()
+                        }) && desk_diagnose_core::owner_question::finished_goal_clarification(
                             &snapshot,
                             &record.request_id,
-                        )
-                    {
-                        desk_diagnose_core::future::boxed(|| {
-                            crate::agent_goal_store::wake_for_decision(
-                                &self.db, &snapshot, &record, now,
-                            )
-                        })
-                        .await?;
+                        ) {
+                            desk_diagnose_core::future::boxed(|| {
+                                crate::agent_goal_store::wake_for_decision(
+                                    &self.db, &snapshot, &record, now,
+                                )
+                            })
+                            .await?;
+                        }
                     }
+                    self.finish(&record, decision_resume::DONE).await?;
                 }
-                self.finish(&record, decision_resume::DONE).await?;
+            }
+            if !page_full {
+                break;
             }
         }
         Ok(())

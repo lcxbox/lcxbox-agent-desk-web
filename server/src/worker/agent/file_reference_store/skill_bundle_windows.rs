@@ -1,7 +1,9 @@
 //! Windows create-new skill bundle materialization under an anchored directory handle.
 use super::*;
 use desk_agent_protocol::computer_use::SkillBundleEntry;
-use desk_file_recovery::windows::FileKind;
+use desk_file_recovery::windows::{FileKind, file_identity};
+use std::os::windows::fs::OpenOptionsExt;
+use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
 
 fn ensure_dir_no_reparse(path: &Path) -> Result<(), AgentError> {
     match std::fs::symlink_metadata(path) {
@@ -42,7 +44,7 @@ pub(super) fn materialize_windows(
     published: &mut bool,
 ) -> Result<ObjectRef, AgentError> {
     let stored = resolve(directory)?;
-    let (selected, _ancestors, _) =
+    let (selected, selected_ancestors, selected_identity) =
         windows_path_anchor::open_anchored(&stored.path, FileKind::Directory)?;
     if selected.identity != stored.identity || !selected.metadata.is_dir() {
         return Err(error(
@@ -51,19 +53,46 @@ pub(super) fn materialize_windows(
             false,
         ));
     }
+    let expected_volume = selected_identity.volume_serial;
+    // Keep non-delete-sharing handles for every checked directory alive until
+    // all entries are written and re-validated.
+    let mut pinned_handles: Vec<File> = selected_ancestors;
+    pinned_handles.push(selected.handle);
 
     let container_path = stored.path.join(".skill-bundles");
     ensure_dir_no_reparse(&container_path)?;
-    let (_container, _, _) =
+    let (container, container_ancestors, container_identity) =
         windows_path_anchor::open_anchored(&container_path, FileKind::Directory)?;
+    if container_identity.volume_serial != expected_volume {
+        return Err(error(
+            AgentErrorKind::PermissionDenied,
+            "skill bundle container crossed filesystem volumes",
+            false,
+        ));
+    }
+    pinned_handles.extend(container_ancestors);
+    pinned_handles.push(container.handle);
 
     let bundle_path = container_path.join(leaf_name);
     std::fs::create_dir(&bundle_path)
         .map_err(|cause| io_error("create unique skill bundle directory", cause))?;
     *published = true;
 
-    let (bundle_opened, _, _) =
+    let (bundle_opened, bundle_ancestors, bundle_identity) =
         windows_path_anchor::open_anchored(&bundle_path, FileKind::Directory)?;
+    if bundle_identity.volume_serial != expected_volume {
+        return Err(error(
+            AgentErrorKind::PermissionDenied,
+            "skill bundle directory crossed filesystem volumes",
+            false,
+        ));
+    }
+    pinned_handles.extend(bundle_ancestors);
+    let bundle_pin = bundle_opened
+        .handle
+        .try_clone()
+        .map_err(|cause| io_error("pin skill bundle directory handle", cause))?;
+    pinned_handles.push(bundle_pin);
 
     for entry in entries {
         let segments: Vec<&str> = entry.path.split('/').collect();
@@ -78,13 +107,34 @@ pub(super) fn materialize_windows(
         for seg in parent_segments {
             dir_path.push(seg);
             ensure_dir_no_reparse(&dir_path)?;
+            let (subdir, subdir_ancestors, subdir_identity) =
+                windows_path_anchor::open_anchored(&dir_path, FileKind::Directory)?;
+            if subdir_identity.volume_serial != expected_volume {
+                return Err(error(
+                    AgentErrorKind::PermissionDenied,
+                    "skill bundle subdirectory crossed filesystem volumes",
+                    false,
+                ));
+            }
+            pinned_handles.extend(subdir_ancestors);
+            pinned_handles.push(subdir.handle);
         }
         let file_path = dir_path.join(leaf_file);
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
             .open(&file_path)
             .map_err(|cause| io_error("create skill bundle file", cause))?;
+        let created_identity = file_identity(&file, FileKind::File)
+            .map_err(|cause| io_error("validate created skill bundle file", cause))?;
+        if created_identity.volume_serial != expected_volume {
+            return Err(error(
+                AgentErrorKind::PermissionDenied,
+                "skill bundle file crossed filesystem volumes",
+                false,
+            ));
+        }
         file.write_all(&entry.bytes)
             .and_then(|()| file.sync_all())
             .map_err(|cause| io_error("write skill bundle file", cause))?;
@@ -100,5 +150,6 @@ pub(super) fn materialize_windows(
         ));
     }
 
+    drop(pinned_handles);
     issue_opened(&bundle_path, bundle_opened, Retention::Durable)
 }

@@ -1,5 +1,7 @@
 use super::*;
 use crate::worker::exec_registry::{ExecRegistry, PtyControlCommand};
+use log::debug;
+use std::collections::HashMap;
 
 impl WorkerSession {
     /// Transport-agnostic main loop. Used by both:
@@ -560,12 +562,7 @@ impl WorkerSession {
             )
         })
         .await?;
-        if worker_profile == WorkerProfile::RestrictedDesktop {
-            capabilities.audio_codecs.clear();
-            capabilities.audio_encoders.clear();
-            capabilities.audio_device_list.clear();
-            capabilities.has_tauri = false;
-        }
+        apply_worker_profile_capabilities(&mut capabilities, worker_profile);
         let (capture_geometry_tx, mut capture_geometry_rx) =
             mpsc::unbounded_channel::<CaptureGeometryReady>();
         // Per-connection input handlers. Constructed once per
@@ -737,6 +734,7 @@ impl WorkerSession {
         let virtual_display_controller: Arc<dyn VirtualDisplayController> =
             Arc::from(desk_virtual_display::controller_provider());
         let mut vd_state = VirtualDisplayState::new();
+        let mut active_media_epochs: HashMap<String, String> = HashMap::new();
         // Coordinator + Drop guard for the exclusive-mode pipeline.
         // The guard owns an Arc clone of the layout slot; on session
         // exit (normal or panic) it drives leave_exclusive so the
@@ -929,8 +927,19 @@ impl WorkerSession {
                                 ServiceToWorker::ApplyMediaSettings(payload) => {
                                     if interactive_route_active
                                         && let Some(producer) = media_producer.as_ref()
+                                        && let Some((updated, capture_generation)) =
+                                            producer.apply_media_settings(payload)
                                     {
-                                        producer.apply_media_settings(payload);
+                                        active_media_epochs.insert(
+                                            updated.connection_id.clone(),
+                                            updated.connection_epoch.clone(),
+                                        );
+                                        input_dispatcher.set_connection_generation_if_present(
+                                            &updated.connection_id,
+                                            capture_generation,
+                                        );
+                                        input_dispatcher.retarget_connection(&updated);
+                                        vd_state.record_start(updated);
                                     }
                                 }
                                 ServiceToWorker::AuthorizeWaylandPortal(payload) => {
@@ -1017,6 +1026,14 @@ impl WorkerSession {
                                             if let Some(producer) = media_producer.as_ref() {
                                                 producer.shutdown();
                                             }
+                                            // Cancel any in-flight exclusive enter and drop
+                                            // cached active starts so locked recovery never
+                                            // restarts media capture.
+                                            vd_state.active_start_payload.clear();
+                                            exclusive_coord.cancel_for_lock(
+                                                Arc::clone(&vd_state.exclusive_layout),
+                                                writer_tx.clone(),
+                                            );
                                             (
                                                 cancelled_terminals,
                                                 cancelled_transfers,
@@ -1121,6 +1138,10 @@ impl WorkerSession {
                                         });
                                         match start_result {
                                             StartMediaResult::Accepted(_) => {
+                                                active_media_epochs.insert(
+                                                    active.connection_id.clone(),
+                                                    active.connection_epoch.clone(),
+                                                );
                                                 vd_state.record_start(payload);
                                             }
                                             StartMediaResult::AlreadyRunning => {
@@ -1177,6 +1198,17 @@ impl WorkerSession {
                                         .await;
                                 }
                                 ServiceToWorker::StopMedia(payload) => {
+                                    if !should_apply_stop_media(
+                                        &mut active_media_epochs,
+                                        &payload.connection_id,
+                                        &payload.connection_epoch,
+                                    ) {
+                                        debug!(
+                                            "Ignoring stale StopMedia for {} (epoch {})",
+                                            payload.connection_id, payload.connection_epoch
+                                        );
+                                        continue;
+                                    }
                                     input_dispatcher.stop_connection(&payload);
                                     vd_state.record_stop(&payload.connection_id);
                                     if let Some(producer) = media_producer.as_ref() {
@@ -1655,9 +1687,17 @@ impl WorkerSession {
                                     });
                                     let mut response = physical_display::run_mode(
                                         payload,
-                                        capture_encoders,
+                                        if remote_access_locked.load(Ordering::Acquire) {
+                                            None
+                                        } else {
+                                            capture_encoders
+                                        },
                                     )
                                     .await;
+                                    if remote_access_locked.load(Ordering::Acquire) {
+                                        let _ = writer_tx.send(response);
+                                        continue;
+                                    }
                                     let changed = matches!(
                                         &response,
                                         WorkerToService::PhysicalDisplayMode(result)
@@ -1782,12 +1822,10 @@ impl WorkerSession {
                                         )
                                     }).await {
                                         Ok(mut refreshed) => {
-                                            if worker_profile == WorkerProfile::RestrictedDesktop {
-                                                refreshed.audio_codecs.clear();
-                                                refreshed.audio_encoders.clear();
-                                                refreshed.audio_device_list.clear();
-                                                refreshed.has_tauri = false;
-                                            }
+                                            apply_worker_profile_capabilities(
+                                                &mut refreshed,
+                                                worker_profile,
+                                            );
                                             if writer_tx.send(WorkerToService::Capabilities(refreshed)).is_err() {
                                                 warn!("writer task closed; dropping physical-display capabilities");
                                             }
@@ -1932,29 +1970,31 @@ impl WorkerSession {
                                         });
                                     }
                                     let steps = vd_state.rebuild_active_for_attach(None);
-                                    for step in steps {
-                                        if let Some(producer) = media_producer.as_ref() {
-                                            producer.stop_media(&StopMediaPayload {
-                                                connection_id: step.connection_id.clone(),
-                                                connection_epoch: step.active.connection_epoch.clone(),
-                                            });
-                                            let connection_id = step.connection_id.clone();
-                                            producer.start_media_with(
-                                                step.active.clone(),
-                                                |generation| {
-                                                    input_dispatcher.set_connection_generation_if_present(
-                                                        &connection_id,
-                                                        generation,
-                                                    );
-                                                },
-                                            );
+                                    if !remote_access_locked.load(Ordering::Acquire) {
+                                        for step in steps {
+                                            if let Some(producer) = media_producer.as_ref() {
+                                                producer.stop_media(&StopMediaPayload {
+                                                    connection_id: step.connection_id.clone(),
+                                                    connection_epoch: step.active.connection_epoch.clone(),
+                                                });
+                                                let connection_id = step.connection_id.clone();
+                                                producer.start_media_with(
+                                                    step.active.clone(),
+                                                    |generation| {
+                                                        input_dispatcher.set_connection_generation_if_present(
+                                                            &connection_id,
+                                                            generation,
+                                                        );
+                                                    },
+                                                );
+                                            }
+                                            // Detach restores the original
+                                            // physical capture target; retarget
+                                            // walks the input state back so
+                                            // the cursor lands on the
+                                            // physical display again.
+                                            input_dispatcher.retarget_connection(&step.active);
                                         }
-                                        // Detach restores the original
-                                        // physical capture target; retarget
-                                        // walks the input state back so
-                                        // the cursor lands on the
-                                        // physical display again.
-                                        input_dispatcher.retarget_connection(&step.active);
                                     }
                                 }
                                 ServiceToWorker::RefreshCapabilities => {
@@ -1984,7 +2024,11 @@ impl WorkerSession {
                                     })
                                     .await
                                     {
-                                        Ok(capabilities) => {
+                                        Ok(mut capabilities) => {
+                                            apply_worker_profile_capabilities(
+                                                &mut capabilities,
+                                                worker_profile,
+                                            );
                                             if writer_tx
                                                 .send(WorkerToService::Capabilities(capabilities))
                                                 .is_err()
@@ -2704,12 +2748,7 @@ impl WorkerSession {
                         MediaProducer::build_capabilities(build_desktop_name.as_deref(), has_tauri)
                     }).await {
                         Ok(mut refreshed) => {
-                            if worker_profile == WorkerProfile::RestrictedDesktop {
-                                refreshed.audio_codecs.clear();
-                                refreshed.audio_encoders.clear();
-                                refreshed.audio_device_list.clear();
-                                refreshed.has_tauri = false;
-                            }
+                            apply_worker_profile_capabilities(&mut refreshed, worker_profile);
                             if writer_tx.send(WorkerToService::Capabilities(refreshed)).is_err() {
                                 warn!("writer task closed; dropping display-change capabilities");
                             }
@@ -2728,6 +2767,13 @@ impl WorkerSession {
                 // arm above; the dedup + restart steps logic is the
                 // same.
                 Some(commit_evt) = exclusive_commit_rx.recv() => {
+                    if remote_access_locked.load(Ordering::Acquire) {
+                        info!(
+                            "ExclusiveCommit({:?}) received while remote access is locked; skipping capture restart",
+                            commit_evt
+                        );
+                        continue;
+                    }
                     info!(
                         "ExclusiveCommit received ({:?}); restarting WGC capture for \
                          attached virtual display",
@@ -2954,6 +3000,15 @@ pub(super) fn reject_locked_central_request(
     waits: &mut super::input_window_admission::ColdStartWaits,
 ) {
     let reply = match msg {
+        ServiceToWorker::SetVirtualDisplayExclusive(p) if p.desired => {
+            WorkerToService::ExclusiveResult(desk_ipc_protocol::message::ExclusiveResultPayload {
+                op_id: p.op_id,
+                direction: desk_ipc_protocol::message::ExclusiveDirection::Entering,
+                outcome: desk_ipc_protocol::message::ExclusiveOutcome::EnterFailed(
+                    "remote access is locked".into(),
+                ),
+            })
+        }
         ServiceToWorker::ManageFileRecovery(payload) => WorkerToService::FileRecoveryManaged(
             desk_ipc_protocol::message::FileRecoveryReplyPayload {
                 snapshot_phase: payload.request.command.snapshot_phase(),
@@ -3213,4 +3268,84 @@ pub(super) fn spawn_inbound_reader(
             }
         }
     })
+}
+
+/// Apply `StopMedia` only when its `connection_epoch` matches the currently
+/// active media session (or when no active epoch is recorded). Stale stops from
+/// an earlier connection reusing the same id are ignored.
+fn should_apply_stop_media(
+    active_media_epochs: &mut HashMap<String, String>,
+    connection_id: &str,
+    connection_epoch: &str,
+) -> bool {
+    match active_media_epochs.get(connection_id) {
+        Some(current) if current != connection_epoch => false,
+        Some(_) => {
+            active_media_epochs.remove(connection_id);
+            true
+        }
+        None => true,
+    }
+}
+
+fn apply_worker_profile_capabilities(
+    capabilities: &mut desk_ipc_protocol::message::MediaCapabilities,
+    worker_profile: WorkerProfile,
+) {
+    if worker_profile == WorkerProfile::RestrictedDesktop {
+        capabilities.audio_codecs.clear();
+        capabilities.audio_encoders.clear();
+        capabilities.audio_device_list.clear();
+        capabilities.has_tauri = false;
+    }
+}
+
+#[cfg(test)]
+mod stop_media_epoch_tests {
+    use super::*;
+
+    #[test]
+    fn restricted_desktop_profile_clears_audio_and_tauri_capabilities() {
+        let mut audio_device_list = std::collections::BTreeMap::new();
+        audio_device_list.insert(
+            "coreaudio".to_string(),
+            vec![desk_signal_facade::model::audio_capture::AudioDevice {
+                id: "dev-1".into(),
+                firendly_name: "Mic".into(),
+                data_flow: desk_signal_facade::model::audio_capture::AudioDataFlow::Capture,
+                default: true,
+            }],
+        );
+        let mut caps = desk_ipc_protocol::message::MediaCapabilities {
+            audio_codecs: vec![desk_ipc_protocol::message::MediaCodec::Opus],
+            audio_encoders: vec!["Opus".into()],
+            audio_device_list,
+            has_tauri: true,
+            ..Default::default()
+        };
+        apply_worker_profile_capabilities(&mut caps, WorkerProfile::SessionUser);
+        assert!(caps.has_tauri);
+        assert_eq!(caps.audio_codecs.len(), 1);
+        apply_worker_profile_capabilities(&mut caps, WorkerProfile::RestrictedDesktop);
+        assert!(!caps.has_tauri);
+        assert!(caps.audio_codecs.is_empty());
+        assert!(caps.audio_encoders.is_empty());
+        assert!(caps.audio_device_list.is_empty());
+    }
+
+    #[test]
+    fn stale_stop_media_epoch_is_ignored_and_matching_epoch_clears_entry() {
+        let mut epochs = HashMap::new();
+        epochs.insert("conn-1".to_string(), "epoch-2".to_string());
+        assert!(!should_apply_stop_media(&mut epochs, "conn-1", "epoch-1"));
+        assert_eq!(epochs.get("conn-1").map(String::as_str), Some("epoch-2"));
+        assert!(should_apply_stop_media(&mut epochs, "conn-1", "epoch-2"));
+        assert!(!epochs.contains_key("conn-1"));
+        // Unknown connections pass through so standalone teardown stays idempotent.
+        assert!(should_apply_stop_media(
+            &mut epochs,
+            "conn-unknown",
+            "epoch-1"
+        ));
+    }
 }

@@ -272,7 +272,7 @@ impl MouseEventHandler for WindowsMouseEventHandler {
 
         if !inputs.is_empty() {
             unsafe {
-                SendInput(&inputs, (size_of::<[INPUT; 1]>() * inputs.len()) as i32);
+                SendInput(&inputs, size_of::<INPUT>() as i32);
             }
         }
         Ok(())

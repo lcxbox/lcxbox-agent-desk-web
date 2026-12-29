@@ -108,27 +108,36 @@ pub(crate) async fn bridge_stream(stream: ipc_transport::IpcStream) -> i32 {
     let (mut ipc_reader, mut ipc_writer) = tokio::io::split(stream);
     let (stdin_tx, mut stdin_rx) = mpsc::channel::<Vec<u8>>(16);
     let (stdout_tx, mut stdout_rx) = mpsc::channel::<Vec<u8>>(16);
+    let (stdout_done_tx, stdout_done_rx) = tokio::sync::oneshot::channel::<bool>();
 
-    let stdin_task = tokio::task::spawn_blocking(move || {
-        let stdin = std::io::stdin();
-        let mut lock = stdin.lock();
-        while let Ok(Some(frame)) = read_stdio_frame(&mut lock) {
-            if stdin_tx.blocking_send(frame).is_err() {
-                break;
+    // Use detached OS threads rather than `spawn_blocking` so a blocked stdin
+    // or stdout read/write can never stall `tokio::runtime::Runtime::drop`.
+    let _ = std::thread::Builder::new()
+        .name("browser-bridge-stdin".into())
+        .spawn(move || {
+            let stdin = std::io::stdin();
+            let mut lock = stdin.lock();
+            while let Ok(Some(frame)) = read_stdio_frame(&mut lock) {
+                if stdin_tx.blocking_send(frame).is_err() {
+                    break;
+                }
             }
-        }
-    });
+        });
 
-    let stdout_task = tokio::task::spawn_blocking(move || {
-        let stdout = std::io::stdout();
-        let mut lock = stdout.lock();
-        while let Some(frame) = stdout_rx.blocking_recv() {
-            if write_stdio_frame(&mut lock, &frame).is_err() {
-                return false;
+    let _ = std::thread::Builder::new()
+        .name("browser-bridge-stdout".into())
+        .spawn(move || {
+            let stdout = std::io::stdout();
+            let mut lock = stdout.lock();
+            let mut ok = true;
+            while let Some(frame) = stdout_rx.blocking_recv() {
+                if write_stdio_frame(&mut lock, &frame).is_err() {
+                    ok = false;
+                    break;
+                }
             }
-        }
-        true
-    });
+            let _ = stdout_done_tx.send(ok);
+        });
 
     let write_ipc = async {
         while let Some(frame) = stdin_rx.recv().await {
@@ -165,8 +174,7 @@ pub(crate) async fn bridge_stream(stream: ipc_transport::IpcStream) -> i32 {
         c = read_ipc => c,
     };
     drop(stdout_tx);
-    let _ = tokio::time::timeout(std::time::Duration::from_millis(200), stdout_task).await;
-    stdin_task.abort();
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(200), stdout_done_rx).await;
     code
 }
 
@@ -233,5 +241,26 @@ mod tests {
             br#"{"ok":true}"#
         );
         assert!(read_stdio_frame(&mut cursor).unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bridge_stream_and_runtime_drop_promptly_on_ipc_eof() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let start = std::time::Instant::now();
+        let code = rt.block_on(async {
+            let (client, server) = tokio::net::UnixStream::pair().unwrap();
+            drop(server);
+            bridge_stream(client).await
+        });
+        assert_eq!(code, 0);
+        drop(rt);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "runtime drop must not stall on detached stdio threads"
+        );
     }
 }

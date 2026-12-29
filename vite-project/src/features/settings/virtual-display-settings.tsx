@@ -205,6 +205,12 @@ export function VirtualDisplaySettings() {
                     description: errorMessage(body?.code, body?.message, t),
                 })
             }
+        } catch (error) {
+            toast({
+                variant: "destructive",
+                title: t("pages.system.settings.error"),
+                description: error instanceof Error ? error.message : t("pages.system.settings.error"),
+            })
         } finally {
             finishAction("install")
         }
@@ -239,6 +245,12 @@ export function VirtualDisplaySettings() {
                     description: errorMessage(body?.code, body?.message, t),
                 })
             }
+        } catch (error) {
+            toast({
+                variant: "destructive",
+                title: t("pages.system.settings.error"),
+                description: error instanceof Error ? error.message : t("pages.system.settings.error"),
+            })
         } finally {
             finishAction("uninstall")
         }
@@ -270,6 +282,12 @@ export function VirtualDisplaySettings() {
                     description: errorMessage(body?.code, body?.message, t),
                 })
             }
+        } catch (error) {
+            toast({
+                variant: "destructive",
+                title: t("pages.system.settings.error"),
+                description: error instanceof Error ? error.message : t("pages.system.settings.error"),
+            })
         } finally {
             finishAction("save")
         }

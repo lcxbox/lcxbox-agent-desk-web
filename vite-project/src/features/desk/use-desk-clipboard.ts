@@ -7,6 +7,8 @@ const MAX_IMAGE_SIZE = 25 * 1024 * 1024;
 
 interface UseDeskClipboardProps {
     clipboardChannel: React.RefObject<RTCDataChannel | null> | React.MutableRefObject<RTCDataChannel | null>;
+    /** Reactive DataChannel instance so listeners re-bind across reconnects. */
+    channelInstance?: RTCDataChannel | null;
     hasControl: boolean;
     isActive: boolean;
 }
@@ -21,12 +23,15 @@ interface ClipboardEventData {
     index?: number;
 }
 
-export function useDeskClipboard({ clipboardChannel, hasControl, isActive }: UseDeskClipboardProps) {
+export function useDeskClipboard({ clipboardChannel, channelInstance, hasControl, isActive }: UseDeskClipboardProps) {
     const [clipboardEnabled, setClipboardEnabled] = useState(false);
     const [transferProgress, setTransferProgress] = useState<number | null>(null);
     const [transferStatus, setTransferStatus] = useState<'idle' | 'sending' | 'receiving' | 'error'>('idle');
+    const transferStatusRef = useRef<'idle' | 'sending' | 'receiving' | 'error'>('idle');
+    transferStatusRef.current = transferStatus;
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
     const [fallbackToast, setFallbackToast] = useState<{ show: boolean, blob?: Blob, text?: string }>({ show: false });
+    const activeChannel = channelInstance !== undefined ? channelInstance : clipboardChannel?.current ?? null;
 
     // Anti-echo state
     const lastWrittenHash = useRef<number | null>(null);
@@ -49,6 +54,7 @@ export function useDeskClipboard({ clipboardChannel, hasControl, isActive }: Use
     const clearAssembler = () => {
         chunksBuffer.current = [];
         incomingImageState.current = { totalChunks: 0, totalBytes: 0 };
+        transferStatusRef.current = 'idle';
         setTransferProgress(null);
         setTransferStatus('idle');
     };
@@ -94,6 +100,7 @@ export function useDeskClipboard({ clipboardChannel, hasControl, isActive }: Use
             setClipboardEnabled(false);
             chunksBuffer.current = [];
             incomingImageState.current = { totalChunks: 0, totalBytes: 0 };
+            transferStatusRef.current = 'idle';
             setTransferProgress(null);
             setTransferStatus('idle');
             setFallbackToast({ show: false });
@@ -102,10 +109,12 @@ export function useDeskClipboard({ clipboardChannel, hasControl, isActive }: Use
 
     // Handle incoming data channel messages
     useEffect(() => {
-        const channel = clipboardChannel?.current;
+        const channel = activeChannel;
         if (!channel || !clipboardEnabled) return;
+        let disposed = false;
 
         const handleMessage = async (e: MessageEvent) => {
+            if (disposed) return;
             try {
                 const data: ClipboardEventData = JSON.parse(e.data);
                 if (data.type === 'error') {
@@ -127,8 +136,10 @@ export function useDeskClipboard({ clipboardChannel, hasControl, isActive }: Use
 
                     try {
                         await navigator.clipboard.writeText(data.content);
+                        if (disposed) return;
                         lastWrittenHash.current = textHash;
                     } catch (writeErr: any) {
+                        if (disposed) return;
                         console.warn("Failed to write text to local clipboard, might require user gesture:", writeErr);
                         if (writeErr.name === 'NotAllowedError') {
                             setFallbackToast({ show: true, text: data.content });
@@ -142,10 +153,11 @@ export function useDeskClipboard({ clipboardChannel, hasControl, isActive }: Use
                     }
                     clearAssembler();
                     incomingImageState.current = { totalChunks: data.chunkCount || 0, totalBytes: size };
+                    transferStatusRef.current = 'receiving';
                     setTransferStatus('receiving');
                     setTransferProgress(0);
                 } else if (data.type === 'image_chunk' && data.content) {
-                    if (transferStatus !== 'receiving') return; // Skip if no active transfer
+                    if (transferStatusRef.current !== 'receiving') return; // Skip if no active transfer
                     if (data.index !== undefined) {
                         chunksBuffer.current[data.index] = data.content;
                         const pct = Math.round((chunksBuffer.current.filter(Boolean).length / incomingImageState.current.totalChunks) * 100);
@@ -170,10 +182,12 @@ export function useDeskClipboard({ clipboardChannel, hasControl, isActive }: Use
                             // ClipboardItem might not be supported everywhere, wrap it 
                             const item = new ClipboardItem({ 'image/png': blob });
                             await navigator.clipboard.write([item]);
+                            if (disposed) return;
                             // We don't hash image client-side easily right now, but we can set a dummy mark
                             lastWrittenHash.current = Date.now();
                             clearAssembler();
                         } catch (writeErr: any) {
+                            if (disposed) return;
                             console.warn("Failed to write image to local clipboard:", writeErr);
                             if (writeErr.name === 'NotAllowedError') {
                                 setFallbackToast({ show: true, blob: blob });
@@ -181,6 +195,7 @@ export function useDeskClipboard({ clipboardChannel, hasControl, isActive }: Use
                             clearAssembler();
                         }
                     } catch {
+                        if (disposed) return;
                         showErr('Failed to assemble or decode remote image.');
                         clearAssembler();
                     }
@@ -190,21 +205,35 @@ export function useDeskClipboard({ clipboardChannel, hasControl, isActive }: Use
             }
         };
 
-        channel.addEventListener('message', handleMessage);
-        return () => {
-            channel.removeEventListener('message', handleMessage);
+        const handleClose = () => {
+            if (disposed) return;
+            clearAssembler();
         };
-    }, [clipboardChannel, clipboardEnabled, transferStatus]);
+
+        channel.addEventListener('message', handleMessage);
+        channel.addEventListener('close', handleClose);
+        return () => {
+            disposed = true;
+            channel.removeEventListener('message', handleMessage);
+            channel.removeEventListener('close', handleClose);
+            chunksBuffer.current = [];
+            incomingImageState.current = { totalChunks: 0, totalBytes: 0 };
+        };
+    }, [activeChannel, clipboardEnabled]);
 
 
     // Handle local Outbound sync (Local -> Remote)
     useEffect(() => {
-        const channel = clipboardChannel?.current;
-        if (!clipboardEnabled || !channel || channel.readyState !== 'open') return;
+        const channel = activeChannel;
+        if (!clipboardEnabled || !channel || channel.readyState === 'closed' || channel.readyState === 'closing') return;
 
-        let syncTimer: any = null;
+        let cancelled = false;
+        let syncTimer: ReturnType<typeof setTimeout> | null = null;
+        let idleTimer: ReturnType<typeof setTimeout> | null = null;
+        let bound = false;
 
         const syncLocalToRemote = async () => {
+            if (cancelled || channel.readyState !== 'open') return;
             try {
                 if (!navigator.clipboard || !navigator.clipboard.read) return;
 
@@ -215,6 +244,7 @@ export function useDeskClipboard({ clipboardChannel, hasControl, isActive }: Use
                     // console.warn("Could not read clipboard. Maybe no permission?", e);
                     return;
                 }
+                if (cancelled || channel.readyState !== 'open') return;
 
                 if (!clipboardItems || clipboardItems.length === 0) return;
 
@@ -224,6 +254,7 @@ export function useDeskClipboard({ clipboardChannel, hasControl, isActive }: Use
                 if (item.types.includes('text/plain')) {
                     const blob = await item.getType('text/plain');
                     const text = await blob.text();
+                    if (cancelled || channel.readyState !== 'open') return;
                     if (!text) return;
                     const textHash = hashString(text);
                     if (lastWrittenHash.current === textHash) {
@@ -265,6 +296,7 @@ export function useDeskClipboard({ clipboardChannel, hasControl, isActive }: Use
                             reader.readAsArrayBuffer(blob);
                         });
                     }
+                    if (cancelled || channel.readyState !== 'open') return;
 
                     const uint8Array = new Uint8Array(buffer);
                     let binary = '';
@@ -287,6 +319,7 @@ export function useDeskClipboard({ clipboardChannel, hasControl, isActive }: Use
                     channel.send(JSON.stringify(startMsg));
 
                     for (let i = 0; i < totalChunks; i++) {
+                        if (cancelled || channel.readyState !== 'open') return;
                         const start = i * chunkSize;
                         const end = Math.min(start + chunkSize, base64Data.length);
                         const chunkStr = base64Data.substring(start, end);
@@ -304,10 +337,12 @@ export function useDeskClipboard({ clipboardChannel, hasControl, isActive }: Use
                         }
                     }
 
+                    if (cancelled || channel.readyState !== 'open') return;
                     // Send end
                     channel.send(JSON.stringify({ type: 'image_end' }));
                     setTransferProgress(100);
-                    setTimeout(() => {
+                    idleTimer = setTimeout(() => {
+                        if (cancelled) return;
                         setTransferStatus('idle');
                         setTransferProgress(null);
                     }, 500);
@@ -337,20 +372,51 @@ export function useDeskClipboard({ clipboardChannel, hasControl, isActive }: Use
             }
         };
 
-        document.addEventListener('copy', handleCopyCut);
-        document.addEventListener('cut', handleCopyCut);
-        window.addEventListener('focus', handleFocusOrInteraction);
-        document.addEventListener('keydown', handleKeyDownCapture, { capture: true });
+        const attachListeners = () => {
+            if (cancelled || bound || channel.readyState !== 'open') return;
+            bound = true;
+            document.addEventListener('copy', handleCopyCut);
+            document.addEventListener('cut', handleCopyCut);
+            window.addEventListener('focus', handleFocusOrInteraction);
+            document.addEventListener('keydown', handleKeyDownCapture, { capture: true });
+        };
 
-        return () => {
+        const detachListeners = () => {
+            if (!bound) return;
+            bound = false;
             document.removeEventListener('copy', handleCopyCut);
             document.removeEventListener('cut', handleCopyCut);
             window.removeEventListener('focus', handleFocusOrInteraction);
             document.removeEventListener('keydown', handleKeyDownCapture, { capture: true });
-            if (syncTimer) clearTimeout(syncTimer);
         };
 
-    }, [clipboardEnabled, clipboardChannel]);
+        const handleChannelClose = () => {
+            cancelled = true;
+            detachListeners();
+            if (syncTimer) clearTimeout(syncTimer);
+            if (idleTimer) clearTimeout(idleTimer);
+            transferStatusRef.current = 'idle';
+            setTransferProgress(null);
+            setTransferStatus('idle');
+        };
+
+        if (channel.readyState === 'open') {
+            attachListeners();
+        } else {
+            channel.addEventListener('open', attachListeners);
+        }
+        channel.addEventListener('close', handleChannelClose);
+
+        return () => {
+            cancelled = true;
+            channel.removeEventListener('open', attachListeners);
+            channel.removeEventListener('close', handleChannelClose);
+            detachListeners();
+            if (syncTimer) clearTimeout(syncTimer);
+            if (idleTimer) clearTimeout(idleTimer);
+        };
+
+    }, [clipboardEnabled, activeChannel]);
 
     const execFallbackToastAction = async () => {
         try {

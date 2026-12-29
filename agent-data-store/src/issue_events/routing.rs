@@ -189,6 +189,7 @@ pub async fn latest_round_on(
         .filter(event::Column::ConversationId.eq(&pending.row.conversation_id))
         .filter(event::Column::WorkId.eq(work))
         .filter(event::Column::State.eq("routed"))
+        .filter(event::Column::ConsumedAtMs.is_not_null())
         .order_by_desc(event::Column::ConsumedAtMs)
         .order_by_desc(event::Column::Id)
         .into_tuple::<Option<String>>()

@@ -56,8 +56,9 @@ pub use authority::{
     lock_delegation_source_authority, lock_run_authority, lock_waiting_approval,
 };
 pub use budget::{
-    TaskBudgetKind, TaskBudgetRequest, authority_of, reserve_delegation_model_budget_on,
-    reserve_run_budget, reserve_task_budget, settle_task_model_budget,
+    TaskBudgetKind, TaskBudgetRequest, authority_of, migrate_delegation_model_budget_on,
+    reserve_delegation_model_budget_on, reserve_run_budget, reserve_task_budget,
+    settle_task_model_budget,
 };
 pub use cancellation::{expired_pending, record_run_cancellation_on};
 pub use candidates::{

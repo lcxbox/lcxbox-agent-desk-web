@@ -2,7 +2,14 @@ import { createBrowserRouter, Navigate } from 'react-router-dom';
 import { AI_AGENT_CRUMB, DESK_CRUMB, SETTINGS_CRUMB, USAGE_CRUMB, crumbs } from '@/features/layout/route-crumbs';
 
 export const router = createBrowserRouter([
-    { path: '/desk/session/:connectionId', lazy: async () => ({ Component: (await import('@/features/desk/finite-device-target')).default }) },
+    {
+        path: '/desk/session/:connectionId',
+        lazy: async () => ({ Component: (await import('@/features/desk/finite-device-target')).default }),
+        children: [
+            { index: true, lazy: async () => ({ Component: (await import('@/features/desk/finite-device-target')).FiniteDeskSession }) },
+            { path: 'terminal', lazy: async () => ({ Component: (await import('@/features/desk/finite-device-target')).FiniteTerminalSession }) },
+        ],
+    },
     {
         path: '/user/login',
         lazy: async () => ({
@@ -48,12 +55,6 @@ export const router = createBrowserRouter([
             {
                 index: true,
                 element: <Navigate to="/desk/list" replace />,
-            },
-            {
-                path: 'app',
-                lazy: async () => ({
-                    Component: (await import('@/App')).default,
-                }),
             },
             {
                 path: 'schedules',

@@ -419,21 +419,25 @@ pub async fn broadcast_connection_removed_to_servers(
         None,
     );
 
-    for state in server_states {
-        if !matches!(
-            tokio::time::timeout(
-                std::time::Duration::from_secs(2),
-                state.send_to_peer(connection_id, &template)
-            )
-            .await,
-            Ok(Ok(()))
-        ) {
-            log::warn!(
-                "ConnectionRemoved fan-out failed for {connection_id} → {}",
-                state.model.connection_id,
-            );
+    let fanout = server_states.into_iter().map(|state| {
+        let template = &template;
+        async move {
+            if !matches!(
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    state.send_to_peer(connection_id, template),
+                )
+                .await,
+                Ok(Ok(()))
+            ) {
+                log::warn!(
+                    "ConnectionRemoved fan-out failed for {connection_id} → {}",
+                    state.model.connection_id,
+                );
+            }
         }
-    }
+    });
+    futures_util::future::join_all(fanout).await;
 }
 
 impl<U: SignalingUser> SignalingHandler<U> {
@@ -867,15 +871,25 @@ impl<U: SignalingUser> SignalingHandler<U> {
                 )
                 .await;
         }
-        if self.connection_state.auth_context.auth_kind
-            == crate::model::auth_context::AuthKind::CookieAuth
-            && contracts::signaling_role(signaling_model.signaling_type)
-                == contracts::SignalingRole::Response
-        {
+        let is_browser =
+            self.connection_state.model.peer.remote_desk_type == RemoteDeskTypeEnum::Browser;
+        let role = contracts::signaling_role(signaling_model.signaling_type);
+        if is_browser && role == contracts::SignalingRole::Response {
             return DeskSignalFacadeError::custom_error(
                 DeskErrorCode::PERMISSION_ERROR,
                 "browser connections cannot originate response-only signaling types",
             );
+        }
+        // Prevent browsers (CookieAuth and CodeSession alike) from spoofing
+        // `response_state` on non-response frames to bypass request checks.
+        if is_browser && signaling_model.response_state.is_some() {
+            return self
+                .refuse_inbound(
+                    &signaling_model,
+                    DeskErrorCode::PERMISSION_ERROR,
+                    "browser connections cannot attach response_state to non-response frames",
+                )
+                .await;
         }
         // Frames routed to an installed control authorizer are lock-checked by
         // that authorizer after it decides ownership; every other frame keeps
@@ -883,7 +897,7 @@ impl<U: SignalingUser> SignalingHandler<U> {
         let lock_checked_by_authorizer = self.control_authorizer.is_some()
             && is_control_authorizer_frame(signaling_model.signaling_type);
         if !lock_checked_by_authorizer
-            && signaling_model.is_request()
+            && role != contracts::SignalingRole::Response
             && remote_access_frame_requires_unlocked(signaling_model.signaling_type)
             && let Some(authorizer) = self.remote_access_admission_authorizer.clone()
         {
@@ -897,17 +911,20 @@ impl<U: SignalingUser> SignalingHandler<U> {
             {
                 RemoteAccessAdmissionOutcome::Allow => {}
                 RemoteAccessAdmissionOutcome::Reject { code, message } => {
-                    return DeskSignalFacadeError::custom_error(code, &message);
+                    return self.refuse_inbound(&signaling_model, code, &message).await;
                 }
             }
         }
         let mut control = MessageControl::Continue;
         match signaling_model.signaling_type {
             SignalingType::ScheduledTasksManaged => {
-                return DeskSignalFacadeError::custom_error(
-                    DeskErrorCode::PERMISSION_ERROR,
-                    "task management responses may only originate from the central server",
-                );
+                return self
+                    .refuse_inbound(
+                        &signaling_model,
+                        DeskErrorCode::PERMISSION_ERROR,
+                        "task management responses may only originate from the central server",
+                    )
+                    .await;
             }
             SignalingType::SendHeartbeat => {
                 let (response, should_close) = match &self.credential_policy {
@@ -1096,7 +1113,7 @@ impl<U: SignalingUser> SignalingHandler<U> {
             }
             SignalingType::SendTerminalInput => {
                 let from_connection_id = &self.connection_state.model.connection_id;
-                if signaling_model.is_request()
+                if role != contracts::SignalingRole::Response
                     && !self
                         .connection_state
                         .terminal_connection_ids
@@ -1116,7 +1133,7 @@ impl<U: SignalingUser> SignalingHandler<U> {
             }
             SignalingType::ResizeTerminal => {
                 let from_connection_id = &self.connection_state.model.connection_id;
-                if signaling_model.is_request()
+                if role != contracts::SignalingRole::Response
                     && !self
                         .connection_state
                         .terminal_connection_ids
@@ -1180,7 +1197,7 @@ impl<U: SignalingUser> SignalingHandler<U> {
                     {
                         RequestRemoteOutcome::Forward(m) => m,
                         RequestRemoteOutcome::Reject { code, message } => {
-                            return DeskSignalFacadeError::custom_error(code, &message);
+                            return self.refuse_inbound(&signaling_model, code, &message).await;
                         }
                     }
                 } else {

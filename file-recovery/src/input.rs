@@ -113,6 +113,9 @@ impl LockedVault {
         let Some(seq) = next.participation().map(|i| i.seq) else {
             return Ok(());
         };
+        if let Some(boot) = crate::clock_guard::current_boot_id() {
+            self.prune_outside_writers_for_boot(&boot);
+        }
         let ancestors = &next.participation().unwrap().ancestors;
         let roots = next.snapshot.as_ref().unwrap().roots.clone();
         let mut overlap = self.ledger.outside_writers.values().any(|writer| {
@@ -300,6 +303,9 @@ impl LockedVault {
         if let Some(seq) = seq {
             self.require_open_input(scope, conversation, seq)?
         }
+        let pruned = crate::clock_guard::current_boot_id()
+            .map(|boot| self.prune_outside_writers_for_boot(&boot))
+            .unwrap_or(false);
         if restore
             && self
                 .ledger
@@ -307,10 +313,16 @@ impl LockedVault {
                 .values()
                 .any(|writer| writer.intersects(&scope.os_user, directory, ancestors))
         {
+            if pruned {
+                let _ = self.persist();
+            }
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "active command has no backup",
             ));
+        }
+        if pruned {
+            self.persist()?;
         }
         self.native_input = seq.map(|seq| NativeInput {
             seq,
@@ -517,11 +529,21 @@ impl LockedVault {
     }
 }
 
+/// Public metadata snapshot of a registered outside writer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutsideWriterInfo {
+    pub id: String,
+    pub os_user: String,
+    pub boot_id: Option<String>,
+}
+
 /// A skipped backup must not be interpreted as an absence of writers.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) struct OutsideWriter {
     os_user: String,
     roots: Vec<(String, Option<Vec<String>>)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    boot_id: Option<String>,
 }
 impl OutsideWriter {
     fn intersects(&self, user: &str, directory: &str, ancestors: Option<&[String]>) -> bool {
@@ -537,14 +559,46 @@ impl OutsideWriter {
     }
 }
 impl LockedVault {
-    pub fn enter_unprotected(
+    fn prune_outside_writers_for_boot(&mut self, current_boot: &str) -> bool {
+        let before = self.ledger.outside_writers.len();
+        self.ledger
+            .outside_writers
+            .retain(|_, writer| writer.boot_id.as_deref().is_none_or(|b| b == current_boot));
+        self.ledger.outside_writers.len() < before
+    }
+
+    pub fn prune_outside_writers(
+        &mut self,
+        mut is_dead: impl FnMut(&OutsideWriterInfo) -> bool,
+    ) -> io::Result<usize> {
+        let before = self.ledger.outside_writers.len();
+        self.ledger.outside_writers.retain(|id, writer| {
+            !is_dead(&OutsideWriterInfo {
+                id: id.clone(),
+                os_user: writer.os_user.clone(),
+                boot_id: writer.boot_id.clone(),
+            })
+        });
+        let removed = before.saturating_sub(self.ledger.outside_writers.len());
+        if removed > 0 {
+            self.persist()?;
+        }
+        Ok(removed)
+    }
+
+    fn enter_unprotected_with_boot(
         &mut self,
         os_user: &str,
         roots: Vec<(String, Option<Vec<String>>)>,
+        current_boot: Option<String>,
     ) -> io::Result<String> {
+        if let Some(boot) = current_boot.as_deref() {
+            self.prune_outside_writers_for_boot(boot);
+        }
         let writer = OutsideWriter {
             os_user: os_user.to_owned(),
             roots,
+            boot_id: current_boot,
         };
         for record in self
             .ledger
@@ -577,8 +631,49 @@ impl LockedVault {
         self.persist()?;
         Ok(id)
     }
+    pub fn enter_unprotected(
+        &mut self,
+        os_user: &str,
+        roots: Vec<(String, Option<Vec<String>>)>,
+    ) -> io::Result<String> {
+        self.enter_unprotected_with_boot(os_user, roots, crate::clock_guard::current_boot_id())
+    }
     pub fn exit_unprotected(&mut self, id: &str) -> io::Result<()> {
         self.ledger.outside_writers.remove(id);
         self.persist()
+    }
+}
+
+#[cfg(test)]
+mod outside_writer_tests {
+    use super::*;
+
+    #[test]
+    fn outside_writers_from_previous_boot_are_pruned_on_enter_and_prune() {
+        let root = tempfile::tempdir().unwrap();
+        let vault = Vault::open(root.path()).unwrap();
+        let mut locked = vault.lock().unwrap();
+        let old = locked
+            .enter_unprotected_with_boot(
+                "alice",
+                vec![("dir".into(), Some(vec!["root".into()]))],
+                Some("boot-1".into()),
+            )
+            .unwrap();
+        assert!(locked.ledger.outside_writers.contains_key(&old));
+        let next = locked
+            .enter_unprotected_with_boot(
+                "alice",
+                vec![("other".into(), Some(vec!["root".into()]))],
+                Some("boot-2".into()),
+            )
+            .unwrap();
+        assert!(!locked.ledger.outside_writers.contains_key(&old));
+        assert!(locked.ledger.outside_writers.contains_key(&next));
+        let removed = locked
+            .prune_outside_writers(|info| info.id == next)
+            .unwrap();
+        assert_eq!(removed, 1);
+        assert!(locked.ledger.outside_writers.is_empty());
     }
 }

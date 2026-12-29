@@ -246,7 +246,11 @@ pub(super) async fn reserve_call_for_session_on(
         let now = u64::try_from(now_ms)
             .map_err(|_| invalid())?
             .max(goal.updated_at_unix_ms);
-        match goal.reserve_independent_with_id(&reservation.reservation_id, goal_upper, now) {
+        match goal.replace_unstarted_independent_with_id(
+            &reservation.reservation_id,
+            goal_upper,
+            now,
+        ) {
             Ok(_) => {}
             Err(desk_diagnose_core::goal::GoalError::BudgetExceeded) => {
                 // The caller rolls back the allocation reservation already written.
@@ -269,17 +273,28 @@ pub(super) async fn reserve_call_for_session_on(
         };
         *source_goal_upper = Some(goal_upper);
         reservation.validate().map_err(|_| invalid())?;
+        let current = crate::entity::agent_delegation_reservation::Entity::find()
+            .filter(
+                crate::entity::agent_delegation_reservation::Column::ReservationId
+                    .eq(&reservation.reservation_id),
+            )
+            .one(txn)
+            .await?
+            .ok_or_else(|| invalid())?;
+        let next_version = current.version.checked_add(1).ok_or_else(|| invalid())?;
         let changed = crate::entity::agent_delegation_reservation::Entity::update_many()
             .set(crate::entity::agent_delegation_reservation::ActiveModel {
                 reservation_json: Set(serde_json::to_string(&reservation).map_err(|_| invalid())?),
-                version: Set(2),
+                version: Set(next_version),
                 ..Default::default()
             })
             .filter(
                 crate::entity::agent_delegation_reservation::Column::ReservationId
                     .eq(&reservation.reservation_id),
             )
-            .filter(crate::entity::agent_delegation_reservation::Column::Version.eq(1))
+            .filter(
+                crate::entity::agent_delegation_reservation::Column::Version.eq(current.version),
+            )
             .filter(crate::entity::agent_delegation_reservation::Column::State.eq("reserved"))
             .exec(txn)
             .await?;

@@ -2,6 +2,11 @@ import { useDeskFileUpload } from './use-desk-file-upload';
 import { AiAgentWorkspace } from "./ai-agent-page"
 import { DeskAgentPanel } from "./desk-agent-panel"
 import { DesktopAssistancePanel } from "./desktop-assistance/DesktopAssistancePanel"
+import { DesktopAssistanceAnnotationOverlay } from "./desktop-assistance/DesktopAssistanceAnnotationOverlay"
+import type {
+    DesktopAssistanceAnnotation,
+    IncomingAgentHandoff,
+} from "./desktop-assistance/annotation-state"
 import { hasAiAgentBrowserEntry, type AiAgentFeatureProfile } from "./ai-agent-features"
 import { useQueryServerInfo } from "@/services/hooks/systemController/useQueryServerInfo"
 import { isAiAgentEnabled } from "./ai-agent-switch"
@@ -179,6 +184,8 @@ export default function DeskSession({
     const [agentOpen, setAgentOpen] = useState(false)
     const [agentMounted, setAgentMounted] = useState(false)
     const [agentTab, setAgentTab] = useState<'agent' | 'assist'>('agent')
+    const [assistAnnotations, setAssistAnnotations] = useState<DesktopAssistanceAnnotation[]>([])
+    const [incomingHandoff, setIncomingHandoff] = useState<IncomingAgentHandoff | null>(null)
     const agentConnection = target.connection
     const { t } = useTranslation()
     const { toast } = useToast()
@@ -193,6 +200,15 @@ export default function DeskSession({
     } | null>(null);
     const controlReconnectRef = useRef<ControlReconnectIntent | null>(null);
     const clipboardEnabledRef = useRef(false);
+    const stableAgentDeviceId = agentConnection?.device_id ?? '';
+    useEffect(() => {
+        setAssistAnnotations([]);
+        setIncomingHandoff(null);
+    }, [deskId, stableAgentDeviceId, orgId, target.accountKey]);
+
+    const handleConsumeHandoff = useCallback((handoffId: string) => {
+        setIncomingHandoff(prev => (prev?.handoffId === handoffId ? null : prev));
+    }, []);
     // Session resume across the remount a host restart causes (see
     // `session-resume.ts`). `reachedConnectedRef` is sticky so arming does not
     // depend on whether ICE noticed the outage before the signaling socket did.
@@ -510,7 +526,7 @@ export default function DeskSession({
         previousEpoch: string;
         settings: RemoteSessionSettings;
     } | null>(null);
-    const { peerConnection, remoteStream, initData, connect, mouseChannel, keyboardChannel, mouseMoveChannel, clipboardChannel, fileTransferChannel, whiteboardChannel, cursorSyncChannel, isRTCConnected, rtcFailed, closeRTC, clearRtcFailed, rtcStats } = useDeskRTC({
+    const { peerConnection, remoteStream, initData, connect, mouseChannel, keyboardChannel, mouseMoveChannel, clipboardChannel, clipboardChannelState, fileTransferChannel, whiteboardChannel, cursorSyncChannel, isRTCConnected, rtcFailed, closeRTC, clearRtcFailed, rtcStats } = useDeskRTC({
         deskId: deskId || null,
         subscribe,
         sendTracked,
@@ -876,6 +892,7 @@ export default function DeskSession({
         closeFallbackToast
     } = useDeskClipboard({
         clipboardChannel,
+        channelInstance: clipboardChannelState,
         hasControl: isRTCConnected && hasControl,
         isActive: true
     });
@@ -957,16 +974,17 @@ export default function DeskSession({
     useEffect(() => {
         const handle = (message: SignalingMessage) => {
             const { signaling_type } = message;
+            const errorCode = message.response_state?.error_code ?? deskErrorCodeEnum.SUCCESS;
 
             if (signaling_type === SIGNALING_TYPE_CODE_REMOTE_ACCESS_INITIALIZED
-                && !message.response_state
+                && errorCode === deskErrorCodeEnum.SUCCESS
                 && message.request_id
                 && admissionRetryRef.current.requestIds.has(message.request_id)
             ) {
                 clearAdmissionRetry();
             } else if ((signaling_type === SIGNALING_TYPE_CODE_ERROR
                 || (signaling_type === SIGNALING_TYPE_CODE_REMOTE_ACCESS_INITIALIZED
-                    && !!message.response_state))
+                    && errorCode !== deskErrorCodeEnum.SUCCESS))
                 && message.request_id
                 && admissionRetryRef.current.requestIds.delete(message.request_id)
             ) {
@@ -1048,6 +1066,7 @@ export default function DeskSession({
                     }
                 }
             } else if (signaling_type === SIGNALING_TYPE_CODE_OFFER
+                && errorCode !== deskErrorCodeEnum.SUCCESS
                 && message.response_state
             ) {
                 setMediaRetryPending(false);
@@ -1215,6 +1234,9 @@ export default function DeskSession({
             clearAdmissionRetry();
             clearPrivateScreenPending();
             hasRequestedRef.current = false;
+            settingsReconnectRef.current = null;
+            controlReconnectRef.current = null;
+            clipboardReconnectIntentRef.current = null;
             setMediaPipelineState(null);
             setMediaRetryPending(false);
         }
@@ -1976,6 +1998,11 @@ export default function DeskSession({
                         />
 
                         <MobileDeskOverlay model={mobileInteraction.model} />
+                        <DesktopAssistanceAnnotationOverlay
+                            videoRef={videoRef}
+                            annotations={assistAnnotations}
+                            videoTransform={mobileInteraction.model.videoTransform}
+                        />
                         </div>
 
                         {mobileInteraction.model.mode === 'touchpad' && mobileInteraction.model.canControl
@@ -2235,20 +2262,31 @@ export default function DeskSession({
                                         stableDeviceId={agentConnection.device_id ?? ''}
                                         featureProfile={agentFeatureProfile}
                                         agentEnabled={true}
+                                        incomingHandoff={incomingHandoff}
+                                        onConsumeHandoff={handleConsumeHandoff}
                                     />
                                 </div>
                                 {agentTab === 'assist' && (
                                     <DesktopAssistancePanel
                                         active={agentOpen && agentTab === 'assist'}
                                         deviceId={agentConnection.device_id ?? ''}
+                                        accountKey={target.accountKey ?? ''}
                                         controllerConnectionId={controllerConnectionId}
                                         connectionEpoch={initData?.connection_epoch ?? null}
+                                        captureTargetKey={agentConnection.device_id ?? deskId}
                                         videoRef={videoRef}
                                         remoteStream={remoteStream}
                                         isConnected={isConnected}
                                         isRtcConnected={isRTCConnected}
                                         remoteMicActive={microphone.isMicActive}
                                         orgId={orgId}
+                                        onAnnotationsChange={setAssistAnnotations}
+                                        onHandOffToAgent={handoff => {
+                                            setAssistAnnotations([]);
+                                            setIncomingHandoff(handoff);
+                                            setAgentTab('agent');
+                                        }}
+                                        onStopFailed={msg => toast({ title: msg, variant: 'destructive' })}
                                     />
                                 )}
                             </DeskAgentPanel>
@@ -2264,6 +2302,10 @@ export default function DeskSession({
                                     releaseAllInputs();
                                     setAgentMounted(true);
                                     setAgentOpen(open => !open);
+                                } : undefined}
+                                onOpenTerminal={target.kind === 'session' && restricted.capabilityVisible('allow_terminal') ? () => {
+                                    releaseAllInputs();
+                                    navigate(target.path('terminal'));
                                 } : undefined}
                                 audioVolume={audioVolume}
                                 clipboardEnabled={clipboardEnabled}

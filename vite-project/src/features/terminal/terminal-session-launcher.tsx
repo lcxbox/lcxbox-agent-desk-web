@@ -16,6 +16,7 @@ import {
 import { Label } from "@/components/ui/label"
 import type { AiAgentFeatureProfile } from '@/features/desk/ai-agent-features'
 import { useDeviceTarget } from "@/features/desk/device-target-context"
+import { readSessionGrant } from "@/features/desk/session-grant"
 import { useListTerminal } from "@/services/hooks/terminalController/useListTerminal"
 
 const TerminalView = lazy(() =>
@@ -60,10 +61,14 @@ export default function TerminalSessionLauncher({
     const { t } = useTranslation()
     const connection = target.connection
     const deviceId = connection?.device_id ?? undefined
+    const grantSessionId = target.kind === 'session'
+        ? readSessionGrant(connectionId)?.grantSessionId
+        : undefined
+    const effectiveAgentFeatureProfile = target.kind === 'session' ? null : agentFeatureProfile
     const operationSystem = connection?.peer?.operation_system
-    const { data: terminalList, isLoading } = useListTerminal(
+    const { data: terminalList, isLoading, isError, error } = useListTerminal(
         connectionId || '',
-        { device_id: deviceId, org_id: orgId },
+        { device_id: deviceId, org_id: orgId, grant_session_id: grantSessionId },
     )
     const [selectedCommand, setSelectedCommand] = useState("")
 
@@ -71,7 +76,7 @@ export default function TerminalSessionLauncher({
     useEffect(() => {
         setPendingCommand(undefined)
         setSelectedCommand("")
-    }, [deviceId, connectionId, orgId])
+    }, [deviceId, connectionId, orgId, grantSessionId])
 
     const handleTerminalClose = useCallback(() => {
         setSelectedCommand("")
@@ -98,7 +103,7 @@ export default function TerminalSessionLauncher({
                     operationSystem={operationSystem}
                     onClose={handleTerminalClose}
                     orgId={orgId}
-                    agentFeatureProfile={agentFeatureProfile}
+                    agentFeatureProfile={effectiveAgentFeatureProfile}
                 />
             </Suspense>
         )
@@ -127,6 +132,11 @@ export default function TerminalSessionLauncher({
                     </CardDescription>
                 </CardHeader>
                 <CardContent className="grid gap-4">
+                    {isError && commands.length === 0 && (
+                        <p role="alert" className="text-sm text-destructive">
+                            {error instanceof Error ? error.message : t('pages.deviceTarget.unavailable')}
+                        </p>
+                    )}
                     <div className="grid gap-2">
                         <Label htmlFor="shell">
                             {t('pages.deskTerminal.shellCommand')}

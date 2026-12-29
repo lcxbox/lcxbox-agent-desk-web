@@ -46,7 +46,7 @@ impl turn::auth::AuthHandler for TurnAuthHandler {
         &self,
         username: &str,
         realm: &str,
-        src_addr: SocketAddr,
+        _src_addr: SocketAddr,
     ) -> Result<Vec<u8>, turn::Error> {
         log::debug!("auth_handle: username={}, realm={}", username, realm);
         // Check username/password(connection_id/client_id)
@@ -70,8 +70,8 @@ impl turn::auth::AuthHandler for TurnAuthHandler {
             if let Some(client_id) = &connection.client_id {
                 let key = turn::auth::generate_auth_key(username, realm, client_id);
                 log::info!("auth_handle password success for username={}", username);
-                // Local path: the username is the connection_id verbatim.
-                self.record_binding(src_addr, username);
+                // Bindings are recorded in `VerifiedAuthObserver::on_verified_auth`
+                // strictly after `turn` verifies nonce and `MESSAGE-INTEGRITY`.
                 return Ok(key);
             } else {
                 log::warn!(
@@ -96,11 +96,6 @@ impl turn::auth::AuthHandler for TurnAuthHandler {
                         "auth_handle REST credential success for username={}",
                         username
                     );
-                    // REST path: username is `{expiration}:{connection_id}`; bind
-                    // the address to the name after the first colon.
-                    if let Some(name) = connection_id_from_rest_username(username) {
-                        self.record_binding(src_addr, name);
-                    }
                     Ok(key)
                 }
                 None => {
@@ -115,6 +110,13 @@ impl turn::auth::AuthHandler for TurnAuthHandler {
 
         log::info!("username not found, auth failed for {}", username);
         Err(turn::Error::Other("Unauthorized".to_owned()))
+    }
+}
+
+impl desk_turn::service::VerifiedAuthObserver for TurnAuthHandler {
+    fn on_verified_auth(&self, src_addr: SocketAddr, username: &str, _realm: &str) {
+        let connection_id = connection_id_from_rest_username(username).unwrap_or(username);
+        self.record_binding(src_addr, connection_id);
     }
 }
 
@@ -169,12 +171,14 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn rest_success_binds_name_after_colon() {
+    async fn rest_success_binds_name_after_verified_auth() {
+        use desk_turn::service::VerifiedAuthObserver as _;
         let h = handler(Some("secret"));
         h.auth_handle("9999999999:host-1", "localhost", addr())
             .expect("rest auth should succeed");
-        // The auth must have bound the address to the connection_id (the name
-        // after the colon), not the raw `{exp}:{name}` username.
+        assert_eq!(h.statistics.read().unwrap().connection_of(&addr()), None);
+
+        h.on_verified_auth(addr(), "9999999999:host-1", "localhost");
         let stats = h.statistics.read().unwrap();
         assert_eq!(stats.connection_of(&addr()), Some("host-1"));
     }

@@ -163,6 +163,10 @@ async fn scan_batch(
         close_failed(&store, &receipt_id).await;
         return Err("incomplete_answer");
     }
+    if turn.stop_reason != StopReason::EndTurn || !turn.tool_calls.is_empty() {
+        close_failed(&store, &receipt_id).await;
+        return Err("incomplete_answer");
+    }
     let output = egress_policy(destination, &export_id)?
         .derive_model_output_envelope(&turn, &authorized.input_envelopes);
     match output {
@@ -173,9 +177,6 @@ async fn scan_batch(
             close_failed(&store, &receipt_id).await;
             return Err("output_lineage");
         }
-    }
-    if turn.stop_reason != StopReason::EndTurn || !turn.tool_calls.is_empty() {
-        return Err("incomplete_answer");
     }
     skill_scan::parse(&turn.text, batch).map_err(|_| "invalid_answer")
 }

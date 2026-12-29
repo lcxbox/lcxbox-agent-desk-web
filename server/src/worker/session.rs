@@ -78,6 +78,19 @@ pub(crate) fn survives_remote_access_lock(msg: &ServiceToWorker) -> bool {
             | ServiceToWorker::SetLocale(_)
             | ServiceToWorker::SetAgentSessionUploadDir(_)
             | ServiceToWorker::SetExecSandboxLabelIdle(_)
+            | ServiceToWorker::DetachVirtualDisplay
+            | ServiceToWorker::RevokeExecSandboxLabels(_)
+            | ServiceToWorker::ManageLocalFileRecovery(_)
+    ) || matches!(
+        msg,
+        ServiceToWorker::SetVirtualDisplayExclusive(payload) if !payload.desired
+    ) || matches!(
+        msg,
+        ServiceToWorker::SetPhysicalDisplayMode(payload)
+            if matches!(
+                payload.action,
+                desk_ipc_protocol::message::PhysicalDisplayAction::Restore { .. }
+            )
     )
 }
 
@@ -149,6 +162,82 @@ pub(crate) fn locked_worker_reply(message: &ServiceToWorker) -> WorkerToService 
     let result = rx.try_recv().unwrap();
     assert!(rx.try_recv().is_err());
     result
+}
+
+#[cfg(test)]
+mod lock_matrix_tests {
+    use super::*;
+    use desk_ipc_protocol::local_file_recovery::{
+        LocalFileRecoveryCommand, LocalFileRecoveryRequest,
+    };
+    use desk_ipc_protocol::message::{
+        PhysicalDisplayAction, RevokeExecSandboxLabelsRequest, SetPhysicalDisplayModePayload,
+        SetVirtualDisplayExclusivePayload,
+    };
+
+    #[test]
+    fn survives_remote_access_lock_matches_recovery_matrix() {
+        assert!(survives_remote_access_lock(
+            &ServiceToWorker::SetVirtualDisplayExclusive(SetVirtualDisplayExclusivePayload {
+                op_id: 1,
+                desired: false,
+                prompt_duration_ms: 0,
+            })
+        ));
+        assert!(!survives_remote_access_lock(
+            &ServiceToWorker::SetVirtualDisplayExclusive(SetVirtualDisplayExclusivePayload {
+                op_id: 2,
+                desired: true,
+                prompt_duration_ms: 0,
+            })
+        ));
+        assert!(survives_remote_access_lock(
+            &ServiceToWorker::DetachVirtualDisplay
+        ));
+        assert!(survives_remote_access_lock(
+            &ServiceToWorker::SetPhysicalDisplayMode(SetPhysicalDisplayModePayload {
+                request_id: "r1".into(),
+                connection_id: "c1".into(),
+                connection_epoch: "e1".into(),
+                device_name: "DISPLAY1".into(),
+                capture_backend: "gdi".into(),
+                operation_id: 1,
+                action: PhysicalDisplayAction::Restore {
+                    original_selector: "1920x1080@60".into(),
+                    expected_applied_selector: "1280x720@60".into(),
+                    expected_display_identity: "id-1".into(),
+                },
+            })
+        ));
+        assert!(!survives_remote_access_lock(
+            &ServiceToWorker::SetPhysicalDisplayMode(SetPhysicalDisplayModePayload {
+                request_id: "r2".into(),
+                connection_id: "c1".into(),
+                connection_epoch: "e1".into(),
+                device_name: "DISPLAY1".into(),
+                capture_backend: "gdi".into(),
+                operation_id: 2,
+                action: PhysicalDisplayAction::Select {
+                    selector: "1280x720@60".into(),
+                },
+            })
+        ));
+        assert!(survives_remote_access_lock(
+            &ServiceToWorker::RevokeExecSandboxLabels(RevokeExecSandboxLabelsRequest {
+                request_id: "rev-1".into(),
+                os_user: "u1".into(),
+            })
+        ));
+        assert!(survives_remote_access_lock(
+            &ServiceToWorker::ManageLocalFileRecovery(LocalFileRecoveryRequest {
+                request_id: "loc-1".into(),
+                os_user: "u1".into(),
+                session_id: 1,
+                deadline_unix_ms: 0,
+                command: LocalFileRecoveryCommand::Query { after: None },
+            })
+        ));
+    }
 }
 
 mod input_window_admission;

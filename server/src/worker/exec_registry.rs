@@ -21,7 +21,10 @@
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use crate::worker::exec::ExecCancel;
 use crate::worker::exec_output::ExecOutputBuffer;
@@ -40,6 +43,11 @@ pub struct ExecRegistry {
     deregistered: Arc<tokio::sync::Notify>,
 }
 
+enum PtyIoOp {
+    Input(Vec<u8>),
+    Resize(PtySize),
+}
+
 struct PtyControl {
     stream_id: String,
     session_target_id: String,
@@ -49,8 +57,15 @@ struct PtyControl {
     input_frames: u64,
     input_bytes: u64,
     stop_reason: Option<PtyCloseReason>,
-    writer: Box<dyn Write + Send>,
-    master: Box<dyn MasterPty + Send>,
+    io_tx: Option<std::sync::mpsc::SyncSender<PtyIoOp>>,
+    io_cancel: Arc<AtomicBool>,
+}
+
+impl Drop for PtyControl {
+    fn drop(&mut self) {
+        self.io_cancel.store(true, Ordering::Release);
+        self.io_tx.take();
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -278,7 +293,7 @@ impl ExecRegistry {
         session_target_id: String,
         registration_generation: u64,
         worker_incarnation: u64,
-        writer: Box<dyn Write + Send>,
+        mut writer: Box<dyn Write + Send>,
         master: Box<dyn MasterPty + Send>,
     ) -> Result<(), String> {
         let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
@@ -289,6 +304,40 @@ impl ExecRegistry {
         if pty.contains_key(generation) {
             return Err("PTY execution already has a live stream".to_string());
         }
+        // Each PTY owns a single ordered writer thread so a blocked `write_all`
+        // or `resize` never holds `self.pty` and cannot deadlock cancel/detach.
+        let (io_tx, io_rx) = std::sync::mpsc::sync_channel::<PtyIoOp>(PTY_CONTROL_QUEUE_CAP);
+        let io_cancel = Arc::new(AtomicBool::new(false));
+        let thread_cancel = Arc::clone(&io_cancel);
+        let thread_registry = self.clone();
+        let thread_generation = generation.to_string();
+        std::thread::Builder::new()
+            .name("pty-writer".to_string())
+            .spawn(move || {
+                while let Ok(op) = io_rx.recv() {
+                    if thread_cancel.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let result = match op {
+                        PtyIoOp::Input(data) => writer
+                            .write_all(&data)
+                            .and_then(|_| writer.flush())
+                            .map_err(|error| format!("PTY input write failed: {error}")),
+                        PtyIoOp::Resize(size) => master
+                            .resize(size)
+                            .map_err(|error| format!("PTY resize failed: {error}")),
+                    };
+                    if let Err(message) = result {
+                        if !thread_cancel.load(Ordering::Acquire) {
+                            log::warn!("{message} generation={thread_generation}");
+                            thread_registry
+                                .stop_pty(&thread_generation, PtyCloseReason::InternalError);
+                        }
+                        break;
+                    }
+                }
+            })
+            .map_err(|error| format!("failed to spawn PTY writer thread: {error}"))?;
         pty.insert(
             generation.to_string(),
             PtyControl {
@@ -300,8 +349,8 @@ impl ExecRegistry {
                 input_frames: 0,
                 input_bytes: 0,
                 stop_reason: None,
-                writer,
-                master,
+                io_tx: Some(io_tx),
+                io_cancel,
             },
         );
         Ok(())
@@ -331,21 +380,25 @@ impl ExecRegistry {
                 "PTY input sequence exhausted",
             )
         })?;
-        control
-            .writer
-            .write_all(&frame.data)
-            .and_then(|_| control.writer.flush())
-            .map_err(|error| {
-                PtyControlFailure::new(
-                    PtyCloseReason::InternalError,
-                    format!("PTY input write failed: {error}"),
-                )
-            })?;
-        control.input_frames = control.input_frames.saturating_add(1);
-        control.input_bytes = control
-            .input_bytes
-            .saturating_add(frame.data.len().min(u64::MAX as usize) as u64);
-        Ok(())
+        let input_bytes = frame.data.len().min(u64::MAX as usize) as u64;
+        let tx = control.io_tx.as_ref().ok_or_else(|| {
+            PtyControlFailure::new(PtyCloseReason::SessionStale, "PTY writer is closed")
+        })?;
+        match tx.try_send(PtyIoOp::Input(frame.data)) {
+            Ok(()) => {
+                control.input_frames = control.input_frames.saturating_add(1);
+                control.input_bytes = control.input_bytes.saturating_add(input_bytes);
+                Ok(())
+            }
+            Err(std::sync::mpsc::TrySendError::Full(_)) => Err(PtyControlFailure::new(
+                PtyCloseReason::SlowConsumer,
+                "PTY input queue is full",
+            )),
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => Err(PtyControlFailure::new(
+                PtyCloseReason::SessionStale,
+                "PTY writer disconnected",
+            )),
+        }
     }
 
     /// Drop the master-side writer and resize handle before waiting for the
@@ -384,20 +437,25 @@ impl ExecRegistry {
                 "PTY input sequence exhausted",
             )
         })?;
-        control
-            .master
-            .resize(PtySize {
-                rows: frame.rows,
-                cols: frame.cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|error| {
-                PtyControlFailure::new(
-                    PtyCloseReason::InternalError,
-                    format!("PTY resize failed: {error}"),
-                )
-            })
+        let tx = control.io_tx.as_ref().ok_or_else(|| {
+            PtyControlFailure::new(PtyCloseReason::SessionStale, "PTY writer is closed")
+        })?;
+        match tx.try_send(PtyIoOp::Resize(PtySize {
+            rows: frame.rows,
+            cols: frame.cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        })) {
+            Ok(()) => Ok(()),
+            Err(std::sync::mpsc::TrySendError::Full(_)) => Err(PtyControlFailure::new(
+                PtyCloseReason::SlowConsumer,
+                "PTY control queue is full",
+            )),
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => Err(PtyControlFailure::new(
+                PtyCloseReason::SessionStale,
+                "PTY writer disconnected",
+            )),
+        }
     }
 
     /// Record the terminal reason before notifying the executor. The first
@@ -411,6 +469,8 @@ impl ExecRegistry {
             .get_mut(generation)
         {
             control.stop_reason.get_or_insert(reason);
+            control.io_cancel.store(true, Ordering::Release);
+            control.io_tx.take();
         }
         self.cancel(generation)
     }
@@ -440,6 +500,8 @@ impl ExecRegistry {
                 return false;
             }
             control.stop_reason.get_or_insert(reason);
+            control.io_cancel.store(true, Ordering::Release);
+            control.io_tx.take();
             true
         };
         matches && self.cancel(generation)
@@ -616,5 +678,94 @@ mod tests {
         assert_eq!(registry.cancel_all(), 2);
         assert!(*first.subscribe().borrow());
         assert!(*second.subscribe().borrow());
+    }
+
+    #[test]
+    fn blocked_pty_writer_does_not_deadlock_stop_or_detach() {
+        use std::sync::Barrier;
+
+        struct BlockingWriter {
+            entered: mpsc::SyncSender<()>,
+            release: Arc<Barrier>,
+        }
+        impl Write for BlockingWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                let _ = self.entered.send(());
+                self.release.wait();
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        struct DummyMaster;
+        impl MasterPty for DummyMaster {
+            fn resize(&self, _size: PtySize) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn get_size(&self) -> anyhow::Result<PtySize> {
+                Ok(PtySize::default())
+            }
+            fn try_clone_reader(&self) -> anyhow::Result<Box<dyn std::io::Read + Send>> {
+                Err(anyhow::anyhow!("unused"))
+            }
+            fn take_writer(&self) -> anyhow::Result<Box<dyn Write + Send>> {
+                Err(anyhow::anyhow!("unused"))
+            }
+            fn tty_name(&self) -> Option<std::path::PathBuf> {
+                None
+            }
+            #[cfg(unix)]
+            fn as_raw_fd(&self) -> Option<std::os::fd::RawFd> {
+                None
+            }
+            #[cfg(unix)]
+            fn process_group_leader(&self) -> Option<libc::pid_t> {
+                None
+            }
+        }
+
+        use std::sync::mpsc;
+        let (entered_tx, entered_rx) = mpsc::sync_channel(1);
+        let release = Arc::new(Barrier::new(2));
+        let registry = ExecRegistry::new();
+        let (cancel, _guard) = registry.register("gen-blocked");
+        let watcher = cancel.subscribe();
+        registry
+            .attach_pty(
+                "gen-blocked",
+                "s1".into(),
+                "t1".into(),
+                1,
+                1,
+                Box::new(BlockingWriter {
+                    entered: entered_tx,
+                    release: Arc::clone(&release),
+                }),
+                Box::new(DummyMaster),
+            )
+            .unwrap();
+        registry
+            .write_pty_input(PtyInputFrame {
+                stream_id: "s1".into(),
+                execution_generation: "gen-blocked".into(),
+                session_target_id: "t1".into(),
+                registration_generation: 1,
+                worker_incarnation: 1,
+                sequence: 0,
+                data: b"hi".to_vec(),
+            })
+            .unwrap();
+        // Wait until the writer thread is actively blocked inside `write`.
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        // `stop_pty` and `detach_pty` must complete immediately without waiting for `release`.
+        assert!(registry.stop_pty("gen-blocked", PtyCloseReason::Cancelled));
+        assert!(*watcher.borrow());
+        let stats = registry.detach_pty("gen-blocked");
+        assert_eq!(stats.frames, 1);
+        assert_eq!(stats.bytes, 2);
+        release.wait();
     }
 }

@@ -69,6 +69,7 @@ pub use scheduled_permission::{ClaimedScheduledPermission, claim_scheduled_permi
 use crate::agent_runtime::SignalStoreHeartbeat;
 const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const BUSY_FOLLOWUP_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(150);
+const BUSY_FOLLOWUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 use desk_diagnose_core::permission_resume::authorized_permission_resume_message;
 #[cfg(test)]
 use desk_diagnose_core::permission_resume::model_bound_permission_resume_message;
@@ -3930,6 +3931,7 @@ async fn prepare_composed_turn(
             let _ = forwarder.await;
             return Ok(None);
         }
+        let busy_deadline = tokio::time::Instant::now() + BUSY_FOLLOWUP_TIMEOUT;
         loop {
             match desk_diagnose_core::future::boxed(|| {
                 main_request::steering::run(&db,&claim.conversation_id,Some(ack.input_revision),run_agent_turn(&deps, claim.clone(), input.message.clone(), &mut sink))
@@ -3938,6 +3940,16 @@ async fn prepare_composed_turn(
             {
                 Ok(LoopOutcome::TurnBusy) => {
                     if admission.activation().is_some() {
+                        break;
+                    }
+                    if !connections.read().await.contains_key(&browser_connection_id) {
+                        sink.error(desk_agent_protocol::AgentError {
+                            kind: desk_agent_protocol::AgentErrorKind::Cancelled,
+                            message: "client disconnected while waiting for the active turn".into(),
+                            retryable: false,
+                            safe_for_model: false,
+                            error_code: None,
+                        });
                         break;
                     }
                     match desk_diagnose_core::future::boxed(|| event_store.handled_outcome(
@@ -3952,6 +3964,16 @@ async fn prepare_composed_turn(
                             break;
                         }
                         Ok(None) => {
+                            if tokio::time::Instant::now() >= busy_deadline {
+                                sink.error(desk_agent_protocol::AgentError {
+                                    kind: desk_agent_protocol::AgentErrorKind::SessionUnavailable,
+                                    message: "timed out waiting for the active turn; synchronize the conversation or retry".into(),
+                                    retryable: true,
+                                    safe_for_model: false,
+                                    error_code: Some(desk_utils::error::DeskErrorCode::ACTION_NEED_RETRY.code()),
+                                });
+                                break;
+                            }
                             // The accepted input remains owned by its existing run.
                             desk_diagnose_core::future::boxed(|| async { tokio::time::sleep(BUSY_FOLLOWUP_RETRY_INTERVAL).await }).await;
                         }

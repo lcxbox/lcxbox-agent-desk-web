@@ -44,6 +44,7 @@ export function initialUpload(file: File, transferId: string): UploadProgress {
 export class UploadController {
     private pending = new Map<string, PendingUpload>();
     private disposed = false;
+    private backpressureWakers = new Set<() => void>();
     readonly channel: RTCDataChannel;
     private changed: (row: UploadProgress) => void;
     private timeoutMs: number;
@@ -127,6 +128,8 @@ export class UploadController {
 
     private onClose = () => {
         for (const entry of [...this.pending.values()]) this.end(entry, entry.row.status === 'confirming' ? 'unconfirmed' : 'error', 'File transfer channel closed');
+        for (const wake of [...this.backpressureWakers]) wake();
+        this.backpressureWakers.clear();
     };
 
     dispose() {
@@ -188,7 +191,18 @@ export class UploadController {
                     let progressedAt = Date.now();
                     while (this.pending.has(id) && this.channel.bufferedAmount > 512 * 1024) {
                         if (this.channel.readyState !== 'open') throw new Error('File transfer channel closed');
-                        await new Promise(resolve => setTimeout(resolve, 50));
+                        await new Promise<void>(resolve => {
+                            let settled = false;
+                            const wake = () => {
+                                if (settled) return;
+                                settled = true;
+                                clearTimeout(timer);
+                                this.backpressureWakers.delete(wake);
+                                resolve();
+                            };
+                            const timer = setTimeout(wake, 50);
+                            this.backpressureWakers.add(wake);
+                        });
                         if (this.channel.bufferedAmount < buffered) { progressedAt = Date.now(); this.arm(entry); }
                         buffered = this.channel.bufferedAmount;
                         if (Date.now() - progressedAt >= this.timeoutMs) throw new Error('Upload stalled');

@@ -228,6 +228,7 @@ pub fn authorize_permission_review_egress_with_archive(
     authorize_review_sources(
         candidate,
         session,
+        archived_messages,
         delegation,
         destination,
         now_unix_ms,
@@ -400,6 +401,7 @@ pub fn authorize_source_review_egress(
     authorize_review_sources(
         candidate,
         session,
+        &[],
         delegation,
         destination,
         now_unix_ms,
@@ -496,6 +498,7 @@ pub fn validate_source_review_current(
 fn secret_source_messages<'a>(
     candidate: &ApprovalReviewCandidate,
     session: &'a PersistedAgentSession,
+    archived_messages: &'a [ChatMessage],
     records: &'a [SecretSourceRecord],
 ) -> Result<Vec<&'a crate::chat::ChatMessage>, ApprovalReviewError> {
     let mut messages: Vec<&crate::chat::ChatMessage> = Vec::new();
@@ -505,6 +508,11 @@ fn secret_source_messages<'a>(
                 .conversation
                 .iter()
                 .find(|message| message.message_id == source.message_id)
+                .or_else(|| {
+                    archived_messages
+                        .iter()
+                        .find(|message| message.message_id == source.message_id)
+                })
         } else {
             records
                 .iter()
@@ -523,9 +531,11 @@ fn secret_source_messages<'a>(
     Ok(messages)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn authorize_review_sources(
     candidate: &ApprovalReviewCandidate,
     session: &PersistedAgentSession,
+    archived_messages: &[ChatMessage],
     delegation: &ApprovalDelegation,
     destination: &DestinationIdentity,
     now_unix_ms: u64,
@@ -557,12 +567,17 @@ fn authorize_review_sources(
         .into_iter()
         .map(|message_id| {
             crate::approval_review::review_evidence_message(session, message_id)
+                .or_else(|| {
+                    archived_messages
+                        .iter()
+                        .find(|message| message.message_id == message_id)
+                })
                 .ok_or(ApprovalReviewError::InvalidContext)
         })
         .collect::<Result<Vec<_>, _>>()?;
     // Each secret source is exported under its own record's label and counts
     // toward the review capacity like any other source.
-    for message in secret_source_messages(candidate, session, secret_sources)? {
+    for message in secret_source_messages(candidate, session, archived_messages, secret_sources)? {
         if !messages.iter().any(|known| std::ptr::eq(*known, message)) {
             messages.push(message);
         }

@@ -271,3 +271,96 @@ fn a_script_is_admitted_on_its_own_with_its_references() {
     );
     assert_eq!(admit_script("echo plain", ScriptShell::Posix), Ok(vec![]));
 }
+
+#[test]
+fn json_unicode_escaped_secret_cannot_bypass_admit_call() {
+    let call = |name: &str, arguments: String| crate::chat::ToolCall {
+        id: "c".into(),
+        name: name.into(),
+        arguments_json: arguments,
+    };
+    let escaped_args = format!(r#"{{"shell":"bash","command":"echo \\u003csecret:{REF}\\u003e"}}"#);
+    // Double-escaped string literal is literal text; single JSON escape decodes to `<secret:...>`.
+    assert_eq!(
+        admit_call(&call("command_run", escaped_args), &known()),
+        Ok(())
+    );
+    let real_unicode_escape =
+        format!(r#"{{"shell":"bash","command":"echo \u003csecret:{REF}\u003e"}}"#);
+    assert_eq!(
+        admit_call(&call("command_run", real_unicode_escape), &known()),
+        Err(SecretAdmissionError::UnsafeShellSyntax)
+    );
+    let upper_escape = format!(r#"{{"shell":"bash","command":"echo \u003Csecret:{REF}>"}}"#);
+    assert_eq!(
+        admit_call(&call("command_run", upper_escape), &KnownSecrets::default()),
+        Err(SecretAdmissionError::UnsafeShellSyntax)
+    );
+    // Unparsable JSON that looks like an escaped secret fails closed.
+    assert_eq!(
+        admit_call(
+            &call("command_run", format!(r#"{{"cmd":"\u003csecret:{REF}"#)),
+            &known()
+        ),
+        Err(SecretAdmissionError::NotAllowedHere)
+    );
+}
+
+#[test]
+fn posix_and_powershell_quoting_edge_cases_fail_closed() {
+    let p = placeholder();
+    // POSIX `$'...'` fails closed to avoid bash-vs-`/bin/sh` (`dash`) parser differentials.
+    assert_eq!(
+        admit_script(&format!("echo $'it\\'s' {p}"), ScriptShell::Posix),
+        Err(SecretAdmissionError::UnsafeShellSyntax)
+    );
+    assert_eq!(
+        admit_script(
+            &format!("echo $'a\\' \"' \"{p}\" $'\"a\\''"),
+            ScriptShell::Posix
+        ),
+        Err(SecretAdmissionError::UnsafeShellSyntax)
+    );
+    // POSIX comment boundary immediately after `<` or `>`.
+    assert_eq!(
+        admit_script(&format!("cat<#bar \"{p}\""), ScriptShell::Posix),
+        Err(SecretAdmissionError::UnsafeShellSyntax)
+    );
+    assert_eq!(
+        admit_script(&format!("echo ok>#comment \"{p}\""), ScriptShell::Posix),
+        Err(SecretAdmissionError::UnsafeShellSyntax)
+    );
+    // PowerShell comments, block comments, here-strings, doubled quotes, and smart quotes.
+    assert_eq!(
+        admit_script(
+            &format!("Write-Host ok # comment\nWrite-Host \"{p}\""),
+            ScriptShell::PowerShell
+        ),
+        Err(SecretAdmissionError::UnsafeShellSyntax)
+    );
+    assert_eq!(
+        admit_script(
+            &format!("<# block #> Write-Host \"{p}\""),
+            ScriptShell::PowerShell
+        ),
+        Err(SecretAdmissionError::UnsafeShellSyntax)
+    );
+    assert_eq!(
+        admit_script(&format!("@\"\n{p}\n\"@"), ScriptShell::PowerShell),
+        Err(SecretAdmissionError::UnsafeShellSyntax)
+    );
+    assert_eq!(
+        admit_script(
+            &format!("Write-Host 'it''s' '{p}'"),
+            ScriptShell::PowerShell
+        ),
+        Err(SecretAdmissionError::UnsafeShellSyntax)
+    );
+    assert_eq!(
+        admit_script(
+            &format!("Write-Host \u{201C}{p}\u{201D}"),
+            ScriptShell::PowerShell
+        ),
+        Ok(vec![REF])
+    );
+}

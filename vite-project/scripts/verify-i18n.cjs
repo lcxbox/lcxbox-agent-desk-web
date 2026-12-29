@@ -16,7 +16,6 @@
  * Dynamic keys (e.g. t(item.title) for menus, t(i18nKey, ...) from a URL param)
  * are runtime-resolved and skipped — they carry no string literal to check.
  *
- * Pass --allow-fallback to skip check 3 when auditing a transitional locale tree.
  * Zero deps beyond `typescript`.
  */
 const fs = require('node:fs');
@@ -27,7 +26,6 @@ const ROOT = path.resolve(__dirname, '..');
 const SRC = path.join(ROOT, 'src');
 const LOCALE = path.join(SRC, 'locales');
 
-const ALLOW_FALLBACK = process.argv.includes('--allow-fallback');
 const ENUM_KEY_FIELDS = new Set(['labelKey', 'hintKey', 'titleKey']);
 
 function loadTsDefault(entry) {
@@ -154,14 +152,10 @@ if (interpMismatch.length) {
 }
 
 if (fallbackViolations.length) {
-    if (ALLOW_FALLBACK) {
-        console.log(`⚠ [no-fallback] ${fallbackViolations.length} inline fallback(s) present (allowed during migration)`);
-    } else {
-        failed = true;
-        console.error(`\n✗ [no-fallback] ${fallbackViolations.length} inline t(key,'default') still present:`);
-        for (const v of fallbackViolations.slice(0, 20)) console.error(`    ${v.key}  ${v.file}:${v.line}`);
-        if (fallbackViolations.length > 20) console.error(`    … and ${fallbackViolations.length - 20} more`);
-    }
+    failed = true;
+    console.error(`\n✗ [no-fallback] ${fallbackViolations.length} inline t(key,'default') still present:`);
+    for (const v of fallbackViolations.slice(0, 20)) console.error(`    ${v.key}  ${v.file}:${v.line}`);
+    if (fallbackViolations.length > 20) console.error(`    … and ${fallbackViolations.length - 20} more`);
 } else {
     console.log('✓ [no-fallback] no inline defaults');
 }

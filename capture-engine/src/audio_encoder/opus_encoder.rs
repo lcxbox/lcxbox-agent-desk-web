@@ -8,27 +8,44 @@ use crate::{
         audio_encoder::{AudioEncoder, EncodedAudioBuffer},
     },
 };
-const SIZE_20MS: usize = 48000 * 2 / 1000 * 20;
 pub struct OpusAudioEncoder {
     pub encoder: opusic_c::Encoder,
     pub buffer: Vec<u8>,
+    /// Reusable aligned scratch buffers for decoding arbitrary byte-stream offsets.
+    scratch_f32: Vec<f32>,
+    scratch_u16: Vec<u16>,
     /// Wave format
     pub wave_format: WaveFormat,
+}
+
+fn opus_sample_rate(hz: u32) -> Result<opusic_c::SampleRate, CaptureError> {
+    match hz {
+        8_000 => Ok(opusic_c::SampleRate::Hz8000),
+        12_000 => Ok(opusic_c::SampleRate::Hz12000),
+        16_000 => Ok(opusic_c::SampleRate::Hz16000),
+        24_000 => Ok(opusic_c::SampleRate::Hz24000),
+        48_000 => Ok(opusic_c::SampleRate::Hz48000),
+        _ => CaptureError::custom_error(
+            DeskErrorCode::SYSTEM_ERROR,
+            &format!("Unsupported Opus sample rate: {hz}"),
+        ),
+    }
 }
 
 impl OpusAudioEncoder {
     pub fn new(settings: &DeskSettings, wave_format: WaveFormat) -> Result<Self, CaptureError> {
         let opus_settings = settings.opus_encoder.clone().unwrap_or_default();
-        let channels = match opus_settings.channels {
+        let channels = match wave_format.channels {
             1 => opusic_c::Channels::Mono,
             2 => opusic_c::Channels::Stereo,
             _ => {
                 return CaptureError::custom_error(
                     DeskErrorCode::SYSTEM_ERROR,
-                    &format!("Unsupported number of channels: {}", opus_settings.channels),
+                    &format!("Unsupported number of channels: {}", wave_format.channels),
                 );
             }
         };
+        let sample_rate = opus_sample_rate(wave_format.samples_per_sec)?;
 
         let application = match opus_settings.application.as_str() {
             "Audio" => opusic_c::Application::Audio,
@@ -45,11 +62,13 @@ impl OpusAudioEncoder {
             }
         };
 
-        let encoder = opusic_c::Encoder::new(channels, opusic_c::SampleRate::Hz48000, application)?;
+        let encoder = opusic_c::Encoder::new(channels, sample_rate, application)?;
 
         Ok(Self {
             encoder,
             buffer: vec![],
+            scratch_f32: vec![],
+            scratch_u16: vec![],
             wave_format,
         })
     }
@@ -60,45 +79,51 @@ impl AudioEncoder for OpusAudioEncoder {
         &mut self,
         audio_buffer: &dyn AudioBuffer,
     ) -> Result<EncodedAudioBuffer, CaptureError> {
-        let frame_20ms_byte_len = SIZE_20MS * self.wave_format.bits_per_sample as usize / 8;
+        let frames_per_20ms = self.wave_format.samples_per_sec as usize / 50;
+        let channels = self.wave_format.channels as usize;
+        let samples_per_20ms = frames_per_20ms * channels;
+        let bytes_per_sample = self.wave_format.bits_per_sample as usize / 8;
+        let frame_20ms_byte_len = samples_per_20ms * bytes_per_sample;
 
         self.buffer
             .extend_from_slice(audio_buffer.get_buffer_slice());
 
-        let origin_num_frames = 0; // origin_num_frames
-
-        let encoded_buffer = Vec::<u8>::new();
-        // the internal buffer is not enough to hold a 20ms frame, read more data from the audio device
+        // Internal buffer does not yet hold a full 20 ms frame.
         if self.buffer.len() < frame_20ms_byte_len {
             return Ok(EncodedAudioBuffer {
-                data: encoded_buffer,
-                origin_num_frames,
+                data: Vec::new(),
+                origin_num_frames: 0,
             });
         }
-        // u32 = u8*4
 
+        let mut output = [0; 4000];
         let encoded_buffer = if self.wave_format.bits_per_sample == 32 {
-            let input_buffer = unsafe {
-                core::slice::from_raw_parts(self.buffer.as_ptr() as *const f32, SIZE_20MS)
-            };
-
-            let mut output = [0; 4000];
-
+            self.scratch_f32.clear();
+            self.scratch_f32.extend(
+                self.buffer[..frame_20ms_byte_len]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|&chunk| f32::from_ne_bytes(chunk)),
+            );
             let len = self
                 .encoder
-                .encode_float_to_slice(input_buffer, &mut output)?;
+                .encode_float_to_slice(&self.scratch_f32, &mut output)?;
             log::trace!("encode_float_to_slice len={}", len);
             output[..len].to_vec()
         } else if self.wave_format.bits_per_sample == 16 {
-            let input_buffer = unsafe {
-                core::slice::from_raw_parts(self.buffer.as_ptr() as *const u16, SIZE_20MS)
-            };
-
-            let mut output = [0; 4000];
-
-            let len = self.encoder.encode_to_slice(input_buffer, &mut output)?;
+            self.scratch_u16.clear();
+            self.scratch_u16.extend(
+                self.buffer[..frame_20ms_byte_len]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&chunk| u16::from_ne_bytes(chunk)),
+            );
+            let len = self
+                .encoder
+                .encode_to_slice(&self.scratch_u16, &mut output)?;
             log::trace!("encode_to_vec len={}", len);
-
             output[..len].to_vec()
         } else {
             return CaptureError::custom_error(
@@ -110,13 +135,11 @@ impl AudioEncoder for OpusAudioEncoder {
             );
         };
 
-        let removed: Vec<u8> = self.buffer.drain(0..frame_20ms_byte_len).collect();
-        log::trace!("removed {} bytes from buffer", removed.len());
-        let origin_num_frames = removed.len() / self.wave_format.bits_per_sample as usize;
+        self.buffer.drain(0..frame_20ms_byte_len);
 
         Ok(EncodedAudioBuffer {
             data: encoded_buffer,
-            origin_num_frames,
+            origin_num_frames: frames_per_20ms,
         })
     }
 }
@@ -223,5 +246,56 @@ mod tests {
                 "active channel RMS {main_rms} must dominate crosstalk RMS {crosstalk_rms}"
             );
         }
+    }
+
+    struct RawAudioBytes(Vec<u8>, usize);
+    impl AudioBuffer for RawAudioBytes {
+        fn get_buffer_slice(&self) -> &[u8] {
+            &self.0
+        }
+        fn get_num_frames(&self) -> usize {
+            self.1
+        }
+    }
+
+    #[test]
+    fn opus_encoder_supports_mono_and_unaligned_chunks_and_rejects_bad_rate() {
+        let settings = DeskSettings::default();
+        let bad_rate = WaveFormat {
+            format_tag: 3,
+            channels: 1,
+            samples_per_sec: 44_100,
+            avg_bytes_per_sec: 44_100 * 4,
+            block_align: 4,
+            bits_per_sample: 32,
+        };
+        assert!(OpusAudioEncoder::new(&settings, bad_rate).is_err());
+
+        let mono_format = WaveFormat {
+            format_tag: 3,
+            channels: 1,
+            samples_per_sec: 16_000,
+            avg_bytes_per_sec: 16_000 * 4,
+            block_align: 4,
+            bits_per_sample: 32,
+        };
+        let mut encoder = OpusAudioEncoder::new(&settings, mono_format).unwrap();
+        let frames = 16_000 / 50;
+        let mut bytes = Vec::with_capacity(frames * 4);
+        for i in 0..frames {
+            let sample = (std::f32::consts::TAU * 440.0 * i as f32 / 16_000.0).sin() * 0.4;
+            bytes.extend_from_slice(&sample.to_ne_bytes());
+        }
+        // Push a 1-byte prefix so the remaining buffer is unaligned across chunks.
+        let first = encoder
+            .encode(&RawAudioBytes(bytes[..1].to_vec(), 0))
+            .unwrap();
+        assert!(first.data.is_empty());
+        let second = encoder
+            .encode(&RawAudioBytes(bytes[1..].to_vec(), frames))
+            .unwrap();
+        assert!(!second.data.is_empty());
+        assert_eq!(second.origin_num_frames, frames);
+        assert_eq!(second.data[0] & 0x04, 0, "Opus TOC must signal mono");
     }
 }

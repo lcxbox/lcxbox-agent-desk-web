@@ -167,7 +167,7 @@ pub(super) async fn reserve_budget_for_session_on(
             || existing.input_revision != reservation.input_revision
             || existing.control_revision != reservation.control_revision
             || existing.adjustment_budget_group_id != reservation.adjustment_budget_group_id
-            || existing.ledger != reservation.ledger
+            || !same_ledger_identity(&existing.ledger, &reservation.ledger)
             || existing.root_conversation_id != reservation.root_conversation_id
             || existing.conversation_id != reservation.conversation_id
             || existing.logical_call_id != reservation.logical_call_id
@@ -363,4 +363,32 @@ pub(super) async fn reserve_budget_for_session_on(
         record.insert(txn).await?;
     }
     Ok(BudgetAdmission::Reserved(reservation))
+}
+
+fn same_ledger_identity(left: &CallLedger, right: &CallLedger) -> bool {
+    match (left, right) {
+        (
+            CallLedger::Source {
+                group_id: left_group,
+                source_epoch: left_epoch,
+                ..
+            },
+            CallLedger::Source {
+                group_id: right_group,
+                source_epoch: right_epoch,
+                ..
+            },
+        ) => left_group == right_group && left_epoch == right_epoch,
+        (
+            CallLedger::SubAgent {
+                subagent_id: left_id,
+                activation: left_act,
+            },
+            CallLedger::SubAgent {
+                subagent_id: right_id,
+                activation: right_act,
+            },
+        ) => left_id == right_id && left_act == right_act,
+        _ => false,
+    }
 }

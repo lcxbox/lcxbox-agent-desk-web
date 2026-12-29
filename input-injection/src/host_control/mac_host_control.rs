@@ -1,7 +1,7 @@
 use crate::{
     error::InputError,
     host_control::send_private_screen_command,
-    model::host_control::{DisplaySettings, HostControlHelper, PrivateScreenCommand},
+    model::host_control::{HostControlHelper, PrivateScreenCommand},
 };
 use desk_signal_facade::model::desk_settings::DeskSettings;
 
@@ -19,19 +19,6 @@ impl MacHostControlHelper {
 }
 
 impl HostControlHelper for MacHostControlHelper {
-    fn change_display_settings(
-        &self,
-        _display_settings: &DisplaySettings,
-    ) -> Result<(), InputError> {
-        // Not implemented on macOS yet
-        Ok(())
-    }
-
-    fn block_input(&self, _block: bool) -> Result<(), InputError> {
-        // Not implemented on macOS yet
-        Ok(())
-    }
-
     fn enable_private_screen(
         &self,
         from_connection_id: &str,
@@ -44,11 +31,6 @@ impl HostControlHelper for MacHostControlHelper {
             request_id,
             enable,
         );
-        Ok(())
-    }
-
-    fn control_monitor_power(&self, _turn_off: bool) -> Result<(), InputError> {
-        // Not implemented on macOS yet
         Ok(())
     }
 

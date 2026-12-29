@@ -274,7 +274,8 @@ pub async fn request_authorized(
         .get(connection_id)
         .cloned()
         .ok_or(RecoveryRequestError::Offline)?;
-    if target.auth_context.auth_kind != AuthKind::TokenAuth
+    if target.lifecycle.is_retired()
+        || target.auth_context.auth_kind != AuthKind::TokenAuth
         || target.auth_context.remote_desk_type != RemoteDeskTypeEnum::Server
         || device_id.is_some_and(|id| target.auth_context.bound_device_id != Some(id))
     {
@@ -362,7 +363,12 @@ pub async fn request_authorized(
         .await
         .map_err(|_| RecoveryRequestError::Timeout)?
         .map_err(|_| RecoveryRequestError::InvalidReply)?;
-    if !connections.read().await.contains_key(connection_id) {
+    if connections
+        .read()
+        .await
+        .get(connection_id)
+        .is_none_or(|conn| conn.lifecycle.is_retired())
+    {
         return Err(RecoveryRequestError::Offline);
     }
     if !reply_matches_request(

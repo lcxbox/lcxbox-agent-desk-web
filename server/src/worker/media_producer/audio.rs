@@ -112,13 +112,26 @@ pub(super) async fn audio_pipeline_loop(
                             return Ok(());
                         }
                     };
-                    if let Err(e) = capture.start() {
-                        warn!(
-                            "[MediaProducer:{connection_id}] audio capture restart failed: \
-                             {e}; audio pipeline exiting"
-                        );
-                        return Ok(());
-                    }
+                    let new_wave_format = match capture.start() {
+                        Ok(format) => format,
+                        Err(e) => {
+                            warn!(
+                                "[MediaProducer:{connection_id}] audio capture restart failed: \
+                                 {e}; audio pipeline exiting"
+                            );
+                            return Ok(());
+                        }
+                    };
+                    encoder = match create_audio_encoder(&effective_settings, new_wave_format) {
+                        Ok(enc) => enc,
+                        Err(e) => {
+                            warn!(
+                                "[MediaProducer:{connection_id}] audio encoder rebuild failed: \
+                                 {e}; audio pipeline exiting"
+                            );
+                            return Ok(());
+                        }
+                    };
                     break;
                 }
                 Err(e) => {

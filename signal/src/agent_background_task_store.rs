@@ -21,8 +21,10 @@ use desk_diagnose_core::dynamic_run::{
     BackgroundTaskRecord, BackgroundTaskState,
 };
 use desk_diagnose_core::session::{PersistedAgentSession, WorkKind};
+#[cfg(test)]
+use sea_orm::QueryOrder;
 use sea_orm::sea_query::Expr;
-use sea_orm::{ActiveModelTrait, ColumnTrait, DbErr, EntityTrait, QueryFilter, QueryOrder, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, DbErr, EntityTrait, QueryFilter, Set};
 
 use crate::agent_session_store::EventAppend;
 use crate::entity::{agent_action_item, agent_run_event, agent_session};
@@ -689,6 +691,7 @@ impl SignalBackgroundTaskStore {
         ))
     }
 
+    #[cfg(test)]
     async fn pending_deliveries(&self) -> Result<Vec<agent_action_item::Model>, DbErr> {
         agent_action_item::Entity::find()
             .filter(agent_action_item::Column::Kind.eq(BACKGROUND_ACTION_KIND))
@@ -706,6 +709,7 @@ impl SignalBackgroundTaskStore {
             .await
     }
 
+    #[cfg(test)]
     async fn consume_delivery(&self, event_id: &str) -> Result<(), DbErr> {
         agent_action_item::Entity::update_many()
             .col_expr(
@@ -726,6 +730,7 @@ impl SignalBackgroundTaskStore {
     /// one bounded, tool-free completion turn. The envelope bytes themselves
     /// remain outside this projection; only server-owned ids/classification are
     /// exposed as untrusted output.
+    #[cfg(test)]
     pub(crate) async fn publish_once(&self) -> Result<(), DbErr> {
         let sessions = crate::agent_session_store::SignalAgentSessionStore::new(self.db.clone());
         for row in self.pending_deliveries().await? {
@@ -987,17 +992,13 @@ fn agent_error(error: desk_agent_protocol::AgentError) -> DbErr {
 
 pub fn start_completion_publisher(db: DatabaseConnection) {
     actix_web::rt::spawn(async move {
-        let store = SignalBackgroundTaskStore::new(db);
         loop {
-            if crate::capability_grant_store::SignalCapabilityGrantStore::new(store.db.clone())
+            if crate::capability_grant_store::SignalCapabilityGrantStore::new(db.clone())
                 .publish_computer_results_once()
                 .await
                 .is_err()
             {
                 log::warn!("[computer-action] original completion scan failed");
-            }
-            if let Err(error) = store.publish_once().await {
-                log::warn!("[capability-background] completion publisher failed: {error}");
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }

@@ -14,7 +14,6 @@ fn payload_with(
         config_json: "{}".into(),
         log_dir: None,
         data_dir: None,
-        signaling_url: None,
         auth_token,
         host_upstream_url,
         media_pipe_name: None,

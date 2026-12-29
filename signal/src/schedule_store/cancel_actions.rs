@@ -117,7 +117,6 @@ impl ScheduleStore {
                     | crate::capability_grant_store::CAPABILITY_WORK_OUTCOME_UNKNOWN
             ) || action.actor_id != session.actor_id
                 || action.target_device_id.clone() != session.device_id
-                || action.turn_id != work.turn_id
             {
                 continue;
             }
@@ -139,6 +138,38 @@ impl ScheduleStore {
                 Err(_) => had_pending = true,
             }
         }
+        let exec_now = sea_orm::prelude::DateTimeUtc::from_timestamp_millis(
+            database_now(&self.db.read()).await?,
+        )
+        .ok_or(ScheduleStoreError::Invalid)?;
+        let exec_tasks = crate::entity::agent_exec_task::Entity::find()
+            .filter(crate::entity::agent_exec_task::Column::ConversationId.eq(run_id))
+            .filter(crate::entity::agent_exec_task::Column::Status.is_in([
+                "dispatching",
+                "running",
+                "unknown",
+            ]))
+            .filter(crate::entity::agent_exec_task::Column::CancelRequestedAt.is_null())
+            .all(&self.db.read())
+            .await?;
+        for exec_task in exec_tasks {
+            let updated = crate::entity::agent_exec_task::Entity::update_many()
+                .col_expr(
+                    crate::entity::agent_exec_task::Column::CancelRequestedAt,
+                    Expr::value(Some(exec_now)),
+                )
+                .col_expr(
+                    crate::entity::agent_exec_task::Column::CancelRequestedBy,
+                    Expr::value(Some(session.actor_id.clone())),
+                )
+                .filter(crate::entity::agent_exec_task::Column::Id.eq(exec_task.id))
+                .filter(crate::entity::agent_exec_task::Column::CancelRequestedAt.is_null())
+                .exec(&self.db)
+                .await?;
+            if updated.rows_affected > 0 {
+                recorded += 1;
+            }
+        }
         let now_ms = database_now(&self.db.read()).await?;
         let txn = crate::db::begin_write(&self.db, run::Entity).await?;
         let locked_run = run::Entity::find_by_id(work.id)
@@ -149,21 +180,39 @@ impl ScheduleStore {
             txn.commit().await?;
             return Ok(CancelPropagationOutcome::HandedOff);
         }
-        let open_action = action::Entity::find()
+        let open_exec = crate::entity::agent_exec_task::Entity::find()
             .select_only()
-            .column(action::Column::Id)
-            .filter(action::Column::ConversationId.eq(run_id))
-            .filter(action::Column::Kind.eq(crate::capability_grant_store::CAPABILITY_WORK_KIND))
-            .filter(action::Column::CancelRequestedAt.is_null())
-            .filter(action::Column::Status.is_in([
-                crate::capability_grant_store::CAPABILITY_WORK_DISPATCHING,
-                crate::capability_grant_store::CAPABILITY_WORK_OUTCOME_UNKNOWN,
+            .column(crate::entity::agent_exec_task::Column::Id)
+            .filter(crate::entity::agent_exec_task::Column::ConversationId.eq(run_id))
+            .filter(crate::entity::agent_exec_task::Column::Status.is_in([
+                "dispatching",
+                "running",
+                "unknown",
             ]))
+            .filter(crate::entity::agent_exec_task::Column::CancelRequestedAt.is_null())
             .limit(1)
             .into_tuple::<i64>()
             .one(&txn)
             .await?
             .is_some();
+        let open_action = open_exec
+            || action::Entity::find()
+                .select_only()
+                .column(action::Column::Id)
+                .filter(action::Column::ConversationId.eq(run_id))
+                .filter(
+                    action::Column::Kind.eq(crate::capability_grant_store::CAPABILITY_WORK_KIND),
+                )
+                .filter(action::Column::CancelRequestedAt.is_null())
+                .filter(action::Column::Status.is_in([
+                    crate::capability_grant_store::CAPABILITY_WORK_DISPATCHING,
+                    crate::capability_grant_store::CAPABILITY_WORK_OUTCOME_UNKNOWN,
+                ]))
+                .limit(1)
+                .into_tuple::<i64>()
+                .one(&txn)
+                .await?
+                .is_some();
         let live_subagent = agent_subagent::Entity::find()
             .select_only()
             .column(agent_subagent::Column::Id)
@@ -239,6 +288,7 @@ mod tests {
         for mut table in [
             schema.entity_table(agent_session::Entity),
             schema.entity_table(action::Entity),
+            schema.entity_table(crate::entity::agent_exec_task::Entity),
             schema.entity_table(agent_subagent::Entity),
             schema.entity_table(agent_subagent_task::Entity),
             schema.entity_table(desk_agent_data_store::entity::agent_delegation_group::Entity),

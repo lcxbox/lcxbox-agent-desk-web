@@ -163,7 +163,6 @@ impl SignalCommandCancelDispatcher {
             .pending
             .register_state_query(&selected.generation, &connection_id);
         let sent = tokio::time::timeout(Duration::from_secs(5), async {
-            let mut socket = target.session.write().await;
             if candidate(&self.db, id).await?.as_ref() != Some(&selected) {
                 return Ok(false);
             }
@@ -183,10 +182,10 @@ impl SignalCommandCancelDispatcher {
                 ),
                 None,
             );
-            socket
-                .text(serde_json::to_string(&frame).map_err(|_| unavailable())?)
-                .await
-                .map_err(|_| unavailable())?;
+            let encoded = serde_json::to_string(&frame).map_err(|_| unavailable())?;
+            let mut socket = target.session.write().await;
+            target.ensure_active().map_err(|_| unavailable())?;
+            socket.text(encoded).await.map_err(|_| unavailable())?;
             Ok(true)
         })
         .await
@@ -219,7 +218,10 @@ impl SignalCommandCancelDispatcher {
         } else {
             None
         };
-        if let Some(disposition) = disposition {
+        if let Some(mut disposition) = disposition {
+            store
+                .admit_file_changes(&selected.generation, &mut disposition)
+                .await;
             if changed {
                 store
                     .finalize_from_reconnected_host(

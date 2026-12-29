@@ -70,7 +70,9 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
     // the requester owns it (a UI hint; the server enforces ownership); access-code
     // sessions have no detail and never show AI entries.
     const restricted = useRestrictedSession(connectionId)
-    const aiAvailable = target?.connection?.requester_is_owner === true && restricted.ownerPlaneVisible
+    const aiAvailable = target?.kind !== 'session'
+        && target?.connection?.requester_is_owner === true
+        && restricted.ownerPlaneVisible
     const personalOwner = aiAvailable && orgId == null && target?.orgId == null
     const serverInfo = useQueryServerInfo({ query: { enabled: personalOwner && agentFeatureProfile === undefined } })
     const profile = agentFeatureProfile === undefined ? serverInfo.data?.data?.ai_agent : agentFeatureProfile
@@ -257,7 +259,7 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
         term.write(terminalWelcomeBanner(term.cols))
 
         // Initial fit delay
-        setTimeout(safeFit, 100)
+        const initialFitTimer = window.setTimeout(safeFit, 100)
 
         // Connect to WebSocket
         let ws: WebSocket | null = null;
@@ -266,15 +268,27 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
         let closeTimer: ReturnType<typeof setTimeout> | null = null;
         let disposed = false;
         const admissionRetry = new AdmissionRetrySchedule();
+        const clearHeartbeatTimer = () => {
+            if (heartbeatTimerRef.current !== null) {
+                clearInterval(heartbeatTimerRef.current)
+                heartbeatTimerRef.current = null
+            }
+        }
         // A page entering the back/forward cache must not keep the remote
         // shell open (see `page-lifecycle`); it reloads when restored.
         const offPageFrozen = onPageFrozen(() => {
             disposed = true;
             updateOutput()
+            clearTimeout(initialFitTimer)
             clearTimeout(connectTimer);
+            clearHeartbeatTimer();
             if (admissionRetryTimer !== null) {
                 clearTimeout(admissionRetryTimer)
                 admissionRetryTimer = null
+            }
+            if (closeTimer !== null) {
+                clearTimeout(closeTimer)
+                closeTimer = null
             }
             if (ws) {
                 ws.onclose = null
@@ -305,7 +319,7 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
             // central can stamp the terminal with the code's ceiling (the terminal WS
             // is a distinct connection that never does a RequestRemoteAccess). An owner
             // session has no grant and omits it (stamped with full control).
-            const grant = readSessionGrant(connectionId);
+            const grant = target?.kind === 'device' ? null : readSessionGrant(connectionId);
             if (grant?.grantSessionId) {
                 url.searchParams.append("grant_session_id", grant.grantSessionId);
             }
@@ -325,6 +339,7 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
                     socketRef.current = socket;
 
                     ws.onopen = () => {
+                        if (disposed || socket !== ws) return
                         console.log("Terminal WebSocket connected")
                         if (xtermRef.current) setIsConnected(true)
                         term.write('\r\n\x1b[32mConnected to remote terminal\x1b[0m\r\n')
@@ -369,6 +384,7 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
                                     terminalStarted.current = false
                                     setIsConnected(false)
                                     markTerminalClosed()
+                                    clearHeartbeatTimer()
                                     term.write(`\r\n\x1b[31m${versionMessage}\x1b[0m\r\n`)
                                     ws!.onclose = null
                                     ws!.close()
@@ -394,6 +410,7 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
                                     const list = parseSessionTargetList(msg.signaling_data)
                                     sessionTargetIdRef.current = undefined
                                     updateOutput()
+                                    clearHeartbeatTimer()
                                     ws!.onclose = null
                                     ws!.close()
                                     setIsConnected(false)
@@ -411,6 +428,7 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
                                 } else if (startOutcome?.kind === 'retry') {
                                     const delay = admissionRetry.nextDelay();
                                     updateOutput()
+                                    clearHeartbeatTimer()
                                     ws!.onclose = null;
                                     ws!.close();
                                     if (delay === null) {
@@ -439,6 +457,7 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
                                     // Keep the reason on screen: no reconnect spinner and no
                                     // automatic return to the shell selection.
                                     updateOutput()
+                                    clearHeartbeatTimer()
                                     terminalStarted.current = false
                                     ws!.onclose = null
                                     ws!.close()
@@ -481,6 +500,8 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
                     }
 
                     ws.onclose = () => {
+                        if (disposed || socket !== ws) return
+                        clearHeartbeatTimer()
                         updateOutput()
                         void refreshTarget?.();
                         console.log("Terminal WebSocket disconnected")
@@ -498,13 +519,21 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
                     }
 
                     ws.onerror = (error) => {
+                        if (disposed || socket !== ws) return
                         void refreshTarget?.();
+                        setIsConnected(false)
+                        term.write('\r\n\x1b[31mTerminal connection error.\x1b[0m\r\n')
                         console.error("Terminal WebSocket error", error)
                     }
                 } catch (e) {
                     if (disposed) return;
+                    clearHeartbeatTimer()
+                    setIsConnected(false)
+                    term.write('\r\n\x1b[31mFailed to connect to remote terminal.\x1b[0m\r\n')
                     void refreshTarget?.();
-                    onClose();
+                    closeTimer = setTimeout(() => {
+                        if (!disposed) onClose()
+                    }, 1000)
                     console.error("WebSocket init error", e)
                 }
             };
@@ -590,15 +619,13 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
             setSessionTargets([])
             terminalStarted.current = false
             markTerminalClosed()
+            clearTimeout(initialFitTimer);
             clearTimeout(connectTimer);
             if (admissionRetryTimer !== null) {
                 clearTimeout(admissionRetryTimer)
                 admissionRetryTimer = null
             }
-            if (heartbeatTimerRef.current !== null) {
-                clearInterval(heartbeatTimerRef.current)
-                heartbeatTimerRef.current = null
-            }
+            clearHeartbeatTimer();
             if (ws) {
                 // Remove onclose handler to avoid triggering onClose navigate when unmounting component normally
                 ws.onclose = null

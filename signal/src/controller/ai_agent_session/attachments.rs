@@ -104,7 +104,7 @@ pub async fn read_agent_attachment(
         }
     };
     // Invalid queries never count as successful content access.
-    if store::read(db, &body.session, &actor, &body.attachment_id, true)
+    if store::touch_accessed(db, &body.session, &actor, &body.attachment_id)
         .await
         .is_err()
     {

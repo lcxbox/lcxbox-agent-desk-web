@@ -171,7 +171,7 @@ pub fn preview_merge(
     let column_indexes = columns
         .iter()
         .enumerate()
-        .map(|(index, name)| (name.to_ascii_lowercase(), index))
+        .map(|(index, name)| (name.trim().to_ascii_lowercase(), index))
         .collect::<HashMap<_, _>>();
     let mut warnings = BTreeSet::new();
     let mut merged = Vec::<(Vec<String>, SpreadsheetRowSource)>::new();
@@ -249,8 +249,13 @@ pub fn preview_merge(
     let dedupe_indexes = params
         .dedupe_keys
         .iter()
-        .map(|key| column_indexes[&key.to_ascii_lowercase()])
-        .collect::<Vec<_>>();
+        .map(|key| {
+            column_indexes
+                .get(&key.trim().to_ascii_lowercase())
+                .copied()
+                .ok_or_else(|| invalid("spreadsheet dedupe key is not an output column"))
+        })
+        .collect::<Result<Vec<_>, AgentError>>()?;
     let mut duplicate_rows_removed = 0u32;
     if !dedupe_indexes.is_empty() {
         let mut seen = HashSet::new();
@@ -1148,8 +1153,13 @@ fn compute_statistics(
         let group_indexes = request
             .group_by
             .iter()
-            .map(|name| column_indexes[&name.to_ascii_lowercase()])
-            .collect::<Vec<_>>();
+            .map(|name| {
+                column_indexes
+                    .get(&name.trim().to_ascii_lowercase())
+                    .copied()
+                    .ok_or_else(|| invalid("spreadsheet statistic group_by column is missing"))
+            })
+            .collect::<Result<Vec<_>, AgentError>>()?;
         let mut groups = BTreeMap::<Vec<String>, Vec<&Vec<String>>>::new();
         for (values, _) in rows {
             groups
@@ -1166,7 +1176,13 @@ fn compute_statistics(
             let column_index = request
                 .column
                 .as_ref()
-                .map(|name| column_indexes[&name.to_ascii_lowercase()]);
+                .map(|name| {
+                    column_indexes
+                        .get(&name.trim().to_ascii_lowercase())
+                        .copied()
+                        .ok_or_else(|| invalid("spreadsheet statistic target column is missing"))
+                })
+                .transpose()?;
             let mut numbers = Vec::new();
             let mut skipped_non_numeric = 0u32;
             if !matches!(request.operation, SpreadsheetStatisticOperation::Count)
@@ -1546,6 +1562,27 @@ fn read_zip_part<R: std::io::Read + std::io::Seek>(
     Ok(bytes)
 }
 
+fn append_xml_ref(
+    out: &mut String,
+    reference: &quick_xml::events::BytesRef<'_>,
+    label: &str,
+) -> Result<(), AgentError> {
+    if let Some(ch) = reference
+        .resolve_char_ref()
+        .map_err(|_| invalid(&format!("{label} is malformed")))?
+    {
+        out.push(ch);
+        return Ok(());
+    }
+    let name = reference
+        .decode()
+        .map_err(|_| invalid(&format!("{label} is malformed")))?;
+    let resolved = quick_xml::escape::resolve_xml_entity(&name)
+        .ok_or_else(|| invalid(&format!("{label} is unsupported")))?;
+    out.push_str(resolved);
+    Ok(())
+}
+
 fn parse_shared_strings(xml: &[u8]) -> Result<Vec<String>, AgentError> {
     let mut reader = Reader::from_reader(xml);
     reader.config_mut().trim_text(false);
@@ -1570,6 +1607,14 @@ fn parse_shared_strings(xml: &[u8]) -> Result<Vec<String>, AgentError> {
                     .decode()
                     .map_err(|_| invalid("shared string is not valid XML text"))?,
             ),
+            Ok(Event::CData(cdata)) if in_item && in_text => current.push_str(
+                &cdata
+                    .decode()
+                    .map_err(|_| invalid("shared string CDATA is not valid XML text"))?,
+            ),
+            Ok(Event::GeneralRef(reference)) if in_item && in_text => {
+                append_xml_ref(&mut current, &reference, "shared string entity")?;
+            }
             Ok(Event::Eof) => break,
             Err(_) => return Err(invalid("shared strings XML is malformed")),
             _ => {}
@@ -1681,9 +1726,39 @@ fn parse_worksheet(
                     .into_owned();
                 if let Some((_, _, value, formula)) = current.as_mut() {
                     if active_formula {
-                        *formula = Some(decoded);
+                        *formula.get_or_insert_with(String::new) += &decoded;
                     } else {
                         value.push_str(&decoded);
+                    }
+                }
+            }
+            Ok(Event::CData(cdata))
+                if current.is_some() && (active_value || active_formula || active_inline_text) =>
+            {
+                let decoded = cdata
+                    .decode()
+                    .map_err(|_| invalid("worksheet cell CDATA is malformed"))?
+                    .into_owned();
+                if let Some((_, _, value, formula)) = current.as_mut() {
+                    if active_formula {
+                        *formula.get_or_insert_with(String::new) += &decoded;
+                    } else {
+                        value.push_str(&decoded);
+                    }
+                }
+            }
+            Ok(Event::GeneralRef(reference))
+                if current.is_some() && (active_value || active_formula || active_inline_text) =>
+            {
+                if let Some((_, _, value, formula)) = current.as_mut() {
+                    if active_formula {
+                        append_xml_ref(
+                            formula.get_or_insert_with(String::new),
+                            &reference,
+                            "worksheet cell entity",
+                        )?;
+                    } else {
+                        append_xml_ref(value, &reference, "worksheet cell entity")?;
                     }
                 }
             }
@@ -2281,5 +2356,73 @@ mod tests {
         assert_eq!(decimal_extreme(&values, true).unwrap(), "86000");
         assert!(parse_decimal("1e3").is_none());
         assert!(parse_decimal("-+1").is_none());
+    }
+
+    #[test]
+    fn xml_parser_preserves_entities_and_cdata_in_shared_strings_and_cells() {
+        let shared =
+            br#"<?xml version="1.0"?><sst><si><t>A &amp; B &#65; <![CDATA[<ok>]]></t></si></sst>"#;
+        let strings = parse_shared_strings(shared).unwrap();
+        assert_eq!(strings, vec!["A & B A <ok>".to_string()]);
+
+        let sheet = br#"<?xml version="1.0"?><worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>X &lt; Y &amp; <![CDATA[Z]]></t></is></c><c r="B1"><f>A1&amp;"!" </f><v>1</v></c></row></sheetData></worksheet>"#;
+        let params = SpreadsheetFileInspectParams {
+            files: vec![],
+            max_workbooks: 1,
+            max_sheets: 1,
+            max_rows: 10,
+            max_columns: 10,
+            max_bytes: 16 * 1024,
+        };
+        let parsed = parse_worksheet("Sheet1", sheet, &strings, &params).unwrap();
+        assert_eq!(parsed.cells[0].value, "X < Y & Z");
+        assert_eq!(parsed.cells[1].formula.as_deref(), Some("A1&\"!\" "));
+    }
+
+    #[test]
+    fn compute_statistics_trims_column_names_without_panicking() {
+        let mut indexes = HashMap::new();
+        indexes.insert("amount".to_string(), 0);
+        let params = SpreadsheetMergePreviewParams {
+            files: vec![],
+            source_sheet: None,
+            header_row: 1,
+            columns: vec![],
+            dedupe_keys: vec![],
+            statistics: vec![
+                desk_agent_protocol::computer_use::SpreadsheetStatisticRequest {
+                    operation: SpreadsheetStatisticOperation::Sum,
+                    column: Some(" Amount ".into()),
+                    group_by: vec![],
+                },
+            ],
+            max_rows: 10,
+            max_bytes: 4096,
+        };
+        let rows = vec![(
+            vec!["12.5".into()],
+            SpreadsheetRowSource {
+                workbook_sha256: "a".repeat(64),
+                sheet_name: "S".into(),
+                source_row: 2,
+            },
+        )];
+        let stats = compute_statistics(&params, &indexes, &rows).unwrap();
+        assert_eq!(stats[0].value, "12.5");
+        let missing = compute_statistics(
+            &SpreadsheetMergePreviewParams {
+                statistics: vec![
+                    desk_agent_protocol::computer_use::SpreadsheetStatisticRequest {
+                        operation: SpreadsheetStatisticOperation::Sum,
+                        column: Some("missing".into()),
+                        group_by: vec![],
+                    },
+                ],
+                ..params
+            },
+            &indexes,
+            &rows,
+        );
+        assert!(missing.is_err());
     }
 }

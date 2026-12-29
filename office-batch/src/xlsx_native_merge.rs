@@ -18,10 +18,18 @@ use std::{
 const S: &[u8] = b"http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 
 pub fn merge(prepared: &[u8], readback: &[CalculationReadback]) -> PackageResult<Vec<u8>> {
+    let parts = ooxml_package::read(prepared)?;
+    merge_from_parts(prepared, parts, readback)
+}
+
+pub(crate) fn merge_from_parts(
+    prepared: &[u8],
+    mut parts: BTreeMap<String, Vec<u8>>,
+    readback: &[CalculationReadback],
+) -> PackageResult<Vec<u8>> {
     if readback.len() > 4096 {
         return Err("native result count exceeds bound".into());
     }
-    let mut parts = ooxml_package::read(prepared)?;
     let mut sheets: BTreeMap<String, BTreeMap<String, &Scalar>> = BTreeMap::new();
     for cell in readback {
         if sheets

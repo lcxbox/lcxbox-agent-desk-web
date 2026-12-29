@@ -71,7 +71,10 @@ pub(super) fn denied(path: &Path, cause: &std::io::Error) -> Option<AgentError> 
 
 impl Access {
     fn start(&self, wait: Duration) -> Result<(), AgentError> {
-        let mut phase = self.phase.lock().unwrap();
+        let mut phase = self
+            .phase
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = Instant::now();
         if !matches!(*phase, Phase::Registered(budget) if now < budget) {
             *phase = Phase::NotStarted;
@@ -83,7 +86,10 @@ impl Access {
     }
 
     pub(super) fn checkpoint(&self, issue: bool) -> Result<(), AgentError> {
-        let mut phase = self.phase.lock().unwrap();
+        let mut phase = self
+            .phase
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if matches!(*phase, Phase::Accessing(deadline) if Instant::now() < deadline) {
             if issue {
                 *phase = Phase::Issuing;
@@ -96,7 +102,10 @@ impl Access {
     }
 
     fn next_deadline(&self) -> Result<Option<Instant>, AgentError> {
-        let mut phase = self.phase.lock().unwrap();
+        let mut phase = self
+            .phase
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = Instant::now();
         match *phase {
             Phase::Issuing => Ok(None),
@@ -121,7 +130,11 @@ struct Registration {
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        self.registry.roots.lock().unwrap().remove(&self.root);
+        self.registry
+            .roots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.root);
         self.access.changed.send_replace(());
     }
 }
@@ -147,10 +160,16 @@ impl Registry {
         let key = root_key(root);
         loop {
             let (mut changed, wake) = {
-                let mut roots = self.roots.lock().unwrap();
+                let mut roots = self
+                    .roots
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let Some(current) = roots.get(&key) {
                     let changed = current.changed.subscribe();
-                    let phase = current.phase.lock().unwrap();
+                    let phase = current
+                        .phase
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     let now = Instant::now();
                     match *phase {
                         Phase::TimedOut => return Err(pending()),

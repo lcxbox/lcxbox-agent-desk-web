@@ -155,7 +155,10 @@ unsafe extern "system" fn creation_callback(
             device_instance_id,
         });
     }
-    let _ = unsafe { SetEvent(ctx.event) };
+    // Copy the event handle before signaling so `ctx` is never touched after
+    // the waiter wakes up.
+    let event = ctx.event;
+    let _ = unsafe { SetEvent(event) };
 }
 
 /// Create the virtual display software device and return its PnP
@@ -242,17 +245,22 @@ pub fn create_virtual_display_with_timeout(
         .try_into()
         .unwrap_or(u32::MAX.saturating_sub(1));
     let wait = unsafe { WaitForSingleObject(event, timeout_ms) };
-    // Reclaim the callback context box. SwDeviceCreate fires the
-    // callback at most once for a single create operation, so either it
-    // already ran (and signalled the event) or it never will.
-    let _ = unsafe { Box::from_raw(context_raw) };
-    let _ = unsafe { CloseHandle(event) };
-
     if wait != WAIT_OBJECT_0 {
+        // Close HSWDEVICE before freeing `context_raw` and `event`: Win32
+        // `SwDeviceClose` ensures any pending or in-flight creation callback
+        // has finished before returning, preventing callback UAF.
+        drop(owned);
+        unsafe {
+            let _ = Box::from_raw(context_raw);
+            let _ = CloseHandle(event);
+        }
         return Err(VirtualDisplayError::DeviceCreate(format!(
             "timed out after {timeout:?} waiting for SwDeviceCreate callback"
         )));
     }
+    // Callback already ran and signaled `event`.
+    let _ = unsafe { Box::from_raw(context_raw) };
+    let _ = unsafe { CloseHandle(event) };
 
     let final_state = state
         .lock()

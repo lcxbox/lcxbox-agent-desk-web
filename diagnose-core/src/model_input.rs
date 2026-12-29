@@ -603,6 +603,30 @@ fn check(schema: &Value, value: &Value, path: &str, depth: usize) -> Result<(), 
     check_at(schema, value, path, "$", depth)
 }
 
+fn cached_pattern_match(pattern: &str, text: &str) -> Option<bool> {
+    const MAX_CACHED_PATTERNS: usize = 256;
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, regex::Regex>>,
+    > = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let cached = cache
+        .lock()
+        .ok()
+        .and_then(|guard| guard.get(pattern).cloned());
+    if let Some(regex) = cached {
+        return Some(regex.is_match(text));
+    }
+    let regex = regex::Regex::new(pattern).ok()?;
+    let matched = regex.is_match(text);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MAX_CACHED_PATTERNS && !guard.contains_key(pattern) {
+            guard.clear();
+        }
+        guard.entry(pattern.to_owned()).or_insert(regex);
+    }
+    Some(matched)
+}
+
 fn check_at(
     schema: &Value,
     value: &Value,
@@ -884,14 +908,14 @@ fn check_at(
             ));
         }
         if let Some(pattern) = schema["pattern"].as_str() {
-            let regex = regex::Regex::new(pattern).map_err(|_| {
+            let matches = cached_pattern_match(pattern, text).ok_or_else(|| {
                 FormatError::new(
                     Issue::SchemaUnavailable,
                     schema_path,
                     format!("Invalid schema pattern at {path}"),
                 )
             })?;
-            if !regex.is_match(text) {
+            if !matches {
                 return Err(FormatError::new(
                     Issue::Pattern,
                     schema_path,

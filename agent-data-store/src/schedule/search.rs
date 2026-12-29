@@ -2,8 +2,8 @@
 use super::ScheduleStoreError;
 use crate::entity::{agent_schedule as entity, agent_schedule_run as run};
 use sea_orm::{
-    ColumnTrait, Condition, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect, sea_query::Query,
+    ColumnTrait, Condition, ConnectionTrait, EntityTrait, ExprTrait, PaginatorTrait, QueryFilter,
+    QueryOrder, QuerySelect, sea_query::Query,
 };
 #[allow(clippy::too_many_arguments)]
 pub async fn search<C: ConnectionTrait>(
@@ -46,7 +46,19 @@ pub async fn search<C: ConnectionTrait>(
         query = query.filter(entity::Column::SourceConversationId.eq(conversation));
     }
     if let Some(title) = title.filter(|value| !value.trim().is_empty()) {
-        query = query.filter(entity::Column::Title.contains(title.trim()));
+        let escaped = title
+            .trim()
+            .to_lowercase()
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let pattern = format!("%{escaped}%");
+        query = query.filter(
+            sea_orm::sea_query::Expr::expr(sea_orm::sea_query::Func::lower(
+                sea_orm::sea_query::Expr::col(entity::Column::Title),
+            ))
+            .like(sea_orm::sea_query::LikeExpr::new(pattern).escape('\\')),
+        );
     }
     let pending = Condition::any()
         .add(entity::Column::Status.is_in(["pending_review", "paused"]))

@@ -324,6 +324,8 @@ pub fn configure_api_surface(
         cfg.service(open_signaling_handle)
             .service(open_exec_pty_carrier)
             .service(desk_signal::controller::desktop_assistance::desktop_assistance_tts_ws)
+            .service(list_terminal)
+            .service(open_terminal_session)
             .service(redeem_code);
     }
 
@@ -492,8 +494,6 @@ pub fn configure_api_surface(
                     .service(support_status)
                     .service(list_connections)
                     .service(get_device_connection)
-                    .service(list_terminal)
-                    .service(open_terminal_session)
                     .service(query_sysinfo)
                     .service(query_backend_info)
                     .service(query_macos_autologin)
@@ -2085,5 +2085,97 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Moving the OSS terminal routes outside `/api`'s `enforce_device_scope`
+    /// must let a code session reach the terminal handler's own grant guard
+    /// while leaving unrelated `/api/desk/*` endpoints forbidden by the
+    /// middleware.
+    #[actix_web::test]
+    async fn code_session_reaches_terminal_handler_but_other_desk_rest_stays_forbidden() {
+        use crate::model::settings::{Settings, SharedSettings};
+        use actix_session::Session;
+        use actix_web::{http::StatusCode, test};
+        use desk_signal::model::SharedConnectionMap;
+        use desk_signal_facade::model::code_session::{CODE_SESSION_KEY, CodeSessionCookie};
+        use utoipa_actix_web::AppExt as _;
+
+        let app = test::init_service(
+            App::new()
+                .into_utoipa_app()
+                .app_data(web::Data::from(Arc::new(SharedSettings::from(
+                    Settings::default(),
+                ))))
+                .app_data(web::Data::new(None::<TauriLoginToken>))
+                .app_data(web::Data::new(SharedConnectionMap::new_oss()))
+                .app_data(web::Data::new(None::<Arc<host_control::HostControlHub>>))
+                .configure(|cfg| {
+                    configure_api_surface(
+                        cfg,
+                        ApiSurfaceOpts {
+                            include_signaling: true,
+                            include_device_code: true,
+                            has_signal_db: true,
+                            include_model_usage: true,
+                        },
+                    )
+                })
+                .into_app()
+                .route(
+                    "/seed-code",
+                    web::post().to(|session: Session| async move {
+                        session
+                            .insert(
+                                CODE_SESSION_KEY,
+                                CodeSessionCookie {
+                                    code_session_id: "c1".into(),
+                                    grant_session_id: "g1".into(),
+                                    target_connection_id: "d1".into(),
+                                },
+                            )
+                            .unwrap();
+                        HttpResponse::Ok().finish()
+                    }),
+                )
+                .wrap(session_middleware(Key::generate(), false)),
+        )
+        .await;
+
+        let code_cookie = test::call_service(
+            &app,
+            test::TestRequest::post().uri("/seed-code").to_request(),
+        )
+        .await
+        .response()
+        .cookies()
+        .next()
+        .unwrap()
+        .into_owned();
+
+        // Other `/api/desk/*` routes remain rejected by `enforce_device_scope`.
+        let err = test::try_call_service(
+            &app,
+            test::TestRequest::get()
+                .uri("/api/desk/settings")
+                .cookie(code_cookie.clone())
+                .to_request(),
+        )
+        .await
+        .expect_err("settings must remain blocked for code sessions");
+        assert_eq!(err.error_response().status(), StatusCode::FORBIDDEN);
+
+        // Terminal list bypasses `enforce_device_scope` and runs its own guard
+        // (mismatched target connection_id is denied by the handler, not the middleware).
+        let term = test::call_service(
+            &app,
+            test::TestRequest::get()
+                .uri("/api/desk/terminals/other-conn?grant_session_id=g1")
+                .cookie(code_cookie)
+                .to_request(),
+        )
+        .await;
+        assert_eq!(term.status(), StatusCode::FORBIDDEN);
+        let body: serde_json::Value = test::read_body_json(term).await;
+        assert_eq!(body["message"], "Terminal access denied for this session.");
     }
 }

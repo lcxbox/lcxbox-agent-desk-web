@@ -184,18 +184,45 @@ impl TerminalStartAuthorizer for SignalTerminalStartAuthorizer {
                 )
                 .await
                 {
-                    Some((ceiling, gsid, generation)) => build_stamped_terminal_outcome(
-                        model,
-                        ceiling,
-                        gsid,
-                        generation,
-                        signal_actor_summary(
-                            ActorAccessSource::TemporaryGrant,
-                            actor.model.peer.display_name.clone(),
-                        ),
-                        audience,
-                        expires_at,
-                    ),
+                    Some((ceiling, gsid, generation)) => {
+                        if let Some(db) = crate::db::try_get_db()
+                            && <crate::entity::host_remote_access_state::Entity as sea_orm::EntityTrait>::find_by_id(
+                                &audience,
+                            )
+                            .one(db)
+                            .await
+                            .ok()
+                            .flatten()
+                            .is_some_and(|state| state.locked)
+                        {
+                            return RequestRemoteOutcome::Reject {
+                                code: DeskErrorCode::PERMISSION_ERROR,
+                                message: "remote access is locked on this host".to_string(),
+                            };
+                        }
+                        if ceiling
+                            .as_ref()
+                            .is_some_and(|c| c.allow_terminal == Some(false))
+                        {
+                            return RequestRemoteOutcome::Reject {
+                                code: DeskErrorCode::PERMISSION_ERROR,
+                                message: "terminal access is denied for this access grant"
+                                    .to_string(),
+                            };
+                        }
+                        build_stamped_terminal_outcome(
+                            model,
+                            ceiling,
+                            gsid,
+                            generation,
+                            signal_actor_summary(
+                                ActorAccessSource::TemporaryGrant,
+                                actor.model.peer.display_name.clone(),
+                            ),
+                            audience,
+                            expires_at,
+                        )
+                    }
                     None => RequestRemoteOutcome::Reject {
                         code: DeskErrorCode::PERMISSION_ERROR,
                         message: "no valid access grant for this terminal target".to_string(),

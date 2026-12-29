@@ -49,8 +49,20 @@ pub(super) async fn reserve_on(
         linked_on(txn, &group, &row, reservation).await?;
         return Ok(true);
     }
-    if row.source_schedule_budget_id.is_some() || row.version != 1 {
-        return Err(invalid());
+    if let Some(existing_budget_id) = row.source_schedule_budget_id.as_deref() {
+        return match desk_agent_data_store::schedule::migrate_delegation_model_budget_on(
+            txn,
+            source,
+            existing_budget_id,
+            &reservation.arguments_sha256,
+            reservation.upper.tokens,
+        )
+        .await
+        {
+            Ok(_) => Ok(true),
+            Err(crate::schedule_store::ScheduleStoreError::BudgetExceeded) => Ok(false),
+            Err(_) => Err(invalid()),
+        };
     }
     let allocation = desk_agent_data_store::schedule::reserve_delegation_model_budget_on(
         txn,
@@ -65,14 +77,15 @@ pub(super) async fn reserve_on(
         Err(crate::schedule_store::ScheduleStoreError::BudgetExceeded) => return Ok(false),
         Err(_) => return Err(invalid()),
     };
+    let next_version = row.version.checked_add(1).ok_or_else(|| invalid())?;
     let changed = cost::Entity::update_many()
         .set(cost::ActiveModel {
             source_schedule_budget_id: Set(Some(allocation.reservation_id)),
-            version: Set(2),
+            version: Set(next_version),
             ..Default::default()
         })
         .filter(cost::Column::Id.eq(row.id))
-        .filter(cost::Column::Version.eq(1))
+        .filter(cost::Column::Version.eq(row.version))
         .filter(cost::Column::SourceScheduleBudgetId.is_null())
         .filter(cost::Column::State.eq("reserved"))
         .exec(txn)

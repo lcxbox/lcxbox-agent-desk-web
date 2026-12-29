@@ -99,10 +99,7 @@ pub enum SecurityApprovalCommand {
     Reset,
 }
 
-/// Legacy mpsc Tauri-bridge channel types. Retained while the daemon's tauri_ipc
-/// bridge is still in place; Step 6 of the host-control-hub unification removes
-/// them entirely. New code must drive approval flow through `HostControlHub`.
-pub type SecurityApprovalSender = std::sync::mpsc::Sender<SecurityApprovalCommand>;
+/// Legacy mpsc receiver alias still used by `tauri-app`'s local approval bridge.
 pub type SecurityApprovalReceiver = std::sync::mpsc::Receiver<SecurityApprovalCommand>;
 
 /// What the host decided about one permission request.

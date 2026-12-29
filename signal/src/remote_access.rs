@@ -1,7 +1,7 @@
 use crate::config::connection::DatabaseConnection;
 #[cfg(test)]
 use desk_agent_data_store::entity_table::EntityTableExt;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use desk_signal_facade::model::connection::{ConnectionState, SharedConnectionMap};
@@ -19,8 +19,8 @@ use tokio::sync::RwLock;
 
 use crate::entity::{device_code, host_remote_access_state};
 
-/// Browser connection id -> client id of the host it was admitted to.
-type BrowserHosts = Arc<RwLock<HashMap<String, String>>>;
+/// Browser connection id -> client ids of the hosts it was admitted to.
+type BrowserHosts = Arc<RwLock<HashMap<String, HashSet<String>>>>;
 
 /// One map for the whole process. A control is built per WebSocket
 /// (`handle_signaling`): the browser's admission records the host on the
@@ -36,13 +36,38 @@ fn shared_browser_hosts() -> BrowserHosts {
 /// connections that are gone (an evicted browser's record is removed on
 /// delivery; one that simply disconnected is removed here).
 fn record_browser_host(
-    hosts: &mut HashMap<String, String>,
+    hosts: &mut HashMap<String, HashSet<String>>,
     browser: String,
     host: String,
     is_live: impl Fn(&str) -> bool,
 ) {
     hosts.retain(|browser, _| is_live(browser));
-    hosts.insert(browser, host);
+    hosts.entry(browser).or_default().insert(host);
+}
+
+/// Record a browser-to-host association outside the signaling admission hook
+/// (for example, a dedicated terminal WebSocket connection).
+pub async fn bind_browser_host(
+    browser_connection_id: String,
+    host_client_id: String,
+    connections: &SharedConnectionMap,
+) {
+    let hosts = shared_browser_hosts();
+    let live = connections.read().await;
+    record_browser_host(
+        &mut *hosts.write().await,
+        browser_connection_id,
+        host_client_id,
+        |browser| live.get(browser).is_some(),
+    );
+}
+
+/// Remove all host associations for a disconnected browser connection.
+pub async fn unbind_browser_host(browser_connection_id: &str) {
+    shared_browser_hosts()
+        .write()
+        .await
+        .remove(browser_connection_id);
 }
 
 #[derive(Clone)]
@@ -307,8 +332,11 @@ impl HostRemoteAccessController for SignalRemoteAccessControl {
                 .read()
                 .await
                 .get(&request.target_connection_id)
-                .is_some_and(|host_client_id| {
-                    source.client_id.as_deref() == Some(host_client_id.as_str())
+                .is_some_and(|host_client_ids| {
+                    source
+                        .client_id
+                        .as_deref()
+                        .is_some_and(|id| host_client_ids.contains(id))
                 });
             let outcome = if owns_peer {
                 let target = self
@@ -403,15 +431,26 @@ mod tests {
     #[test]
     fn recording_a_browser_drops_records_of_gone_browsers() {
         let mut hosts = HashMap::from([
-            ("gone".to_string(), "host-1".to_string()),
-            ("live".to_string(), "host-1".to_string()),
+            ("gone".to_string(), HashSet::from(["host-1".to_string()])),
+            ("live".to_string(), HashSet::from(["host-1".to_string()])),
         ]);
         record_browser_host(&mut hosts, "new".into(), "host-2".into(), |browser| {
             browser != "gone"
         });
         assert_eq!(hosts.len(), 2);
-        assert_eq!(hosts.get("live").map(String::as_str), Some("host-1"));
-        assert_eq!(hosts.get("new").map(String::as_str), Some("host-2"));
+        assert_eq!(hosts.get("live"), Some(&HashSet::from(["host-1".into()])));
+        assert_eq!(hosts.get("new"), Some(&HashSet::from(["host-2".into()])));
+    }
+
+    #[test]
+    fn recording_multiple_hosts_for_one_browser_preserves_all_targets() {
+        let mut hosts = HashMap::new();
+        record_browser_host(&mut hosts, "browser-1".into(), "host-1".into(), |_| true);
+        record_browser_host(&mut hosts, "browser-1".into(), "host-2".into(), |_| true);
+        assert_eq!(
+            hosts.get("browser-1"),
+            Some(&HashSet::from(["host-1".into(), "host-2".into()]))
+        );
     }
 
     fn request(version: u64, lock_id: Option<&str>, locked: bool) -> UpdateRemoteAccessLockData {

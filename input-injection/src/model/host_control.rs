@@ -28,13 +28,6 @@ pub struct ClipboardImage {
 }
 
 pub trait HostControlHelper {
-    /// Change display settings
-    fn change_display_settings(&self, display_settings: &DisplaySettings)
-    -> Result<(), InputError>;
-
-    /// Block or unblock user input (keyboard and mouse)
-    fn block_input(&self, block: bool) -> Result<(), InputError>;
-
     /// Enable or disable private screen mode
     fn enable_private_screen(
         &self,
@@ -42,9 +35,6 @@ pub trait HostControlHelper {
         request_id: &str,
         enable: bool,
     ) -> Result<(), InputError>;
-
-    /// Control monitor power (turn on/off)
-    fn control_monitor_power(&self, turn_off: bool) -> Result<(), InputError>;
 
     /// Set text to clipboard
     fn set_text_to_clipboard(&mut self, text: &str) -> Result<(), InputError>;

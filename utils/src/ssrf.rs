@@ -166,16 +166,75 @@ fn is_blocked(ip: IpAddr, mode: ProviderSsrfMode) -> bool {
     }
 }
 
-/// Normalize IPv4-mapped IPv6 (`::ffff:a.b.c.d`) back to IPv4 so that, e.g.,
-/// `[::ffff:169.254.169.254]` cannot slip past the IPv4 metadata range check.
+/// Normalize IPv4-mapped (`::ffff:a.b.c.d`), IPv4-translated (`::ffff:0:a.b.c.d`),
+/// and deprecated IPv4-compatible (`::a.b.c.d`, excluding `::` and `::1`) addresses
+/// back to IPv4 so embedded metadata/private targets cannot slip past IPv4 checks.
 fn normalize(ip: IpAddr) -> IpAddr {
     match ip {
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => IpAddr::V4(v4),
-            None => IpAddr::V6(v6),
-        },
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return IpAddr::V4(v4);
+            }
+            let s = v6.segments();
+            // IPv4-translated: ::ffff:0:0:0/96
+            if s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0xffff && s[5] == 0 {
+                return IpAddr::V4(v4_from_segments(s[6], s[7]));
+            }
+            // IPv4-compatible: ::/96 (keep :: and ::1 as native IPv6)
+            if s[0] == 0
+                && s[1] == 0
+                && s[2] == 0
+                && s[3] == 0
+                && s[4] == 0
+                && s[5] == 0
+                && !v6.is_unspecified()
+                && !v6.is_loopback()
+            {
+                return IpAddr::V4(v4_from_segments(s[6], s[7]));
+            }
+            IpAddr::V6(v6)
+        }
         v4 => v4,
     }
+}
+
+fn v4_from_segments(hi: u16, lo: u16) -> std::net::Ipv4Addr {
+    std::net::Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8)
+}
+
+fn is_transition_or_site_local_v6(v6: Ipv6Addr) -> bool {
+    let s = v6.segments();
+    // NAT64 well-known (64:ff9b::/96) and local-use (64:ff9b:1::/48)
+    (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0)
+        || (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0x0001)
+        // 6to4 (2002::/16)
+        || s[0] == 0x2002
+        // Teredo (2001::/32)
+        || (s[0] == 0x2001 && s[1] == 0x0000)
+        // Deprecated site-local (fec0::/10)
+        || (s[0] & 0xffc0) == 0xfec0
+}
+
+fn transition_embedded_v4_list(v6: Ipv6Addr) -> [Option<std::net::Ipv4Addr>; 2] {
+    let s = v6.segments();
+    // NAT64 well-known (64:ff9b::/96) and local-use (64:ff9b:1::/48)
+    if (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0)
+        || (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0x0001)
+    {
+        return [Some(v4_from_segments(s[6], s[7])), None];
+    }
+    // 6to4: 2002::/16 (embedded IPv4 in bits 16..48)
+    if s[0] == 0x2002 {
+        return [Some(v4_from_segments(s[1], s[2])), None];
+    }
+    // Teredo: 2001::/32 (server IPv4 in segments 2..4, XOR-inverted client IPv4 in 6..8)
+    if s[0] == 0x2001 && s[1] == 0x0000 {
+        return [
+            Some(v4_from_segments(s[2], s[3])),
+            Some(v4_from_segments(!s[6], !s[7])),
+        ];
+    }
+    [None, None]
 }
 
 /// The cloud-metadata hard floor: rejected under both `Strict` and `Relaxed`.
@@ -212,6 +271,14 @@ fn is_metadata_floor(ip: IpAddr) -> bool {
             v6.is_unspecified()
                 || (v6.segments()[0] & 0xffc0) == 0xfe80
                 || v6 == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x254)
+                // Always block deprecated/transition IPv6 prefixes so neither
+                // embedded metadata nor public plaintext targets can slip past
+                // Strict/Relaxed policy.
+                || is_transition_or_site_local_v6(v6)
+                || transition_embedded_v4_list(v6)
+                    .into_iter()
+                    .flatten()
+                    .any(|v4| is_metadata_floor(IpAddr::V4(v4)))
         }
     }
 }
@@ -755,5 +822,63 @@ mod tests {
         assert!(check_transport_for_url("http://api.openai.com/v1", true, false, true).is_ok());
         // Unparseable / hostless → deferred (Ok), left to the dial to fail.
         assert!(check_transport_for_url("not a url", true, false, true).is_ok());
+    }
+
+    #[test]
+    fn special_and_transition_ipv6_ranges_are_classified_safely() {
+        // NAT64 well-known (64:ff9b::/96) and local-use (64:ff9b:1::/48)
+        for addr in [
+            "64:ff9b::169.254.169.254",
+            "64:ff9b::8.8.8.8",
+            "64:ff9b:1::169.254.169.254",
+            "64:ff9b:1::1",
+        ] {
+            assert_eq!(
+                classify_address(addr.parse().unwrap()),
+                AddressClass::AlwaysBlock,
+                "{addr}"
+            );
+        }
+        // IPv4-translated (::ffff:0:0:0/96)
+        assert_eq!(
+            classify_address("::ffff:0:169.254.169.254".parse().unwrap()),
+            AddressClass::AlwaysBlock
+        );
+        assert_eq!(
+            classify_address("::ffff:0:10.0.0.1".parse().unwrap()),
+            AddressClass::PrivateExempt
+        );
+        // IPv4-compatible (::/96 excluding :: and ::1)
+        assert_eq!(
+            classify_address("::169.254.169.254".parse().unwrap()),
+            AddressClass::AlwaysBlock
+        );
+        assert_eq!(
+            classify_address("::".parse().unwrap()),
+            AddressClass::AlwaysBlock
+        );
+        assert_eq!(
+            classify_address("::1".parse().unwrap()),
+            AddressClass::PrivateExempt
+        );
+        assert_eq!(
+            classify_address("fc00::1".parse().unwrap()),
+            AddressClass::PrivateExempt
+        );
+        // 6to4 (2002::/16), Teredo (2001::/32 including server IPv4), and site-local (fec0::/10)
+        for addr in [
+            "2002:a9fe:a9fe::1",
+            "2002:0808:0808::1",
+            "2001:0000:4136:e378:8000:63bf:5601:5601",
+            "2001:0000:a9fe:a9fe::1",
+            "2001:0000:4136:e378:8000:63bf:f7f7:f7f7",
+            "fec0::1",
+        ] {
+            assert_eq!(
+                classify_address(addr.parse().unwrap()),
+                AddressClass::AlwaysBlock,
+                "{addr}"
+            );
+        }
     }
 }

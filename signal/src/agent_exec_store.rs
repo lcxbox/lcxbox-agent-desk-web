@@ -431,6 +431,7 @@ impl SignalAgentExecStore {
                 Expr::value(desk_agent_data_store::datetime::utc_now()),
             )
             .filter(agent_exec_task::Column::ExecutionGeneration.eq(execution_generation))
+            .filter(agent_exec_task::Column::Status.eq(STATUS_DISPATCHING))
             .exec(&self.db)
             .await
             .map(|_| ())
@@ -1761,5 +1762,56 @@ mod tests {
         for task in &held {
             assert_eq!(state(task).await, DELIVERY_PENDING);
         }
+    }
+
+    #[tokio::test]
+    async fn mark_unsent_only_settles_dispatching_tasks() {
+        let store = store().await;
+        let now = desk_agent_data_store::datetime::utc_now();
+        for (exec_gen, status) in [
+            ("gen-dispatching", STATUS_DISPATCHING),
+            ("gen-running", STATUS_RUNNING),
+            ("gen-done", STATUS_DONE),
+        ] {
+            agent_exec_task::ActiveModel {
+                exec_request_id: sea_orm::Set(format!("req-{exec_gen}")),
+                execution_generation: sea_orm::Set(exec_gen.into()),
+                conversation_id: sea_orm::Set("conv-1".into()),
+                tool_call_id: sea_orm::Set(format!("call-{exec_gen}")),
+                target_connection_id: sea_orm::Set("conn-1".into()),
+                target_device_id: sea_orm::Set("device-1".into()),
+                status: sea_orm::Set(status.into()),
+                event_id: sea_orm::Set(format!("evt-{exec_gen}")),
+                delivery_state: sea_orm::Set(DELIVERY_PENDING.into()),
+                created_at: sea_orm::Set(now),
+                updated_at: sea_orm::Set(now),
+                ..Default::default()
+            }
+            .insert(&store.db)
+            .await
+            .unwrap();
+            store.mark_unsent(exec_gen).await.unwrap();
+        }
+        let dispatching = store
+            .find("req-gen-dispatching", "gen-dispatching")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(dispatching.status, STATUS_DONE);
+        assert_eq!(dispatching.delivery_state, DELIVERY_CONSUMED);
+        let running = store
+            .find("req-gen-running", "gen-running")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(running.status, STATUS_RUNNING);
+        assert_eq!(running.delivery_state, DELIVERY_PENDING);
+        let done = store
+            .find("req-gen-done", "gen-done")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(done.status, STATUS_DONE);
+        assert_eq!(done.delivery_state, DELIVERY_PENDING);
     }
 }

@@ -329,7 +329,7 @@ impl SignalAgentSessionStore {
         current_decision(&session, &decision)?;
         desk_diagnose_core::agent_policy::require_current_policy(session.policy_revision)?;
         let grants =
-            crate::capability_grant_store::SignalCapabilityGrantStore::list_for_subject_on(
+            crate::capability_grant_store::SignalCapabilityGrantStore::list_for_session_on(
                 &txn,
                 run_id,
                 &session.actor_id,
@@ -772,7 +772,7 @@ pub(crate) async fn consume_scheduled_decision_on(
         return Err(invalid());
     }
     current_decision(session, &decision)?;
-    let grants = crate::capability_grant_store::SignalCapabilityGrantStore::list_for_subject_on(
+    let grants = crate::capability_grant_store::SignalCapabilityGrantStore::list_for_session_on(
         txn,
         &session.conversation_id,
         &session.actor_id,

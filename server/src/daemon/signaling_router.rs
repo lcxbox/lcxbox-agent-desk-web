@@ -995,9 +995,6 @@ pub async fn route(model: &SignalingModel, ctx: &RouterContext) -> Result<(), Ro
                 Some(ceiling) => pc_manager::Admission::Capped(ceiling.clone()),
                 None => pc_manager::Admission::OwnerFull,
             };
-            ctx.host_control_hub
-                .host_activity()
-                .ensure_session(connection_id, stamp.actor.clone());
             if let Some(session) = selected_session.as_ref()
                 && let Err(error) = ctx
                     .worker_mgr
@@ -1011,6 +1008,9 @@ pub async fn route(model: &SignalingModel, ctx: &RouterContext) -> Result<(), Ro
                 );
                 return Ok(());
             }
+            ctx.host_control_hub
+                .host_activity()
+                .ensure_session(connection_id, stamp.actor.clone());
             let result = pc_manager::handle_request_remote(
                 &ctx.pc_registry,
                 &ctx.upstreams,
@@ -1029,6 +1029,9 @@ pub async fn route(model: &SignalingModel, ctx: &RouterContext) -> Result<(), Ro
 
             if let Err(error) = &result {
                 ctx.worker_mgr.clear_connection_target(connection_id);
+                ctx.host_control_hub
+                    .host_activity()
+                    .remove_connection(connection_id);
                 // Answer the request so the browser can act on the reason
                 // (retry, Wayland authorization, ...) instead of waiting forever.
                 let message = match error {

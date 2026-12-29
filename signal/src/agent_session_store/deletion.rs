@@ -1,19 +1,19 @@
 //! Owner-authorized deletion fences the model turn before removing its history.
 use super::*;
 use crate::entity::{
-    agent_action_item, agent_attachment, agent_capability_dispatch_outbox, agent_schedule,
+    agent_action_item, agent_attachment, agent_capability_dispatch_outbox, agent_grant_reservation,
+    agent_schedule,
 };
 use desk_agent_data_store::main_request;
 use desk_diagnose_core::goal::GoalRemovalReason;
 use desk_diagnose_core::model_observability::permission::PendingEnds;
 use sea_orm::{ExprTrait, QuerySelect, QueryTrait};
 
-/// Work that provably never left the server; deletion cancels it.
-const UNDISPATCHED_ACTION_STATES: [&str; 4] = [
-    crate::agent_action_store::STATUS_AWAITING_APPROVAL,
-    crate::agent_action_store::STATUS_APPROVED,
-    crate::agent_action_store::STATUS_CLAIMED,
-    crate::capability_grant_store::CAPABILITY_WORK_PREPARED,
+/// Legacy action work statuses that provably never left the server.
+const LEGACY_UNDISPATCHED_ACTION_STATES: [&str; 3] = [
+    crate::usage_retention::STATUS_AWAITING_APPROVAL,
+    crate::usage_retention::STATUS_APPROVED,
+    crate::usage_retention::STATUS_CLAIMED,
 ];
 
 impl SignalAgentSessionStore {
@@ -342,14 +342,66 @@ pub(super) async fn stop_removed_work_on(
         )
         .exec(txn)
         .await?;
+    // Undispatched capability work is revoked via `release_before_intent` so any
+    // reserved grant use is refunded in the same transaction; legacy undispatched
+    // rows become cancelled.
+    let prepared_work = agent_action_item::Entity::find()
+        .filter(agent_action_item::Column::ConversationId.eq(id))
+        .filter(
+            agent_action_item::Column::Status
+                .eq(crate::capability_grant_store::CAPABILITY_WORK_PREPARED),
+        )
+        .all(txn)
+        .await?;
+    let now_u64 =
+        u64::try_from(now_ms).map_err(|_| sea_orm::DbErr::Custom("invalid clock".into()))?;
+    for work in prepared_work {
+        let reservation = agent_grant_reservation::Entity::find()
+            .filter(agent_grant_reservation::Column::WorkId.eq(work.id))
+            .filter(
+                agent_grant_reservation::Column::State
+                    .eq(crate::capability_grant_store::RESERVATION_STATUS_RESERVED),
+            )
+            .one(txn)
+            .await?;
+        if let Some(reservation) = reservation {
+            crate::capability_grant_store::release_before_intent(
+                txn,
+                &reservation,
+                &work,
+                now_u64,
+                crate::capability_grant_store::CAPABILITY_WORK_REVOKED,
+                "conversation_removed",
+            )
+            .await?;
+        } else {
+            agent_action_item::Entity::update_many()
+                .col_expr(
+                    agent_action_item::Column::Status,
+                    Expr::value(crate::capability_grant_store::CAPABILITY_WORK_REVOKED),
+                )
+                .col_expr(
+                    agent_action_item::Column::Resolution,
+                    Expr::value("conversation_removed"),
+                )
+                .col_expr(agent_action_item::Column::UpdatedAt, Expr::value(now))
+                .filter(agent_action_item::Column::Id.eq(work.id))
+                .filter(
+                    agent_action_item::Column::Status
+                        .eq(crate::capability_grant_store::CAPABILITY_WORK_PREPARED),
+                )
+                .exec(txn)
+                .await?;
+        }
+    }
     agent_action_item::Entity::update_many()
         .col_expr(
             agent_action_item::Column::Status,
-            Expr::value(crate::agent_action_store::STATUS_CANCELLED),
+            Expr::value(crate::usage_retention::STATUS_CANCELLED),
         )
         .col_expr(agent_action_item::Column::UpdatedAt, Expr::value(now))
         .filter(agent_action_item::Column::ConversationId.eq(id))
-        .filter(agent_action_item::Column::Status.is_in(UNDISPATCHED_ACTION_STATES))
+        .filter(agent_action_item::Column::Status.is_in(LEGACY_UNDISPATCHED_ACTION_STATES))
         .exec(txn)
         .await?;
     agent_action_item::Entity::update_many()

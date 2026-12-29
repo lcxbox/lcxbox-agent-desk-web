@@ -339,7 +339,8 @@ impl GdiImageCapture {
         #[cfg(target_os = "windows")]
         {
             use windows::Win32::System::StationsAndDesktops::{
-                DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, OpenInputDesktop, SetThreadDesktop,
+                CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, OpenInputDesktop,
+                SetThreadDesktop,
             };
             crate::image_capture::capture_desktop::ensure_input_desktop_allowed()?;
             unsafe {
@@ -348,9 +349,9 @@ impl GdiImageCapture {
                     false,
                     DESKTOP_ACCESS_FLAGS(0x00FF),
                 ) {
-                    let _ = SetThreadDesktop(hdesk);
-                    // Intentionally leak the handle: SetThreadDesktop requires the
-                    // handle to stay open for the thread's lifetime.
+                    if SetThreadDesktop(hdesk).is_err() {
+                        let _ = CloseDesktop(hdesk);
+                    }
                 }
             }
         }
@@ -713,9 +714,25 @@ impl ImageCapture for GdiImageCapture {
         // Create a compatible bitmap from the Window DC.
         let mem_hbm = unsafe { CreateCompatibleBitmap(screen_dc.hdc, width, height) };
         let mem_hbm = GdiBitmap { hbitmap: mem_hbm };
-        // Select the compatible bitmap into the compatible memory DC.
+        // Select the compatible bitmap into the compatible memory DC and
+        // restore the previous object before `mem_hbm` drops so `DeleteObject`
+        // actually frees the HBITMAP.
+        struct SelectedObjectGuard {
+            hdc: HDC,
+            previous: windows::Win32::Graphics::Gdi::HGDIOBJ,
+        }
+        impl Drop for SelectedObjectGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    SelectObject(self.hdc, self.previous);
+                }
+            }
+        }
+        let _selected_bitmap = SelectedObjectGuard {
+            hdc: mem_dc.hdc,
+            previous: unsafe { SelectObject(mem_dc.hdc, mem_hbm.hbitmap.into()) },
+        };
         unsafe {
-            SelectObject(mem_dc.hdc, mem_hbm.hbitmap.into());
             BitBlt(
                 mem_dc.hdc,
                 0,

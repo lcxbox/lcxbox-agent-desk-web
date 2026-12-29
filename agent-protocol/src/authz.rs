@@ -80,7 +80,6 @@ pub struct AuthorizationBlock {
     /// Maximum risk the exec path may reach (ConfirmExec gate).
     pub max_risk: RiskLevel,
     /// Exec classification policy resolved by the trusted central PDP.
-    #[serde(default)]
     pub exec_admission_policy: ExecAdmissionPolicy,
     /// Resolved actor identity.
     pub actor: AuthzActor,
@@ -263,17 +262,13 @@ mod tests {
     }
 
     #[test]
-    fn legacy_block_without_exec_admission_policy_defaults_to_template_only() {
+    fn block_without_exec_admission_policy_is_rejected() {
         let mut value = serde_json::to_value(block()).expect("encode");
         value
             .as_object_mut()
             .expect("block object")
             .remove("exec_admission_policy");
-        let decoded: AuthorizationBlock = serde_json::from_value(value).expect("decode");
-        assert_eq!(
-            decoded.exec_admission_policy,
-            ExecAdmissionPolicy::TemplateOnly
-        );
+        assert!(serde_json::from_value::<AuthorizationBlock>(value).is_err());
     }
 
     #[test]

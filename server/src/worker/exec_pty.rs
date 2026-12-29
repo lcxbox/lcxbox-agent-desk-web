@@ -921,7 +921,9 @@ mod platform {
             output_bytes: reader_result.total_bytes,
         };
         debug_assert!(closed.validate().is_ok());
-        let _ = live_tx.try_send(WorkerToService::ExecPtyClosed(closed));
+        // Deliver the terminal close event reliably; the local relay drains
+        // `live_rx` with a bounded timeout and drops it on transport failure.
+        let _ = live_tx.blocking_send(WorkerToService::ExecPtyClosed(closed));
 
         let mut outcome = finish_stopped_result(
             status

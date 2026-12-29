@@ -337,12 +337,11 @@ pub fn calculate(prepared: &[u8], cancelled: impl Fn() -> bool) -> PackageResult
         let (row, col) = xlsx_insert::position(&address)?;
         values.insert((sheet_id(&inv.worksheet_names, &name)?, row, col), value);
     }
-    drop(parts);
     let results = evaluate(&inv, values, &cancelled)?;
     if cancelled() {
         return Err("calculation cancelled".into());
     }
-    xlsx_native_merge::merge(prepared, &results)
+    xlsx_native_merge::merge_from_parts(prepared, parts, &results)
 }
 
 #[cfg(test)]

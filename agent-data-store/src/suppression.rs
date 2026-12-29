@@ -32,28 +32,30 @@ pub async fn suppress_on<C: ConnectionTrait>(
     if known.is_empty() {
         return Ok(0);
     }
-    let mut exact = Condition::any();
-    for source in &known {
-        exact = exact.add(known_condition(source)?);
-    }
-    let old = suppression::Entity::find()
-        .filter(suppression::Column::ActorId.eq(actor))
-        .filter(exact)
-        .limit(known.len() as u64 + 1)
-        .all(db)
-        .await?;
     let mut existing = std::collections::BTreeSet::new();
-    for row in old {
-        if row.cutoff_input_seq <= 0
-            || row.cutoff_input_seq > cutoff
-            || row.control_generation <= 0
-            || row.control_generation > generation
-            || row.created_at_ms <= 0
-            || !existing.insert((row.source_id, row.source_revision, row.origin_id))
-        {
-            return Err(AgentStoreError::Invalid(
-                "stored source suppression changed",
-            ));
+    for chunk in known.chunks(64) {
+        let mut exact = Condition::any();
+        for source in chunk {
+            exact = exact.add(known_condition(source)?);
+        }
+        let old = suppression::Entity::find()
+            .filter(suppression::Column::ActorId.eq(actor))
+            .filter(exact)
+            .limit(chunk.len() as u64 + 1)
+            .all(db)
+            .await?;
+        for row in old {
+            if row.cutoff_input_seq <= 0
+                || row.cutoff_input_seq > cutoff
+                || row.control_generation <= 0
+                || row.control_generation > generation
+                || row.created_at_ms <= 0
+                || !existing.insert((row.source_id, row.source_revision, row.origin_id))
+            {
+                return Err(AgentStoreError::Invalid(
+                    "stored source suppression changed",
+                ));
+            }
         }
     }
     let mut delta = 0_i64;
@@ -100,27 +102,29 @@ pub async fn suppress_on<C: ConnectionTrait>(
             .exec_without_returning(db)
             .await?;
     }
-    let mut used_sources = Condition::any();
-    for source in &known {
-        used_sources = used_sources.add(
-            Condition::all()
-                .add(source_use::Column::SourceId.eq(&source.source_id))
-                .add(source_use::Column::SourceRevision.eq(signed(source.revision)?)),
-        );
+    for chunk in known.chunks(64) {
+        let mut used_sources = Condition::any();
+        for source in chunk {
+            used_sources = used_sources.add(
+                Condition::all()
+                    .add(source_use::Column::SourceId.eq(&source.source_id))
+                    .add(source_use::Column::SourceRevision.eq(signed(source.revision)?)),
+            );
+        }
+        let projections = source_use::Entity::find()
+            .select_only()
+            .column(source_use::Column::ProjectionId)
+            .filter(source_use::Column::ActorId.eq(actor))
+            .filter(used_sources)
+            .into_query();
+        authorization::Entity::update_many()
+            .col_expr(authorization::Column::RevokedAtMs, Expr::value(Some(now)))
+            .filter(authorization::Column::ActorId.eq(actor))
+            .filter(authorization::Column::RevokedAtMs.is_null())
+            .filter(authorization::Column::ProjectionId.in_subquery(projections))
+            .exec(db)
+            .await?;
     }
-    let projections = source_use::Entity::find()
-        .select_only()
-        .column(source_use::Column::ProjectionId)
-        .filter(source_use::Column::ActorId.eq(actor))
-        .filter(used_sources)
-        .into_query();
-    authorization::Entity::update_many()
-        .col_expr(authorization::Column::RevokedAtMs, Expr::value(Some(now)))
-        .filter(authorization::Column::ActorId.eq(actor))
-        .filter(authorization::Column::RevokedAtMs.is_null())
-        .filter(authorization::Column::ProjectionId.in_subquery(projections))
-        .exec(db)
-        .await?;
     Ok(delta)
 }
 
@@ -217,18 +221,22 @@ pub async fn matching_rows_on<C: ConnectionTrait>(
     if known.is_empty() {
         return Ok(Vec::new());
     }
-    let mut exact = Condition::any();
-    for source in &known {
-        exact = exact.add(known_condition(source)?);
-    }
-    let rows = suppression::Entity::find()
-        .filter(suppression::Column::ActorId.eq(actor))
-        .filter(exact)
-        .limit(known.len() as u64 + 1)
-        .all(db)
-        .await?;
-    if rows.len() > known.len() {
-        return Err(AgentStoreError::Inaccessible);
+    let mut rows = Vec::new();
+    for chunk in known.chunks(64) {
+        let mut exact = Condition::any();
+        for source in chunk {
+            exact = exact.add(known_condition(source)?);
+        }
+        let found = suppression::Entity::find()
+            .filter(suppression::Column::ActorId.eq(actor))
+            .filter(exact)
+            .limit(chunk.len() as u64 + 1)
+            .all(db)
+            .await?;
+        rows.extend(found);
+        if rows.len() > known.len() {
+            return Err(AgentStoreError::Inaccessible);
+        }
     }
     Ok(rows)
 }

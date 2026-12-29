@@ -82,7 +82,7 @@ describe('permission card groups', () => {
         expect(log).toEqual(['start:one', 'end:one', 'start:two', 'end:two']);
         expect(decide.mock.calls[1][1]).toEqual(permissionDecisionItems(members[1]));
         expect(decide.mock.calls[1][1][1]).toEqual({ itemId: 'output', decision: 'deny' });
-        expect(decide.mock.calls[0][1][0]).toMatchObject({ decision: 'approve', max_uses: 2 });
+        expect(decide.mock.calls[0][1][0]).toMatchObject({ decision: 'approve', maxUses: 2 });
     });
 
     it('denies every item when denying all', async () => {

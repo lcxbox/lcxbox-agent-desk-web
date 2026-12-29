@@ -38,9 +38,11 @@ impl ReadbackBudget {
     pub(super) fn run<T: Send + 'static>(
         &mut self,
         action: impl FnOnce(&mut Self) -> T + Send + 'static,
-    ) -> Result<T, AgentError> {
+    ) -> Result<T, (AgentError, bool)> {
         let mut budget = *self;
-        let (result, updated) = native_ui_identity::run(move || Ok((action(&mut budget), budget)))?;
+        let (result, updated) =
+            native_ui_identity::run_classified(move || Ok((action(&mut budget), budget)))
+                .map_err(|failure| (failure.error, failure.started))?;
         *self = updated;
         Ok(result)
     }

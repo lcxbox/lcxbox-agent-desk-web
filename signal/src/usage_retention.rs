@@ -32,14 +32,22 @@ use crate::entity::{
 };
 use desk_diagnose_core::session_reclaim::{TERMINAL_GOAL_STATUS_CODES, session_reclaim_blockers};
 
+/// Legacy undispatched action statuses that provably never left the server.
+pub(crate) const STATUS_AWAITING_APPROVAL: &str = "awaiting_approval";
+pub(crate) const STATUS_APPROVED: &str = "approved";
+pub(crate) const STATUS_CLAIMED: &str = "claimed";
+pub(crate) const STATUS_DISPATCHED: &str = "dispatched";
+pub(crate) const STATUS_UNKNOWN: &str = "unknown";
+pub(crate) const STATUS_CANCELLED: &str = "cancelled";
+
 /// Action work whose outcome is still being reconciled keeps its session and
 /// evidence, matching Manager's reclaim rule.
 pub(crate) const UNRESOLVED_ACTION_STATES: [&str; 12] = [
-    crate::agent_action_store::STATUS_AWAITING_APPROVAL,
-    crate::agent_action_store::STATUS_APPROVED,
-    crate::agent_action_store::STATUS_CLAIMED,
-    crate::agent_action_store::STATUS_DISPATCHED,
-    crate::agent_action_store::STATUS_UNKNOWN,
+    STATUS_AWAITING_APPROVAL,
+    STATUS_APPROVED,
+    STATUS_CLAIMED,
+    STATUS_DISPATCHED,
+    STATUS_UNKNOWN,
     crate::capability_grant_store::CAPABILITY_WORK_PREPARED,
     crate::capability_grant_store::CAPABILITY_WORK_INTENT_RECORDED,
     crate::capability_grant_store::CAPABILITY_WORK_DISPATCHING,
@@ -427,6 +435,9 @@ async fn delete_expired_session_candidates(
     ids: &[i64],
     cutoff: DateTimeUtc,
 ) -> Result<u64, DbErr> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
     let txn = crate::db::begin_write(db, crate::entity::agent_session::Entity).await?;
     let mut permission_ends = Vec::new();
     let result = async {

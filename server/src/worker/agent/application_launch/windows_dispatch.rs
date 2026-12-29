@@ -17,7 +17,7 @@ pub(crate) async fn run(
     dispatch_id: String,
     binding: LaunchApprovalBinding,
     subject: LaunchApprovalSubject,
-    authority: Arc<dyn Fn() -> Result<(), LaunchFailureReason> + Send + Sync>,
+    authority: super::AuthorityCheck,
 ) -> LaunchApplicationResult {
     let fallback = dispatch::receipt(
         &binding,

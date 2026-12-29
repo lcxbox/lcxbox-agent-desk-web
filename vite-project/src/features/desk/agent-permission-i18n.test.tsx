@@ -35,8 +35,8 @@ describe('permission internationalization', () => {
         const approveText = i18n.t('pages.aiAgent.permissionSubmitSelection');
         fireEvent.click(screen.getByRole('button', { name: approveText }));
         await waitFor(() => expect(onDecide).toHaveBeenCalledWith(request, [{
-            itemId: 'read', decision: 'approve', resource_scope: ['target:current_device'],
-            operation_scope: ['observe'], export_destinations: [], max_uses: 2,
+            itemId: 'read', decision: 'approve', resourceScope: ['target:current_device'],
+            operationScope: ['observe'], exportDestinations: [], maxUses: 2,
         }]));
     });
 

@@ -228,6 +228,123 @@ pub async fn reserve_delegation_model_budget_on<C: ConnectionTrait>(
     Ok(reservation)
 }
 
+/// Atomically resize/rebind an unstarted delegated model budget reservation
+/// during steering takeover without releasing or creating a fake settlement.
+pub async fn migrate_delegation_model_budget_on<C: ConnectionTrait>(
+    txn: &C,
+    authority: &CurrentDelegationSourceAuthority,
+    existing_reservation_id: &str,
+    input_sha256: &str,
+    units: u64,
+) -> Result<ledger::Model, ScheduleStoreError> {
+    if !valid_digest(input_sha256) || units == 0 {
+        return Err(ScheduleStoreError::Invalid);
+    }
+    let new_units = i64::try_from(units).map_err(|_| ScheduleStoreError::Invalid)?;
+    let owner = authority.run().owner_user_id;
+    let run_id = &authority.provenance().scheduled_run_id;
+    let base = ledger::Entity::find()
+        .filter(ledger::Column::RunId.eq(run_id))
+        .filter(ledger::Column::OwnerUserId.eq(owner));
+    if base
+        .clone()
+        .filter(ledger::Column::State.eq("overrun"))
+        .count(txn)
+        .await?
+        > 0
+    {
+        return Err(ScheduleStoreError::BudgetExceeded);
+    }
+    reserve_run_budget(txn, authority.budget_authority()).await?;
+    let existing = base
+        .clone()
+        .filter(ledger::Column::ReservationId.eq(existing_reservation_id))
+        .one(txn)
+        .await?
+        .ok_or(ScheduleStoreError::NotFound)?;
+    validate_row(&existing)?;
+    if existing.kind != "model_tokens"
+        || existing.state != "reserved"
+        || existing.settled_receipt_id.is_some()
+        || existing.settled_at.is_some()
+        || existing.schedule_id != authority.provenance().schedule_id
+        || authority_of(&existing)? != *authority.provenance()
+    {
+        return Err(ScheduleStoreError::Conflict);
+    }
+    let query = base.filter(ledger::Column::Kind.eq("model_tokens"));
+    if query
+        .clone()
+        .filter(ledger::Column::ChargedUnits.lt(0))
+        .count(txn)
+        .await?
+        > 0
+        || query
+            .clone()
+            .filter(ledger::Column::State.eq("reserved"))
+            .filter(
+                Expr::col(ledger::Column::ChargedUnits)
+                    .ne(Expr::col(ledger::Column::ReservedUnits)),
+            )
+            .count(txn)
+            .await?
+            > 0
+    {
+        return Err(ScheduleStoreError::Invalid);
+    }
+    let used_other = query
+        .filter(ledger::Column::Id.ne(existing.id))
+        .select_only()
+        .column_as(
+            Expr::col(ledger::Column::ChargedUnits)
+                .sum()
+                .cast_as("BIGINT"),
+            "used",
+        )
+        .into_tuple::<Option<i64>>()
+        .one(txn)
+        .await?
+        .flatten()
+        .unwrap_or(0);
+    let maximum = authority.definition().budget.max_model_tokens_per_run;
+    if used_other < 0
+        || u64::try_from(used_other)
+            .ok()
+            .and_then(|v| v.checked_add(units))
+            .is_none_or(|v| v > maximum)
+    {
+        return Err(ScheduleStoreError::BudgetExceeded);
+    }
+    let next_version = existing
+        .version
+        .checked_add(1)
+        .ok_or(ScheduleStoreError::Invalid)?;
+    let changed = ledger::Entity::update_many()
+        .col_expr(
+            ledger::Column::InputSha256,
+            Expr::value(Some(input_sha256.to_owned())),
+        )
+        .col_expr(ledger::Column::ReservedUnits, Expr::value(new_units))
+        .col_expr(ledger::Column::ChargedUnits, Expr::value(new_units))
+        .col_expr(ledger::Column::Version, Expr::value(next_version))
+        .filter(ledger::Column::Id.eq(existing.id))
+        .filter(ledger::Column::Version.eq(existing.version))
+        .filter(ledger::Column::State.eq("reserved"))
+        .exec(txn)
+        .await?;
+    if changed.rows_affected != 1 {
+        return Err(ScheduleStoreError::Conflict);
+    }
+    let now = authority_now(txn).await?;
+    if now < authority.verified_at() || now >= authority.deadline_ms() {
+        return Err(ScheduleStoreError::Conflict);
+    }
+    ledger::Entity::find_by_id(existing.id)
+        .one(txn)
+        .await?
+        .ok_or(ScheduleStoreError::NotFound)
+}
+
 async fn reserve_budget_for_authority_on<C: ConnectionTrait>(
     txn: &C,
     authority: &CurrentTaskAuthority,

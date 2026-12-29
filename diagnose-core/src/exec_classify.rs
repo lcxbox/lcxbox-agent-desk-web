@@ -304,7 +304,7 @@ fn classify_command_core_with_policy(
         // so a background-whitelisted template can still resolve past 60 s. Output
         // caps stay clamped.
         let request_wall = (input.timeout_ms != 0).then_some(input.timeout_ms);
-        let draft = with_write_scope(
+        let mut draft = with_write_scope(
             build_exact_argv_draft_with_io_mode(
                 t,
                 request_wall,
@@ -316,6 +316,9 @@ fn classify_command_core_with_policy(
             input,
         );
         let risk = interactive_risk(t.risk(), input.io_mode);
+        // Keep the plan draft risk synchronized with the elevated PTY risk so
+        // both central PDP and edge PEP enforce `plan.risk <= max_risk`.
+        draft.risk = risk;
         return ClassifyOutcome {
             classification: CommandClassification {
                 risk,
@@ -1418,5 +1421,25 @@ mod tests {
         )];
         let out = classify_command_with_all(&shell_input("Get-Disk"), &ops, &blocking);
         assert_eq!(out.classification.decision, ExecDecision::Blocked);
+    }
+
+    #[test]
+    fn operator_readonly_template_in_pty_mode_sets_draft_risk_to_interactive_risk() {
+        let ops = [operator_template(
+            "get_disk",
+            &["Get-Disk"],
+            ExecEffect::ReadOnly,
+        )];
+        let input = ExecInput {
+            io_mode: ExecIoMode::Pty {
+                initial_rows: 24,
+                initial_cols: 80,
+            },
+            ..shell_input("Get-Disk")
+        };
+        let out = classify_command_with_all(&input, &ops, &[]);
+        let draft = out.draft.expect("operator template must produce draft");
+        assert_eq!(draft.risk, out.classification.risk);
+        assert_eq!(draft.risk, RiskLevel::High);
     }
 }

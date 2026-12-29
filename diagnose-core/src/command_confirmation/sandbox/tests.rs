@@ -740,3 +740,33 @@ fn readiness_feeds_the_device_sandbox_used_by_command_policy() {
         .prepare(&mutating(Some("/home/alice/repo"), None), 1)
         .unwrap();
 }
+
+#[test]
+fn windows_extended_length_unc_and_device_namespace_paths_are_protected() {
+    use super::is_protected_write_root;
+    let mut device =
+        DeviceExecSandbox::for_test(ExecSandboxSupport::Supported, STANDARD, "windows");
+    device.user_home = Some(r"C:\Users\alice".into());
+    for protected in [
+        r"\\?\C:\Windows",
+        r"\\?\C:\Windows\System32",
+        r"\\?\C:\Users\alice\.ssh",
+        r"\\server\share",
+        r"\\?\UNC\server\share",
+        r"\\?\Volume{abc-123}\dir",
+        r"\\.\pipe\something",
+        r"\\?\a中\foo",
+    ] {
+        assert!(
+            is_protected_write_root(&device, protected),
+            "expected protected: {protected}"
+        );
+    }
+    assert!(!is_protected_write_root(&device, r"\\?\C:\work\repo"));
+    assert!(!is_protected_write_root(&device, r"\\server\share\repo"));
+    assert!(!is_protected_write_root(
+        &device,
+        r"\\?\UNC\server\share\repo"
+    ));
+    assert!(is_protected_write_root(&device, r"\\server\share\.."));
+}

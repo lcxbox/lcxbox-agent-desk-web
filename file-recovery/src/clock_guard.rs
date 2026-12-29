@@ -77,6 +77,14 @@ impl Guard {
     }
 }
 
+/// Return the hashed OS boot identifier when available, so durable writer
+/// leases can prove a prior boot's process can no longer be alive.
+pub(crate) fn current_boot_id() -> Option<String> {
+    system_boot_clock()
+        .ok()
+        .map(|(boot_id, _)| super::hash(boot_id.as_bytes()))
+}
+
 fn system_observation() -> io::Result<Observation> {
     let (boot_id, elapsed_ms) = system_boot_clock()?;
     let wall_ms = u64::try_from(

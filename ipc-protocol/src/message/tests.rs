@@ -426,7 +426,6 @@ fn worker_init_payload_round_trip_with_host_upstream_fields() {
         config_json: "{}".to_string(),
         log_dir: Some(r"C:\ProgramData\LCXBOX Agent Desk\logs".to_string()),
         data_dir: Some(r"C:\ProgramData\LCXBOX Agent Desk\data".to_string()),
-        signaling_url: None,
         auth_token: Some("ipc-token".to_string()),
         host_upstream_url: Some("ws://127.0.0.1:8082/ws/host_upstream".to_string()),
         media_pipe_name: Some(r"\\.\pipe\lcxbox-desk-ipc-7-uuid-media".to_string()),
@@ -478,7 +477,6 @@ fn worker_init_payload_accepts_missing_optional_fields() {
         "os_session_id": 7,
         "desktop_name": null,
         "config_json": "{}",
-        "signaling_url": null,
         "auth_token": null,
         "remote_access_locked": false,
         "remote_access_state_version": 1,
@@ -512,7 +510,6 @@ fn worker_identity_round_trips_wincode() {
         config_json: "{}".to_string(),
         log_dir: None,
         data_dir: None,
-        signaling_url: None,
         auth_token: None,
         host_upstream_url: None,
         media_pipe_name: None,
@@ -1367,7 +1364,6 @@ fn terminal_output_produced_round_trips_wincode_with_large_chunk() {
                 token: "opaque-terminal-token".into(),
                 snapshot_id: "worker-1:4".into(),
                 object_kind: desk_agent_protocol::computer_use::ObjectKind::TerminalOutput,
-                expires_at: "2026-08-25T20:00:00Z".into(),
             }),
         },
     });
@@ -1521,7 +1517,6 @@ fn service_to_worker_all_variants_round_trip() {
             config_json: "{}".to_string(),
             log_dir: None,
             data_dir: None,
-            signaling_url: None,
             auth_token: None,
             host_upstream_url: None,
             media_pipe_name: None,
@@ -2652,7 +2647,7 @@ fn sample_agent_envelope() -> desk_agent_protocol::AgentEnvelope {
             adapter: None,
         },
         scope: AgentScope {
-            granted: vec![Capability::ProcessList],
+            granted: vec![Capability::SystemListProcesses],
             expires_at: None,
             policy_name: None,
         },
@@ -2681,7 +2676,6 @@ fn sample_object_ref() -> desk_agent_protocol::computer_use::ObjectRef {
         token: "opaque-token".to_string(),
         snapshot_id: "snapshot-1".to_string(),
         object_kind: ObjectKind::UiElement,
-        expires_at: "2026-08-23T12:00:00Z".to_string(),
     }
 }
 
@@ -2746,7 +2740,7 @@ fn sample_computer_use_readiness() -> desk_agent_protocol::computer_use::Compute
             root: false,
         },
         capabilities: vec![ComputerUseCapabilityReadiness {
-            capability: desk_agent_protocol::Capability::DesktopUiInspect,
+            capability: desk_agent_protocol::Capability::DesktopInspectUi,
             adapter: ComputerUseAdapterRef {
                 kind: ComputerUseAdapterKind::WindowsUia,
                 version: "1".to_string(),
@@ -2886,7 +2880,6 @@ fn exec_snapshot_binding_and_file_changes_round_trip_wincode() {
         token: "dir-token".into(),
         snapshot_id: "incarnation:1".into(),
         object_kind: ObjectKind::Directory,
-        expires_at: String::new(),
     };
     let root = ExecSnapshotRoot::Cwd {
         path: "/work/repo".into(),
@@ -3252,7 +3245,7 @@ fn wayland_output_action_and_linux_adapters_survive_worker_ipc() {
     );
     assert_eq!(
         decoded.plan.actions[0].action.required_capability(),
-        Capability::DesktopOutputInputConfirmed
+        Capability::DesktopSendOutputInputConfirmed
     );
     let mut readiness = sample_computer_use_readiness();
     readiness.os = "linux".into();
@@ -3689,7 +3682,7 @@ async fn both_transports_require_the_current_layout_before_decoding_agent_data()
     // The old capability and context discriminants 4 (logs) and 5 (list)
     // now collide with container list and inspect, respectively.
     let mut envelope = sample_readonly_agent_envelope();
-    envelope.scope.granted = vec![Capability::ContainerList];
+    envelope.scope.granted = vec![Capability::SystemListContainers];
     envelope.operation.input.kind = ContextKind::ContainerList(Default::default());
     let request = ServiceToWorker::InvokeAgentCapability(AgentRequestPayload {
         ui_ancestors: Default::default(),
@@ -3727,7 +3720,10 @@ async fn both_transports_require_the_current_layout_before_decoding_agent_data()
     assert_eq!(p.request_id, "read");
     assert_eq!(p.outcome, outcome);
 
-    for cap in [Capability::ContainerList, Capability::ContainerInspect] {
+    for cap in [
+        Capability::SystemListContainers,
+        Capability::SystemInspectContainer,
+    ] {
         let mut readiness = sample_computer_use_readiness();
         readiness.capabilities[0].capability = cap;
         let report = WorkerToService::ComputerUseReadinessUpdated(ComputerUseReadinessPayload {

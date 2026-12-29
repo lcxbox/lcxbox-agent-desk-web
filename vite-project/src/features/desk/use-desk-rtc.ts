@@ -143,6 +143,14 @@ export type RTCStatsData = {
     decodeMs: number | null;
 };
 
+function detachPeerHandlers(pc: RTCPeerConnection) {
+    pc.onicecandidate = null;
+    pc.oniceconnectionstatechange = null;
+    pc.onconnectionstatechange = null;
+    pc.onsignalingstatechange = null;
+    pc.ontrack = null;
+}
+
 function isVideoOfferAllowed(
     initData: RemoteAccessInitializedData | null,
     encoder: string | null | undefined,
@@ -171,6 +179,7 @@ export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cance
     const keyboardChannel = useRef<RTCDataChannel | null>(null);
     const mouseMoveChannel = useRef<RTCDataChannel | null>(null);
     const clipboardChannel = useRef<RTCDataChannel | null>(null); // Added clipboardChannel ref
+    const [clipboardChannelState, setClipboardChannelState] = useState<RTCDataChannel | null>(null);
     const [fileTransferChannel, setFileTransferChannel] = useState<RTCDataChannel | null>(null);
     const whiteboardChannel = useRef<RTCDataChannel | null>(null);
     // Cursor sync is state (not a ref) so consumers re-render and attach their
@@ -332,8 +341,22 @@ export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cance
             ) {
                 const staleScope = rtcDeps.current.pcScope;
                 if (staleScope) cancelQueuedScope(staleScope);
-                peerConnection.current?.close();
+                const stalePc = peerConnection.current;
                 peerConnection.current = null;
+                if (stalePc) {
+                    detachPeerHandlers(stalePc);
+                    stalePc.close();
+                }
+                mouseChannel.current = null;
+                keyboardChannel.current = null;
+                mouseMoveChannel.current = null;
+                clipboardChannel.current = null;
+                whiteboardChannel.current = null;
+                setClipboardChannelState(null);
+                setCursorSyncChannel(null);
+                setFileTransferChannel(null);
+                setRemoteStream(null);
+                setIsRTCConnected(false);
                 coordinatorRef.current?.resetForNewPc();
                 remoteCandidatesQueue.current = [];
             }
@@ -361,7 +384,7 @@ export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cance
             }
         } else if (
             signaling_type === SIGNALING_TYPE_CODE_OFFER
-            && message.response_state
+            && message.response_state?.error_code
             && message.request_id
         ) {
             // A media preflight/negotiation rejection is a terminal response
@@ -384,7 +407,15 @@ export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cance
             }
             const pc = peerConnection.current;
             if (pc) {
+                const expectedEpoch = connectionEpochRef.current;
                 await pc.setRemoteDescription(new RTCSessionDescription(signaling_data));
+                if (
+                    peerConnection.current !== pc
+                    || connectionEpochRef.current !== expectedEpoch
+                    || (coordinator && message.request_id && !coordinator.shouldAcceptAnswer(message.request_id))
+                ) {
+                    return;
+                }
                 const ufrag = parseIceUfrag(signaling_data?.sdp);
                 coordinator?.onAnswerApplied(ufrag);
                 // A settings-only renegotiation reuses the already-connected
@@ -404,6 +435,9 @@ export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cance
                 const queued = remoteCandidatesQueue.current;
                 remoteCandidatesQueue.current = [];
                 for (const candidate of queued) {
+                    if (peerConnection.current !== pc || connectionEpochRef.current !== expectedEpoch) {
+                        break;
+                    }
                     const disposition = coordinator
                         ? coordinator.classifyCandidate(candidate.usernameFragment)
                         : 'apply';
@@ -487,7 +521,10 @@ export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cance
         const priorScope = rtcDeps.current.pcScope;
         if (priorScope) cancelQueuedScope(priorScope);
         if (peerConnection.current) {
-            peerConnection.current.close();
+            const oldPc = peerConnection.current;
+            peerConnection.current = null;
+            detachPeerHandlers(oldPc);
+            oldPc.close();
         }
 
         // Fresh PeerConnection: roll the coordinator's epoch (invalidating
@@ -514,6 +551,7 @@ export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cance
         setRtcFailed(false);
 
         pc.onicecandidate = (event) => {
+            if (peerConnection.current !== pc || epoch !== coordinator.currentEpoch()) return;
             if (event.candidate !== null) {
                 console.log("[WebRTC] Send ICE canididate:", event.candidate);
                 sendTracked({
@@ -532,7 +570,7 @@ export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cance
             console.log(`[WebRTC] ICE Connection State changed to: ${pc.iceConnectionState}`);
             // Ignore callbacks from a PeerConnection that has since been
             // replaced (epoch moved on).
-            if (epoch !== coordinator.currentEpoch()) return;
+            if (peerConnection.current !== pc || epoch !== coordinator.currentEpoch()) return;
             if (pc.iceConnectionState === 'disconnected') {
                 // Transient: mark the link down but NOT failed — ICE usually
                 // heals on its own, so the UI must not reopen the config
@@ -549,15 +587,17 @@ export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cance
 
         pc.onconnectionstatechange = () => {
             console.log(`[WebRTC] Connection State changed to: ${pc.connectionState}`);
-            if (epoch !== coordinator.currentEpoch()) return;
+            if (peerConnection.current !== pc || epoch !== coordinator.currentEpoch()) return;
             if (pc.connectionState === 'failed') coordinator.onPeerFailed();
         }
 
         pc.onsignalingstatechange = () => {
+            if (peerConnection.current !== pc) return;
             console.log(`[WebRTC] Signaling State changed to: ${pc.signalingState}`);
         }
 
         pc.ontrack = (event) => {
+            if (peerConnection.current !== pc || epoch !== coordinator.currentEpoch()) return;
             console.log('[WebRTC] ontrack fired!', event.track.kind, 'stream:', event.streams[0]?.id);
             console.log(`[WebRTC] Track details - kind: ${event.track.kind}, enabled: ${event.track.enabled}, muted: ${event.track.muted}, readyState: ${event.track.readyState}`);
 
@@ -593,9 +633,11 @@ export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cance
             maxRetransmits: 0,
         });
         // clipboard events channel
-        clipboardChannel.current = pc.createDataChannel('clipboard_event', {
+        const nextClipboardChannel = pc.createDataChannel('clipboard_event', {
             ordered: true,
         });
+        clipboardChannel.current = nextClipboardChannel;
+        setClipboardChannelState(nextClipboardChannel);
         const nextFileTransferChannel = pc.createDataChannel('file_transfer_event', { ordered: true });
         setFileTransferChannel(nextFileTransferChannel);
         // { ordered: false, maxRetransmits: 0 } means unreliable and unordered UDP style channel for high-frequency updates
@@ -607,13 +649,20 @@ export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cance
         mouseChannel.current.onopen = () => console.log("Mouse channel open");
         keyboardChannel.current.onopen = () => console.log("Keyboard channel open");
         mouseMoveChannel.current.onopen = () => console.log("Mouse Move channel open");
-        clipboardChannel.current.onopen = () => console.log("Clipboard channel open"); // Added onopen for clipboardChannel
+        nextClipboardChannel.onopen = () => console.log("Clipboard channel open"); // Added onopen for clipboardChannel
         nextFileTransferChannel.onopen = () => console.log("File Transfer channel open");
         whiteboardChannel.current.onopen = () => console.log("Whiteboard channel open");
         nextCursorSyncChannel.onopen = () => console.log("Cursor Sync channel open");
 
         // Create Offer
         await createAndSetStereoOffer(pc);
+        if (
+            peerConnection.current !== pc
+            || connectionEpochRef.current !== hostEpoch
+            || epoch !== coordinator.currentEpoch()
+        ) {
+            return;
+        }
 
         // Cache the immutable OfferModel so the coordinator can re-send it
         // verbatim on an awaiting-answer timeout (signaling loss).
@@ -654,9 +703,19 @@ export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cance
             return;
         }
 
-        await createAndSetStereoOffer(pc);
         const hostEpoch = connectionEpochRef.current;
         if (!hostEpoch) return;
+        const coordinator = coordinatorRef.current;
+        if (!coordinator) return;
+        const epoch = coordinator.currentEpoch();
+        await createAndSetStereoOffer(pc);
+        if (
+            peerConnection.current !== pc
+            || connectionEpochRef.current !== hostEpoch
+            || epoch !== coordinator.currentEpoch()
+        ) {
+            return;
+        }
         const offerModel: OfferPayload = {
             offer: pc.localDescription,
             connection_epoch: hostEpoch,
@@ -665,8 +724,6 @@ export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cance
         rtcDeps.current.settings = settings;
         rtcDeps.current.cachedOfferModel = offerModel;
 
-        const coordinator = coordinatorRef.current;
-        if (!coordinator) return;
         const requestId = coordinator.beginOffer();
         sendTracked({
             type: SIGNALING_TYPE_CODE_OFFER,
@@ -694,9 +751,17 @@ export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cance
             rtcDeps.current.pcScope = undefined;
         }
         if (peerConnection.current) {
-            peerConnection.current.close();
+            const oldPc = peerConnection.current;
             peerConnection.current = null;
+            detachPeerHandlers(oldPc);
+            oldPc.close();
         }
+        mouseChannel.current = null;
+        keyboardChannel.current = null;
+        mouseMoveChannel.current = null;
+        clipboardChannel.current = null;
+        whiteboardChannel.current = null;
+        setClipboardChannelState(null);
         setIsRTCConnected(false);
         setRemoteStream(null);
         setCursorSyncChannel(null);
@@ -913,6 +978,7 @@ export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cance
         keyboardChannel,
         mouseMoveChannel,
         clipboardChannel,
+        clipboardChannelState,
         fileTransferChannel,
         whiteboardChannel,
         cursorSyncChannel,

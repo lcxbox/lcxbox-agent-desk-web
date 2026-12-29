@@ -15,8 +15,8 @@ const MIME: &str = "application/vnd.openxmlformats-officedocument.";
 
 pub fn inspect(bytes: &[u8]) -> PackageResult<xlsx_formula_inventory::Inventory> {
     let parts = ooxml_package::read(bytes)?;
-    inspect_xml_payloads(&parts)?;
     let types = types(&parts)?;
+    inspect_xml_payloads(&parts, &types)?;
     let mut seen = HashSet::new();
     seen.insert("[Content_Types].xml".to_owned());
     let mut sources = VecDeque::from([String::new()]);
@@ -52,9 +52,15 @@ pub fn inspect(bytes: &[u8]) -> PackageResult<xlsx_formula_inventory::Inventory>
     xlsx_formula_inventory::inspect(bytes)
 }
 
-fn inspect_xml_payloads(parts: &Parts) -> PackageResult<()> {
+fn inspect_xml_payloads(parts: &Parts, types: &BTreeMap<String, String>) -> PackageResult<()> {
     let sheets = crate::xlsx_parts::sheet_names(parts)?;
-    for (path, bytes) in parts.iter().filter(|(path, _)| path.ends_with(".xml")) {
+    for (path, bytes) in parts.iter().filter(|(path, _)| {
+        let lower = path.to_ascii_lowercase();
+        path.as_str() != "[Content_Types].xml"
+            && !lower.ends_with(".rels")
+            && (lower.ends_with(".xml")
+                || ooxml_package::is_xml_mime(types.get(path.as_str()).map(String::as_str)))
+    }) {
         let mut reader = NsReader::from_reader(bytes.as_slice());
         reader.config_mut().expand_empty_elements = true;
         let mut chart_formula: Option<String> = None;
@@ -137,6 +143,10 @@ fn allowed(kind: &str, mime: &str) -> bool {
 fn types(parts: &Parts) -> PackageResult<BTreeMap<String, String>> {
     let mut reader = NsReader::from_reader(parts["[Content_Types].xml"].as_slice());
     reader.config_mut().expand_empty_elements = true;
+    let folded_parts: BTreeMap<String, &str> = parts
+        .keys()
+        .map(|k| (k.to_ascii_lowercase(), k.as_str()))
+        .collect();
     let mut defaults = BTreeMap::new();
     let mut overrides = BTreeMap::new();
     let mut depth = 0usize;
@@ -174,10 +184,9 @@ fn types(parts: &Parts) -> PackageResult<BTreeMap<String, String>> {
                         let name = name
                             .strip_prefix('/')
                             .ok_or("invalid part content type name")?;
-                        if !parts.contains_key(name)
-                            || overrides
-                                .insert(name.to_owned(), value("ContentType")?)
-                                .is_some()
+                        let folded = name.to_ascii_lowercase();
+                        if !folded_parts.contains_key(&folded)
+                            || overrides.insert(folded, value("ContentType")?).is_some()
                         {
                             return Err("ambiguous content type override".into());
                         }
@@ -200,7 +209,7 @@ fn types(parts: &Parts) -> PackageResult<BTreeMap<String, String>> {
             .map(|(_, ext)| ext.to_ascii_lowercase())
             .unwrap_or_default();
         let value = overrides
-            .get(name)
+            .get(&name.to_ascii_lowercase())
             .or_else(|| defaults.get(&ext))
             .ok_or("untyped native Excel part")?;
         if ext == "rels" && value != "application/vnd.openxmlformats-package.relationships+xml" {
@@ -209,4 +218,50 @@ fn types(parts: &Parts) -> PackageResult<BTreeMap<String, String>> {
         resolved.insert(name.clone(), value.clone());
     }
     Ok(resolved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Cursor, Write};
+
+    fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, data) in entries {
+            writer
+                .start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn rejects_uppercase_xml_and_non_xml_payload_with_ext_lst_or_pi() {
+        let wb = br#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="S1" sheetId="1" r:id="rId1" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/></sheets></workbook>"#;
+        let root_rels = br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#;
+        let wb_rels = br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/SHEET1.XML"/></Relationships>"#;
+        let types_upper = br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#;
+        let bad_sheet = br#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><extLst/></worksheet>"#;
+        let upper = zip_of(&[
+            ("[Content_Types].xml", types_upper),
+            ("_rels/.rels", root_rels),
+            ("xl/workbook.xml", wb),
+            ("xl/_rels/workbook.xml.rels", wb_rels),
+            ("xl/worksheets/SHEET1.XML", bad_sheet),
+        ]);
+        assert!(inspect(&upper).is_err());
+
+        let wb_rels_part = br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.part"/></Relationships>"#;
+        let types_part = br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.part" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#;
+        let pi_sheet = br#"<?pi evil?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>"#;
+        let disguised = zip_of(&[
+            ("xl/worksheets/sheet1.part", pi_sheet),
+            ("xl/workbook.xml", wb),
+            ("xl/_rels/workbook.xml.rels", wb_rels_part),
+            ("_rels/.rels", root_rels),
+            ("[Content_Types].xml", types_part),
+        ]);
+        assert!(inspect(&disguised).is_err());
+    }
 }

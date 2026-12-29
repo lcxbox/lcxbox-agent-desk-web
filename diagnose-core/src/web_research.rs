@@ -181,6 +181,13 @@ pub fn validate_fetch_arguments(call: &ToolCall) -> Result<ValidatedFetch, Agent
 }
 
 pub fn validate_search_arguments(call: &ToolCall) -> Result<ValidatedSearch, AgentError> {
+    validate_search_arguments_with_rules(call, &crate::redaction::CustomRules::none())
+}
+
+pub fn validate_search_arguments_with_rules(
+    call: &ToolCall,
+    custom_rules: &crate::redaction::CustomRules,
+) -> Result<ValidatedSearch, AgentError> {
     if call.name != crate::tool_names::WEB_SEARCH {
         return Err(invalid("not a Web Search call"));
     }
@@ -195,10 +202,7 @@ pub fn validate_search_arguments(call: &ToolCall) -> Result<ValidatedSearch, Age
         return Err(invalid("Web Search query is invalid"));
     }
     if args.query.contains("<redacted:")
-        || crate::redaction::user_secrets::contains_credentials(
-            &args.query,
-            &crate::redaction::CustomRules::none(),
-        )
+        || crate::redaction::user_secrets::contains_credentials(&args.query, custom_rules)
     {
         return Err(invalid(
             "Web Search requires public terms without credentials or placeholders",
@@ -381,5 +385,23 @@ mod tests {
                 &Url::parse("https://xn--bcher-kva.example.attacker.example/").unwrap()
             ));
         }
+    }
+
+    #[test]
+    fn validate_search_arguments_with_rules_blocks_custom_credential_patterns() {
+        let rules = crate::redaction::CustomRules::compile(
+            1,
+            &[crate::redaction::CustomRule {
+                kind: "internal_tok".into(),
+                matcher: crate::redaction::CustomMatcher::Pattern(r"internal-tok-[0-9]{6,}".into()),
+            }],
+        )
+        .unwrap();
+        let search = call(
+            crate::tool_names::WEB_SEARCH,
+            serde_json::json!({"query": "lookup internal-tok-420001"}),
+        );
+        assert!(validate_search_arguments(&search).is_ok());
+        assert!(validate_search_arguments_with_rules(&search, &rules).is_err());
     }
 }

@@ -258,7 +258,7 @@ mod tests {
                 vec![Succeeded, Withdrawn],
                 "cancelled",
             ),
-            ("running", vec![Failed, LegacyClosed], "cancelled"),
+            ("running", vec![Failed, Withdrawn], "cancelled"),
             (
                 "running",
                 vec![Succeeded, OutcomeUnknown],

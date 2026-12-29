@@ -381,3 +381,15 @@ async fn idle_health_heartbeats_are_throttled_over_65_seconds() {
     collector.shutdown().await;
     worker.await.unwrap();
 }
+
+#[test]
+fn refresh_updates_cache_even_after_write_access_releases() {
+    let (collector, _receiver) = Collector::channel();
+    let settings = MetricsSettings::defaults(false);
+    collector.refresh(settings.clone());
+    assert!(collector.enabled());
+    let mut updated = settings;
+    updated.enabled = false;
+    collector.refresh(updated);
+    assert!(!collector.enabled());
+}

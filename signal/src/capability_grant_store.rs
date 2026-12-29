@@ -338,6 +338,33 @@ impl SignalCapabilityGrantStore {
         Self::list_for_subject_on(&self.db, run_id, actor_id, target_device_id).await
     }
 
+    /// List grants belonging to a session for display/snapshot projection.
+    /// Personal and workbench sessions (`session_device_id == ""`) return all
+    /// grants for `(run_id, actor_id)` regardless of target device.
+    pub(crate) async fn list_for_session_on<
+        C: sea_orm::ConnectionTrait + crate::config::ConfigConnection,
+    >(
+        db: &C,
+        run_id: &str,
+        actor_id: &str,
+        session_device_id: &str,
+    ) -> Result<Vec<CapabilityGrant>, DbErr> {
+        let rows = agent_capability_grant::Entity::find()
+            .filter(agent_capability_grant::Column::RunId.eq(run_id))
+            .filter(agent_capability_grant::Column::ActorId.eq(actor_id))
+            .all(db)
+            .await?;
+        let mut grants = Vec::with_capacity(rows.len());
+        for row in rows {
+            let grant = decode_grant(&row)?;
+            if session_device_id.is_empty() || grant.target_device_id == session_device_id {
+                grants.push(grant);
+            }
+        }
+        grants.sort_by(|left, right| left.grant_id.cmp(&right.grant_id));
+        Ok(grants)
+    }
+
     pub(crate) async fn list_for_subject_on<
         C: sea_orm::ConnectionTrait + crate::config::ConfigConnection,
     >(
@@ -644,8 +671,13 @@ impl SignalCapabilityGrantStore {
             .await?
             .ok_or_else(|| DbErr::Custom("capability grant was not found".into()))?;
         let mut grant = decode_grant(&row)?;
+        let device_matches = if target_device_id.is_empty() && run_id.is_some() {
+            true
+        } else {
+            grant.target_device_id == target_device_id
+        };
         if grant.actor_id != actor_id
-            || grant.target_device_id != target_device_id
+            || !device_matches
             || run_id.is_some_and(|run_id| grant.run_id != run_id)
         {
             txn.rollback().await.ok();
@@ -2316,7 +2348,9 @@ async fn command_authority_current_on(
     })
 }
 
-async fn release_before_intent<C: sea_orm::ConnectionTrait + crate::config::ConfigConnection>(
+pub(crate) async fn release_before_intent<
+    C: sea_orm::ConnectionTrait + crate::config::ConfigConnection,
+>(
     db: &C,
     reservation: &agent_grant_reservation::Model,
     work: &agent_action_item::Model,

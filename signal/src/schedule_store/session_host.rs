@@ -753,15 +753,13 @@ impl SignalScheduleHost {
             ActionClass::Succeeded => &[CAPABILITY_WORK_SUCCEEDED],
             ActionClass::Failed => &[CAPABILITY_WORK_FAILED],
             ActionClass::Withdrawn => &[CAPABILITY_WORK_SUPERSEDED, CAPABILITY_WORK_REVOKED],
-            ActionClass::LegacyClosed => &["done", "rejected", "expired", "cancelled"],
             ActionClass::OutcomeUnknown => &[CAPABILITY_WORK_OUTCOME_UNKNOWN],
             ActionClass::Dispatching => &[CAPABILITY_WORK_DISPATCHING],
             ActionClass::Open => unreachable!("open statuses are not enumerable"),
         }
     }
 
-    /// Action-item status classes. Rows from the earlier action vocabulary
-    /// (done, rejected, expired, cancelled) are `LegacyClosed`.
+    /// Action-item status classes for durable schedule coordination.
     pub(crate) fn action_class(status: &str) -> ActionClass {
         use crate::capability_grant_store::{
             CAPABILITY_WORK_DISPATCHING, CAPABILITY_WORK_FAILED, CAPABILITY_WORK_OUTCOME_UNKNOWN,
@@ -771,7 +769,6 @@ impl SignalScheduleHost {
             CAPABILITY_WORK_SUCCEEDED => ActionClass::Succeeded,
             CAPABILITY_WORK_FAILED => ActionClass::Failed,
             CAPABILITY_WORK_SUPERSEDED | CAPABILITY_WORK_REVOKED => ActionClass::Withdrawn,
-            "done" | "rejected" | "expired" | "cancelled" => ActionClass::LegacyClosed,
             CAPABILITY_WORK_OUTCOME_UNKNOWN => ActionClass::OutcomeUnknown,
             CAPABILITY_WORK_DISPATCHING => ActionClass::Dispatching,
             _ => ActionClass::Open,
@@ -1059,7 +1056,7 @@ mod tests {
         crate::db::initialize_schema(&db).await.unwrap();
         action(&db, 1, CAPABILITY_WORK_SUCCEEDED).await;
         action(&db, 2, CAPABILITY_WORK_FAILED).await;
-        action(&db, 3, "done").await;
+        action(&db, 3, CAPABILITY_WORK_REVOKED).await;
         let txn = db.begin().await.unwrap();
         let host = SignalScheduleHost;
         let unsucceeded = host
@@ -1079,7 +1076,7 @@ mod tests {
                 .iter()
                 .map(|action| (action.id, action.class))
                 .collect::<Vec<_>>(),
-            [(2, ActionClass::Failed), (3, ActionClass::LegacyClosed)]
+            [(2, ActionClass::Failed), (3, ActionClass::Withdrawn)]
         );
         let first = host
             .find_action(
@@ -1112,10 +1109,6 @@ mod tests {
             (CAPABILITY_WORK_FAILED, ActionClass::Failed),
             (CAPABILITY_WORK_SUPERSEDED, ActionClass::Withdrawn),
             (CAPABILITY_WORK_REVOKED, ActionClass::Withdrawn),
-            ("done", ActionClass::LegacyClosed),
-            ("rejected", ActionClass::LegacyClosed),
-            ("expired", ActionClass::LegacyClosed),
-            ("cancelled", ActionClass::LegacyClosed),
             (CAPABILITY_WORK_OUTCOME_UNKNOWN, ActionClass::OutcomeUnknown),
             (CAPABILITY_WORK_DISPATCHING, ActionClass::Dispatching),
             (CAPABILITY_WORK_REVIEW_CLOSED, ActionClass::Open),

@@ -75,17 +75,20 @@ pub(crate) async fn run(
     let guard_broker = broker.clone();
     let guard_binding = binding.clone();
     let guard_generation = generation.clone();
-    let authority = Arc::new(move || {
-        guard_broker
-            .require_writer_lease(&guard_generation)
-            .map_err(|_| LaunchFailureReason::PermissionDenied)?;
-        let current = settings
-            .0
-            .try_read()
-            .map_err(|_| LaunchFailureReason::PermissionDenied)?;
-        guard_broker
-            .preflight_launch(&guard_binding, &current.computer_use)
-            .map_err(|_| LaunchFailureReason::PermissionDenied)
+    let authority: super::AuthorityCheck = Arc::new(move || {
+        let guard_broker = guard_broker.clone();
+        let guard_binding = guard_binding.clone();
+        let guard_generation = guard_generation.clone();
+        let settings = settings.clone();
+        Box::pin(async move {
+            guard_broker
+                .require_writer_lease(&guard_generation)
+                .map_err(|_| LaunchFailureReason::PermissionDenied)?;
+            let current = settings.0.read().await;
+            guard_broker
+                .preflight_launch(&guard_binding, &current.computer_use)
+                .map_err(|_| LaunchFailureReason::PermissionDenied)
+        })
     });
     let journal = data_root.and_then(|root| journal(&root, binding).ok());
     let result = if let Some(journal) = journal {

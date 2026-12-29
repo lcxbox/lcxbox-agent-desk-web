@@ -13,7 +13,7 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use core_foundation::runloop::{CFRunLoop, kCFRunLoopCommonModes};
+use core_foundation::runloop::{CFRunLoop, kCFRunLoopCommonModes, kCFRunLoopDefaultMode};
 use core_graphics::event::{
     CGEvent, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType,
 };
@@ -25,6 +25,7 @@ use super::computer_use_broker::ComputerUseBroker;
 
 pub struct MacosInputOwnershipMonitor {
     run_loop: CFRunLoop,
+    stop: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
     broker: std::sync::Weak<ComputerUseBroker>,
 }
@@ -40,8 +41,8 @@ impl MacosInputOwnershipMonitor {
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let broker = Arc::downgrade(broker);
         let thread_broker = broker.clone();
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let thread_cancelled = Arc::clone(&cancelled);
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
         let join = thread::Builder::new()
             .name("computer-use-macos-input-owner".into())
             .spawn(move || {
@@ -72,11 +73,20 @@ impl MacosInputOwnershipMonitor {
                 let run_loop = CFRunLoop::get_current();
                 run_loop.add_source(&source, unsafe { kCFRunLoopCommonModes });
                 tap.enable();
-                if thread_cancelled.load(Ordering::SeqCst) {
+                if thread_stop.load(Ordering::Acquire) {
                     return;
                 }
                 if ready_tx.send(Ok(run_loop.clone())).is_ok() {
-                    CFRunLoop::run_current();
+                    // Use bounded run_in_mode slices paired with `stop` so a
+                    // `Drop` racing between `ready_tx.send` and entering the
+                    // run loop can never strand the thread.
+                    while !thread_stop.load(Ordering::Acquire) {
+                        CFRunLoop::run_in_mode(
+                            unsafe { kCFRunLoopDefaultMode },
+                            Duration::from_millis(50),
+                            false,
+                        );
+                    }
                 }
             })
             .map_err(|error| format!("cannot start macOS input ownership thread: {error}"))?;
@@ -84,6 +94,7 @@ impl MacosInputOwnershipMonitor {
         match ready_rx.recv_timeout(Duration::from_secs(5)) {
             Ok(Ok(run_loop)) => Ok(Self {
                 run_loop,
+                stop,
                 join: Some(join),
                 broker,
             }),
@@ -92,7 +103,7 @@ impl MacosInputOwnershipMonitor {
                 Err(error)
             }
             Err(error) => {
-                cancelled.store(true, Ordering::SeqCst);
+                stop.store(true, Ordering::Release);
                 Err(format!(
                     "macOS input ownership monitor did not initialize in time: {error}"
                 ))
@@ -103,6 +114,7 @@ impl MacosInputOwnershipMonitor {
 
 impl Drop for MacosInputOwnershipMonitor {
     fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
         if let Some(broker) = self.broker.upgrade() {
             broker.set_input_ownership_ready(false);
         }

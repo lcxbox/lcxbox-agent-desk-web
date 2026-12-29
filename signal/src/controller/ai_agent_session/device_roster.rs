@@ -122,7 +122,13 @@ async fn update_configuration(
             &body.conversation,
             &now.to_rfc3339(),
         )?;
-        agent_session::ActiveModel {
+        let projection =
+            desk_diagnose_core::session::PersistedAgentSession::decode_boxed_json(&state_json)
+                .map(|session| {
+                    crate::agent_session_store::AgentSessionProjection::from_session(&session)
+                })
+                .map_err(|_| AgentStoreError::Invalid("invalid initial personal state"))?;
+        let mut active = agent_session::ActiveModel {
             conversation_id: Set(run.clone()),
             actor_id: Set(actor),
             device_id: Set(String::new()),
@@ -133,9 +139,9 @@ async fn update_configuration(
             created_at: Set(now),
             updated_at: Set(now),
             ..Default::default()
-        }
-        .insert(&txn)
-        .await?;
+        };
+        crate::agent_session_store::apply_projection_to_active(&mut active, &projection);
+        active.insert(&txn).await?;
     }
     txn.commit().await?;
     Ok(AiAgentDeviceRosterDto {
@@ -240,6 +246,13 @@ mod tests {
             .input_revision,
             0,
         );
+        assert_eq!(
+            draft.client_conversation_id.as_deref(),
+            Some(body.conversation.as_str())
+        );
+        assert_eq!(draft.surface, "ai_agent");
+        assert!(draft.is_main);
+        assert_eq!(draft.turn_state, "idle");
         assert!(matches!(
             update_configuration(&db, &body, false).await,
             Err(AgentStoreError::Stale {

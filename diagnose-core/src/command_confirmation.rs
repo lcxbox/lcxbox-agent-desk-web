@@ -1063,6 +1063,7 @@ impl CommandConfirmation {
                 request
                     .items
                     .iter()
+                    .filter(move |item| session.permission_item_approved(request, &item.item_id))
                     .map(move |item| (request.request_id.as_str(), item))
             })
             .filter(|(_, item)| {

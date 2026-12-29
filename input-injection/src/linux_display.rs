@@ -1,9 +1,7 @@
 //! Shared Linux X11 display backend.
 //!
-//! Centralizes the X11 / RandR / DPMS plumbing used by two callers:
-//! - `host_control::linux_host_control` for `change_display_settings`
-//!   and `control_monitor_power`.
-//! - `display_watcher::linux` for the RandR display-change watcher.
+//! Centralizes the X11 / RandR / DPMS plumbing used by `display_watcher::linux`
+//! and exposed as helpers.
 //!
 //! ## Index alignment with the capture engine
 //!

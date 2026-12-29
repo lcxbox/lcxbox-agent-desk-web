@@ -150,10 +150,10 @@ export function AgentPermissionRequest({ request, canDecide, disabled = false, b
             onApprove={(carrierId) => onDecide(request, [{
                 itemId: interactiveItem.itemId,
                 decision: 'approve',
-                resource_scope: interactiveItem.resourceScope,
-                operation_scope: interactiveItem.operationScope,
-                export_destinations: [],
-                max_uses: 1,
+                resourceScope: interactiveItem.resourceScope,
+                operationScope: interactiveItem.operationScope,
+                exportDestinations: [],
+                maxUses: 1,
             }], carrierId)} />
     ) : request.state === 'pending' && (
         <p className="text-xs text-muted-foreground">{t('pages.aiAgent.interactiveCommand.unsupportedHere')}</p>

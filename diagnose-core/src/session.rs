@@ -93,11 +93,6 @@ impl WorkKind {
 }
 
 /// Generic identity of one dispatched durable action.
-///
-/// New JSON always carries `action_request_id` and `work_kind`. For `agent_exec`
-/// it additionally writes the legacy `exec_request_id`, allowing an older manager
-/// to read a session written during a rolling deployment. New readers accept the
-/// old exec-only shape and upgrade it in memory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionIdentity {
     pub work_id: i64,
@@ -136,20 +131,14 @@ struct ActionIdentityRef<'a> {
     action_request_id: &'a str,
     execution_id: &'a str,
     work_kind: WorkKind,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    exec_request_id: Option<&'a str>,
 }
 
 #[derive(Deserialize)]
 struct ActionIdentityOwned {
     work_id: i64,
-    #[serde(default)]
-    action_request_id: Option<String>,
+    action_request_id: String,
     execution_id: String,
-    #[serde(default)]
     work_kind: WorkKind,
-    #[serde(default)]
-    exec_request_id: Option<String>,
 }
 
 impl Serialize for ActionIdentity {
@@ -159,8 +148,6 @@ impl Serialize for ActionIdentity {
             action_request_id: &self.action_request_id,
             execution_id: &self.execution_id,
             work_kind: self.kind,
-            exec_request_id: (self.kind == WorkKind::AgentExec)
-                .then_some(self.action_request_id.as_str()),
         }
         .serialize(serializer)
     }
@@ -169,23 +156,9 @@ impl Serialize for ActionIdentity {
 impl<'de> Deserialize<'de> for ActionIdentity {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let wire = ActionIdentityOwned::deserialize(deserializer)?;
-        let action_request_id = match (wire.action_request_id, wire.exec_request_id) {
-            (Some(action), Some(exec))
-                if wire.work_kind == WorkKind::AgentExec && action != exec =>
-            {
-                return Err(serde::de::Error::custom(
-                    "agent_exec action_request_id does not match exec_request_id",
-                ));
-            }
-            (Some(action), _) => action,
-            (None, Some(exec)) => exec,
-            (None, None) => {
-                return Err(serde::de::Error::missing_field("action_request_id"));
-            }
-        };
         Ok(Self {
             work_id: wire.work_id,
-            action_request_id,
+            action_request_id: wire.action_request_id,
             execution_id: wire.execution_id,
             kind: wire.work_kind,
         })
@@ -1625,8 +1598,8 @@ impl PersistedAgentSession {
         wire::encode_storage(self, version)
     }
 
-    /// Decode the persisted envelope with an explicit legacy-v0 upgrade. Unknown
-    /// versions fail closed instead of being partially interpreted by serde.
+    /// Decode the persisted envelope. Unknown versions fail closed instead of
+    /// being partially interpreted by serde.
     pub fn decode_json(input: &str) -> Result<Self, SessionDecodeError> {
         let session = Self::decode_boxed_json(input)?;
         Ok(*session)
@@ -2303,13 +2276,9 @@ impl PersistedAgentSession {
     /// work keeps that work's manual review.
     pub fn allows_delegated_review(&self) -> bool {
         self.trigger_origin.allows_delegated_review()
-            && self
-                .agent_role
-                .subagent()
-                .and_then(|identity| identity.issue_source.as_deref())
-                .is_none_or(|source| {
-                    source.work_kind == crate::issue_authority::IssueWorkKind::DeviceInvestigation
-                })
+            && self.agent_role.issue_source().is_none_or(|source| {
+                source.work_kind == crate::issue_authority::IssueWorkKind::DeviceInvestigation
+            })
     }
 
     /// Whether this conversation may use the no-review approval mode. It is
@@ -4375,6 +4344,45 @@ impl PersistedAgentSession {
             })
     }
 
+    /// Whether `item_id` in `request` is approved at the current input revision
+    /// and, when grouped, after its whole group was issued by decisions.
+    /// `PartiallyApproved` fails closed unless a matching decision record
+    /// explicitly approves `item_id`.
+    pub fn permission_item_approved(
+        &self,
+        request: &crate::dynamic_run::PermissionRequest,
+        item_id: &str,
+    ) -> bool {
+        use crate::dynamic_run::PermissionRequestState;
+        if request.input_revision != self.input_revision
+            || !request
+                .group
+                .as_ref()
+                .is_none_or(|group| self.permission_group_issued(&group.group_id))
+        {
+            return false;
+        }
+        let item_approved = self
+            .permission_decisions
+            .iter()
+            .rev()
+            .find(|decision| {
+                decision.request_id == request.request_id
+                    && decision.input_revision == request.input_revision
+            })
+            .map(|decision| {
+                decision
+                    .items
+                    .iter()
+                    .any(|item| item.item_id == item_id && item.approved)
+            });
+        match request.state {
+            PermissionRequestState::Approved => item_approved.unwrap_or(true),
+            PermissionRequestState::PartiallyApproved => item_approved.unwrap_or(false),
+            _ => false,
+        }
+    }
+
     /// Whether the request `request_id` may resume now: it has no group, or
     /// its group is settled.
     pub fn permission_request_group_settled(&self, request_id: &str) -> bool {
@@ -4655,12 +4663,14 @@ impl PersistedAgentSession {
                 run_mode,
             } => {
                 if unclosed.iter().any(|call_id| call_id == &tool_call_id) {
-                    self.insert_call_result(crate::chat::ChatMessage::background_task_running(
+                    let message = crate::chat::ChatMessage::background_task_running(
                         recovery_message_id(&tool_call_id),
                         &tool_call_id,
                         &action.action_request_id,
                         run_mode,
-                    ));
+                    );
+                    let message = self.label_recovery_message(&tool_call_id, message);
+                    self.insert_call_result(message);
                     self.execution_state
                         .insert(ExecutionState::Executing { action, run_mode });
                 } else {
@@ -4703,6 +4713,40 @@ impl PersistedAgentSession {
 }
 
 impl PersistedAgentSession {
+    /// Attach an `InterruptedCallRecovery` envelope when the issuing assistant
+    /// message carries a data envelope (leaving legacy unlabeled sessions untouched).
+    fn label_recovery_message(
+        &self,
+        call_id: &str,
+        message: crate::chat::ChatMessage,
+    ) -> crate::chat::ChatMessage {
+        let Some(parent) = self
+            .conversation
+            .iter()
+            .rev()
+            .find(|m| {
+                m.role == ChatRole::Assistant && m.tool_calls.iter().any(|call| call.id == call_id)
+            })
+            .and_then(|m| m.data_envelope.as_ref())
+        else {
+            return message;
+        };
+        let content = crate::model_content::ModelContent::server_text(message.text.clone());
+        message
+            .clone()
+            .with_content(
+                &content,
+                crate::model_content::Labelling {
+                    issuing: Some(parent),
+                    call_id,
+                    source:
+                        crate::model_message_labels::ServerResultSource::InterruptedCallRecovery,
+                    request_only: false,
+                },
+            )
+            .unwrap_or(message)
+    }
+
     /// The assistant message that issued tool call `call_id`: the latest one
     /// carrying it.
     pub fn issuing_message_id(&self, call_id: &str) -> Option<&str> {
@@ -4763,8 +4807,9 @@ impl PersistedAgentSession {
                 == Some(record.issuing_message_id.as_str())
     }
 
-    /// Label only the runtime's exact interrupted-call placeholders. Never
-    /// assign export authority to arbitrary unlabeled historical content.
+    /// Label only the runtime's exact interrupted-call placeholders and provable
+    /// background-task running recovery receipts. Never assign export authority
+    /// to arbitrary unlabeled historical content.
     pub fn repair_recovery_result_labels(
         &mut self,
     ) -> Result<bool, desk_agent_protocol::AgentError> {
@@ -4777,13 +4822,32 @@ impl PersistedAgentSession {
             if message.role != crate::chat::ChatRole::Tool
                 || message.data_envelope.is_some()
                 || message.message_id != recovery_message_id(call_id)
-                || !matches!(
-                    message.text.as_str(),
-                    RECOVER_NOT_EXECUTED | RECOVER_OUTCOME_UNKNOWN | RECOVER_INTERRUPTED
-                )
             {
                 continue;
             }
+            let content = if let Some(text) = match message.text.as_str() {
+                RECOVER_NOT_EXECUTED => Some(RECOVER_NOT_EXECUTED),
+                RECOVER_OUTCOME_UNKNOWN => Some(RECOVER_OUTCOME_UNKNOWN),
+                RECOVER_INTERRUPTED => Some(RECOVER_INTERRUPTED),
+                _ => None,
+            } {
+                crate::model_content::ModelContent::constant(text)
+            } else if let Some(bg_id) = message.background_task_id.as_deref()
+                && (message.text
+                    == crate::chat::background_task_running_result(
+                        bg_id,
+                        desk_agent_protocol::exec::ExecRunMode::Foreground,
+                    )
+                    || message.text
+                        == crate::chat::background_task_running_result(
+                            bg_id,
+                            desk_agent_protocol::exec::ExecRunMode::Background,
+                        ))
+            {
+                crate::model_content::ModelContent::server_text(message.text.clone())
+            } else {
+                continue;
+            };
             let parent = self.conversation[..index]
                 .iter()
                 .rev()
@@ -4792,14 +4856,8 @@ impl PersistedAgentSession {
                         && parent.tool_calls.iter().any(|call| call.id == call_id)
                 })
                 .and_then(|parent| parent.data_envelope.as_ref());
-            // The text is one of the fixed recovery placeholders matched above.
-            let text = match message.text.as_str() {
-                RECOVER_NOT_EXECUTED => RECOVER_NOT_EXECUTED,
-                RECOVER_OUTCOME_UNKNOWN => RECOVER_OUTCOME_UNKNOWN,
-                _ => RECOVER_INTERRUPTED,
-            };
             let labelled = message.clone().with_content(
-                &crate::model_content::ModelContent::constant(text),
+                &content,
                 crate::model_content::Labelling {
                     issuing: parent,
                     call_id,
@@ -5321,9 +5379,53 @@ mod tests {
         assert_eq!(receipt.text, original_text);
         assert_eq!(
             receipt.data_envelope.as_ref().unwrap().allowed_destinations,
-            vec![destination]
+            vec![destination.clone()]
         );
         assert!(!s.repair_recovery_result_labels().unwrap());
+        // Provable BackgroundRunning recovery messages are labelled on creation
+        // and repaired when encountered unlabeled from history.
+        let mut bg_call = crate::model_message_labels::model_bound_user_message(
+            "bg-call-authority".into(),
+            "run".into(),
+            destination.clone(),
+        )
+        .unwrap();
+        bg_call.role = ChatRole::Assistant;
+        bg_call.tool_calls.push(ToolCallRef {
+            id: "bg-call".into(),
+            name: "run_command".into(),
+            arguments_json: "{}".into(),
+        });
+        let bg_bytes = crate::model_egress::message_content_bytes(&bg_call).unwrap();
+        bg_call.data_envelope = crate::model_message_labels::model_bound_user_message(
+            "bg-call-authority".into(),
+            String::from_utf8(bg_bytes).unwrap(),
+            destination.clone(),
+        )
+        .unwrap()
+        .data_envelope;
+        s.conversation.push(bg_call);
+        s.recover_session(
+            RecoveryVerdict::BackgroundRunning {
+                tool_call_id: "bg-call".into(),
+                action: ActionIdentity::new(1, "bg-task-1", "exec-1", WorkKind::AgentExec),
+                run_mode: desk_agent_protocol::exec::ExecRunMode::Background,
+            },
+            "now",
+        );
+        assert!(s.conversation.last().unwrap().data_envelope.is_some());
+        s.conversation.last_mut().unwrap().data_envelope = None;
+        assert!(s.repair_recovery_result_labels().unwrap());
+        assert_eq!(
+            s.conversation
+                .last()
+                .unwrap()
+                .data_envelope
+                .as_ref()
+                .unwrap()
+                .allowed_destinations,
+            vec![destination]
+        );
         let mut injected =
             ChatMessage::tool_result("recover-call", "call", "executed successfully");
         injected.message_id = "recover-call".into();
@@ -6960,24 +7062,25 @@ mod tests {
     }
 
     #[test]
-    fn execution_state_upgrades_legacy_exec_identity_and_dual_writes_it() {
+    fn execution_state_uses_canonical_action_identity_without_exec_dual_write() {
         let old = serde_json::json!({
             "kind": "executing",
             "work_id": 7,
             "execution_id": "generation-1",
             "exec_request_id": "exec_7"
         });
-        let state: ExecutionState = serde_json::from_value(old).unwrap();
-        let ExecutionState::Executing { action, .. } = &state else {
-            panic!("expected executing state");
-        };
-        assert_eq!(action.kind, WorkKind::AgentExec);
-        assert_eq!(action.action_request_id, "exec_7");
+        assert!(serde_json::from_value::<ExecutionState>(old).is_err());
 
-        let encoded = serde_json::to_value(state).unwrap();
+        let state = ExecutionState::Executing {
+            action: ActionIdentity::agent_exec(7, "exec_7", "generation-1"),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+        };
+        let encoded = serde_json::to_value(&state).unwrap();
         assert_eq!(encoded["action_request_id"], "exec_7");
-        assert_eq!(encoded["exec_request_id"], "exec_7");
+        assert!(encoded.get("exec_request_id").is_none());
         assert_eq!(encoded["work_kind"], "agent_exec");
+        let decoded: ExecutionState = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, state);
     }
 
     #[test]
@@ -6995,19 +7098,6 @@ mod tests {
         assert_eq!(encoded["action_request_id"], "action_windows_1");
         assert_eq!(encoded["work_kind"], "computer_action");
         assert!(encoded.get("exec_request_id").is_none());
-    }
-
-    #[test]
-    fn mismatched_exec_compatibility_correlations_fail_closed() {
-        let value = serde_json::json!({
-            "kind": "executing",
-            "work_id": 7,
-            "execution_id": "generation-1",
-            "work_kind": "agent_exec",
-            "action_request_id": "exec_new",
-            "exec_request_id": "exec_old"
-        });
-        assert!(serde_json::from_value::<ExecutionState>(value).is_err());
     }
 
     #[test]

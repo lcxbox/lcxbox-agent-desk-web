@@ -204,6 +204,8 @@ async fn real_handler_scopes_enumeration_and_rechecks_live_grants() {
     let data = response.get_raw_data().as_ref().unwrap();
     assert!(data["connection_map"].get("a").is_some());
     assert_eq!(data["connection_map"].as_object().unwrap().len(), 1);
+    assert_eq!(data["connection_map"]["a"]["requester_is_owner"], false);
+    assert!(!map.read().await["a"].model.requester_is_owner);
     assert!(
         !serde_json::to_string(data)
             .unwrap()
@@ -214,6 +216,10 @@ async fn real_handler_scopes_enumeration_and_rechecks_live_grants() {
     let response = fetch(&mut browser, &mut body).await;
     let data = response.get_raw_data().as_ref().unwrap();
     assert_eq!(data["connection_map"].as_object().unwrap().len(), 2);
+    assert_eq!(data["connection_map"]["a"]["requester_is_owner"], true);
+    assert_eq!(data["connection_map"]["b"]["requester_is_owner"], true);
+    assert!(!map.read().await["a"].model.requester_is_owner);
+    assert!(!map.read().await["b"].model.requester_is_owner);
     assert!(
         !serde_json::to_string(data)
             .unwrap()

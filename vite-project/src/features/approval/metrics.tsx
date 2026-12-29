@@ -17,9 +17,15 @@ export function ApprovalMetricsPanel({ load, range, identity, enabled, autoRefre
     const client = useQueryClient();
     const [filters, setFilters] = useState<GetApprovalMetricsOverviewQueryParams>({ granularity: 'hour' });
     const [blocked, setBlocked] = useState(false);
+    const [visible, setVisible] = useState(() => !document.hidden);
+    useEffect(() => {
+        const onVisibility = () => setVisible(!document.hidden);
+        document.addEventListener('visibilitychange', onVisibility);
+        return () => document.removeEventListener('visibilitychange', onVisibility);
+    }, []);
     const key = ['approval-platform', location.origin, identity];
     const params = { ...filters, ...range };
-    const query = useQuery({ queryKey: [...key, params], queryFn: ({ signal }) => load(params, signal), enabled: enabled && !blocked, retry: false, gcTime: 0, refetchInterval: autoRefresh && !document.hidden ? 15000 : false });
+    const query = useQuery({ queryKey: [...key, params], queryFn: ({ signal }) => load(params, signal), enabled: enabled && !blocked, retry: false, gcTime: 0, refetchInterval: autoRefresh && visible ? 15000 : false });
     const accessFailed = approvalAccessError(query.error);
     useEffect(() => { setBlocked(false); return () => { void client.cancelQueries({ queryKey: key }); client.removeQueries({ queryKey: key }); }; }, [client, identity]);
     useEffect(() => { if (accessFailed) { setBlocked(true); void client.cancelQueries({ queryKey: key }); client.removeQueries({ queryKey: key }); } }, [accessFailed, client, identity]);

@@ -201,7 +201,7 @@ mod tests {
         use ActionClass::*;
         assert!(!receipts_settled([].into_iter()));
         assert!(receipts_settled([Succeeded, Failed].into_iter()));
-        for other in [Withdrawn, LegacyClosed, OutcomeUnknown, Dispatching, Open] {
+        for other in [Withdrawn, OutcomeUnknown, Dispatching, Open] {
             assert!(
                 !receipts_settled([Succeeded, other].into_iter()),
                 "{other:?}"

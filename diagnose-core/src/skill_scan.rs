@@ -79,11 +79,15 @@ pub fn plan(files: &[ScanFile]) -> (Vec<ScanBatch>, Vec<String>) {
                 });
                 first_line += lines;
             }
-            // A single overlong line is cut to the batch size.
+            // A single overlong line is cut to the batch size; mark the file unscanned
+            // so summarize() cannot report Clean for truncated content.
             let take = line.len().min(BATCH_BYTES - 1024);
             let mut end = take;
             while !line.is_char_boundary(end) {
                 end -= 1;
+            }
+            if end < line.len() && !unscanned.contains(&file.path) {
+                unscanned.push(file.path.clone());
             }
             chunk.push_str(&line[..end]);
         }
@@ -330,5 +334,17 @@ mod tests {
                 std::slice::from_ref(&destination)
             );
         }
+    }
+
+    #[test]
+    fn overlong_single_line_marks_file_unscanned() {
+        let long_line = "x".repeat(BATCH_BYTES + 200);
+        let (batches, unscanned) = plan(&[file("big.txt", &long_line)]);
+        assert!(!batches.is_empty());
+        assert_eq!(unscanned, vec!["big.txt".to_string()]);
+        assert_eq!(
+            summarize(vec![Ok(vec![])], unscanned).verdict,
+            SkillScanVerdict::Failed
+        );
     }
 }

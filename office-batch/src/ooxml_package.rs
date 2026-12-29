@@ -53,6 +53,126 @@ impl ParseBudget {
 /// OOXML parts are XML 1.0 documents.
 pub(crate) const XML_VERSION: quick_xml::XmlVersion = quick_xml::XmlVersion::Implicit1_0;
 
+const CONTENT_TYPES_NS: &[u8] = b"http://schemas.openxmlformats.org/package/2006/content-types";
+
+pub(crate) struct ContentTypesIndex {
+    defaults: BTreeMap<String, String>,
+    overrides: BTreeMap<String, String>,
+}
+
+impl ContentTypesIndex {
+    pub(crate) fn content_type_for(&self, part_name: &str) -> Option<&str> {
+        let override_key = format!("/{part_name}").to_ascii_lowercase();
+        if let Some(mime) = self.overrides.get(&override_key) {
+            return Some(mime.as_str());
+        }
+        let ext = part_name
+            .rsplit_once('.')
+            .map(|(_, ext)| ext.to_ascii_lowercase())?;
+        self.defaults.get(&ext).map(String::as_str)
+    }
+
+    pub(crate) fn is_xml_part(&self, part_name: &str) -> bool {
+        let lower = part_name.to_ascii_lowercase();
+        lower.ends_with(".xml")
+            || lower.ends_with(".rels")
+            || is_xml_mime(self.content_type_for(part_name))
+    }
+}
+
+pub(crate) fn is_xml_mime(mime: Option<&str>) -> bool {
+    mime.is_some_and(|value| {
+        let lower = value.to_ascii_lowercase();
+        let base = lower.split(';').next().unwrap_or_default().trim();
+        matches!(base, "application/xml" | "text/xml") || base.ends_with("+xml")
+    })
+}
+
+pub(crate) fn parse_content_types(
+    content_types: &[u8],
+    require_namespace: bool,
+) -> PackageResult<ContentTypesIndex> {
+    let mut reader = quick_xml::NsReader::from_str(std::str::from_utf8(content_types)?);
+    reader.config_mut().expand_empty_elements = true;
+    let mut defaults = BTreeMap::new();
+    let mut overrides = BTreeMap::new();
+    let mut depth = 0usize;
+    loop {
+        use quick_xml::{events::Event, name::ResolveResult};
+        let (namespace, event) = reader.read_resolved_event()?;
+        match event {
+            Event::Start(element) => {
+                depth += 1;
+                let is_ct_ns = matches!(namespace, ResolveResult::Bound(ref ns) if ns.as_ref() == CONTENT_TYPES_NS);
+                let allowed_root_ns =
+                    is_ct_ns || (!require_namespace && matches!(namespace, ResolveResult::Unbound));
+                if depth == 1 {
+                    if !allowed_root_ns {
+                        return Err("wrong content-types namespace".into());
+                    }
+                    if element.local_name().as_ref() != b"Types" {
+                        return Err("wrong content-types root".into());
+                    }
+                } else {
+                    if !is_ct_ns {
+                        return Err("content-types entries require standard namespace".into());
+                    }
+                    if depth != 2 {
+                        return Err("nested content type".into());
+                    }
+                    let mut attrs = BTreeMap::new();
+                    for attribute in element.attributes() {
+                        let attribute = attribute?;
+                        attrs.insert(
+                            std::str::from_utf8(attribute.key.as_ref())?.to_owned(),
+                            attribute
+                                .decoded_and_normalized_value(XML_VERSION, reader.decoder())?
+                                .into_owned(),
+                        );
+                    }
+                    let mime = attrs
+                        .get("ContentType")
+                        .filter(|v| !v.is_empty())
+                        .ok_or("missing content type")?
+                        .clone();
+                    match element.local_name().as_ref() {
+                        b"Default" => {
+                            let extension = attrs
+                                .get("Extension")
+                                .filter(|v| !v.is_empty())
+                                .ok_or("missing extension")?
+                                .to_ascii_lowercase();
+                            if defaults.insert(extension, mime).is_some() {
+                                return Err("duplicate default content type".into());
+                            }
+                        }
+                        b"Override" => {
+                            let path = attrs
+                                .get("PartName")
+                                .filter(|v| !v.is_empty() && v.starts_with('/'))
+                                .ok_or("invalid part content type name")?
+                                .to_ascii_lowercase();
+                            if overrides.insert(path, mime).is_some() {
+                                return Err("duplicate override content type".into());
+                            }
+                        }
+                        _ => return Err("unknown content type entry".into()),
+                    }
+                }
+            }
+            Event::End(_) => {
+                depth = depth.checked_sub(1).ok_or("unmatched content type end")?;
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(ContentTypesIndex {
+        defaults,
+        overrides,
+    })
+}
+
 pub fn read(bytes: &[u8]) -> PackageResult<BTreeMap<String, Vec<u8>>> {
     if bytes.len() > MAX_ARCHIVE {
         return Err("OOXML archive exceeds limit".into());
@@ -101,13 +221,20 @@ pub fn read(bytes: &[u8]) -> PackageResult<BTreeMap<String, Vec<u8>>> {
         if data.len() > MAX_PART || total > MAX_EXPANDED {
             return Err("expanded OOXML exceeds limit".into());
         }
-        if folded.ends_with(".xml") || folded.ends_with(".rels") {
-            inspect_xml(&data, &mut budget)?;
-        }
         parts.insert(name, data);
     }
     if !parts.contains_key("[Content_Types].xml") || !parts.contains_key("_rels/.rels") {
         return Err("missing OOXML package metadata".into());
+    }
+    // Parse and validate [Content_Types].xml before inspecting payload parts so
+    // non-.xml parts declared as XML are always checked even when the manifest
+    // appears at the end of the archive.
+    inspect_xml(&parts["[Content_Types].xml"], &mut budget)?;
+    let content_types = parse_content_types(&parts["[Content_Types].xml"], false)?;
+    for (name, data) in &parts {
+        if name != "[Content_Types].xml" && content_types.is_xml_part(name) {
+            inspect_xml(data, &mut budget)?;
+        }
     }
     for name in parts
         .keys()
@@ -132,74 +259,9 @@ fn printer_settings(name: &str, content_types: &[u8]) -> PackageResult<bool> {
     if number.is_empty() || !number.bytes().all(|value| value.is_ascii_digit()) {
         return Ok(false);
     }
-    let mut reader = quick_xml::NsReader::from_str(std::str::from_utf8(content_types)?);
-    reader.config_mut().expand_empty_elements = true;
-    let mut defaults = BTreeMap::new();
-    let mut overrides = BTreeMap::new();
-    let mut depth = 0;
-    loop {
-        use quick_xml::{events::Event, name::ResolveResult};
-        let (namespace, event) = reader.read_resolved_event()?;
-        match event {
-            Event::Start(element) => {
-                depth += 1;
-                if !matches!(namespace, ResolveResult::Bound(ref ns) if ns.as_ref() == b"http://schemas.openxmlformats.org/package/2006/content-types")
-                {
-                    return Err("wrong content-types namespace".into());
-                }
-                if depth == 1 {
-                    if element.local_name().as_ref() != b"Types" {
-                        return Err("wrong content-types root".into());
-                    }
-                } else {
-                    if depth != 2 {
-                        return Err("nested content type".into());
-                    }
-                    let mut attrs = BTreeMap::new();
-                    for attribute in element.attributes() {
-                        let attribute = attribute?;
-                        attrs.insert(
-                            std::str::from_utf8(attribute.key.as_ref())?.to_owned(),
-                            attribute
-                                .decoded_and_normalized_value(XML_VERSION, reader.decoder())?
-                                .into_owned(),
-                        );
-                    }
-                    let mime = attrs
-                        .get("ContentType")
-                        .ok_or("missing content type")?
-                        .clone();
-                    match element.local_name().as_ref() {
-                        b"Default" => {
-                            let extension = attrs
-                                .get("Extension")
-                                .ok_or("missing extension")?
-                                .to_ascii_lowercase();
-                            if defaults.insert(extension, mime).is_some() {
-                                return Err("duplicate default content type".into());
-                            }
-                        }
-                        b"Override" => {
-                            let path = attrs
-                                .get("PartName")
-                                .ok_or("missing part name")?
-                                .to_ascii_lowercase();
-                            if overrides.insert(path, mime).is_some() {
-                                return Err("duplicate override content type".into());
-                            }
-                        }
-                        _ => return Err("unknown content type entry".into()),
-                    }
-                }
-            }
-            Event::End(_) => depth -= 1,
-            Event::Eof => break,
-            _ => {}
-        }
-    }
-    Ok(overrides
-        .get(&format!("/{name}").to_ascii_lowercase())
-        .or_else(|| defaults.get("bin"))
+    let index = parse_content_types(content_types, true)?;
+    Ok(index
+        .content_type_for(name)
         .is_some_and(|value| value == MIME))
 }
 
@@ -451,5 +513,27 @@ mod tests {
         ] {
             assert!(read(&package("ppt/part.xml", xml.as_bytes())).is_err());
         }
+    }
+
+    #[test]
+    fn inspects_non_xml_part_declared_as_xml_even_when_manifest_is_last() {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        // Place the disguised XML part BEFORE [Content_Types].xml in the archive.
+        let types = br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/xl/worksheets/sheet1.part" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#;
+        for (part, bytes) in [
+            (
+                "xl/worksheets/sheet1.part",
+                b"<!DOCTYPE x SYSTEM 'https://example.invalid/a'><x/>".as_slice(),
+            ),
+            ("_rels/.rels", b"<Relationships/>".as_slice()),
+            ("[Content_Types].xml", types.as_slice()),
+        ] {
+            writer
+                .start_file(part, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        let archive = writer.finish().unwrap().into_inner();
+        assert!(read(&archive).is_err());
     }
 }

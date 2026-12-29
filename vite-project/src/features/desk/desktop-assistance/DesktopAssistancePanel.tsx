@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Eye, Mic, MicOff, Square, Volume2, VolumeX } from 'lucide-react';
+import { Eye, Mic, MicOff, Send, Square, Volume2, VolumeX, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
@@ -16,6 +16,15 @@ import {
     type DesktopAssistanceSessionView,
     type DesktopAssistanceTrigger,
 } from './api';
+import {
+    computeAskOnceLocalTtlMs,
+    generationMatches,
+    stripSecretPlaceholders,
+    type CaptureGeneration,
+    type DesktopAssistanceAnnotation,
+    type DesktopAssistanceHandoffProposal,
+    type IncomingAgentHandoff,
+} from './annotation-state';
 import { RemoteFrameMonitor } from './frame-capture';
 import { ResumablePauseController } from './resumable-pause';
 import { DesktopDictationController, DesktopTtsPlayer } from './voice';
@@ -23,39 +32,62 @@ import { DesktopDictationController, DesktopTtsPlayer } from './voice';
 type PanelProps = {
     active: boolean;
     deviceId: string;
+    accountKey?: string;
     controllerConnectionId: string | null;
     connectionEpoch: string | null;
+    captureTargetKey?: string | null;
     videoRef: React.RefObject<HTMLVideoElement | null>;
     remoteStream: MediaStream | null;
     isConnected: boolean;
     isRtcConnected: boolean;
     remoteMicActive: boolean;
     orgId?: number;
+    onAnnotationsChange?: (annotations: DesktopAssistanceAnnotation[]) => void;
+    onHandOffToAgent?: (handoff: IncomingAgentHandoff) => void;
+    onStopFailed?: (message: string) => void;
 };
 
 type AnswerEntry = {
     id: string;
     prompt: string;
     answer: string;
+    annotations: DesktopAssistanceAnnotation[];
+    handoffProposal: DesktopAssistanceHandoffProposal | null;
+};
+
+type HandoffPreviewState = {
+    answerId: string;
+    originalQuestion: string;
+    draftText: string;
+    isAiProposal: boolean;
+    targetHint: string | null;
 };
 
 export function DesktopAssistancePanel({
     active,
     deviceId,
+    accountKey = '',
     controllerConnectionId,
     connectionEpoch,
+    captureTargetKey = null,
     videoRef,
     remoteStream,
     isConnected,
     isRtcConnected,
     remoteMicActive,
     orgId,
+    onAnnotationsChange,
+    onHandOffToAgent,
+    onStopFailed,
 }: PanelProps) {
     const { t } = useTranslation();
     const [caps, setCaps] = useState<DesktopAssistanceCapabilities | null>(null);
     const [prompt, setPrompt] = useState('');
     const [session, setSession] = useState<DesktopAssistanceSessionView | null>(null);
     const [answers, setAnswers] = useState<AnswerEntry[]>([]);
+    const [annotationsOn, setAnnotationsOn] = useState(true);
+    const [hasAnnotations, setHasAnnotations] = useState(false);
+    const [handoffPreview, setHandoffPreview] = useState<HandoffPreviewState | null>(null);
     const [dictationOn, setDictationOn] = useState(false);
     const [ttsOn, setTtsOn] = useState(false);
     const [turnTaking, setTurnTaking] = useState(false);
@@ -89,6 +121,13 @@ export function DesktopAssistancePanel({
     const resumablePauseCtrlRef = useRef(new ResumablePauseController());
     const pauseSeqRef = useRef(0);
     const autoFollowUpAckRef = useRef(false);
+    const annotationsOnRef = useRef(true);
+    const contentDriftSeqRef = useRef(0);
+    const activeGenRef = useRef<CaptureGeneration | null>(null);
+    const watcherMonitorRef = useRef<RemoteFrameMonitor | null>(null);
+    const askOnceWatcherTimerRef = useRef<number | null>(null);
+    const onAnnotationsChangeRef = useRef(onAnnotationsChange);
+    const onStopFailedRef = useRef(onStopFailed);
 
     sessionRef.current = session;
     ttsOnRef.current = ttsOn;
@@ -96,6 +135,21 @@ export function DesktopAssistancePanel({
     turnTakingRef.current = turnTaking;
     resumablePauseRef.current = resumablePause;
     autoFollowUpAckRef.current = autoFollowUpAck;
+    annotationsOnRef.current = annotationsOn;
+    onAnnotationsChangeRef.current = onAnnotationsChange;
+    onStopFailedRef.current = onStopFailed;
+
+    const clearAnnotations = useCallback(() => {
+        activeGenRef.current = null;
+        if (askOnceWatcherTimerRef.current !== null) {
+            window.clearTimeout(askOnceWatcherTimerRef.current);
+            askOnceWatcherTimerRef.current = null;
+        }
+        watcherMonitorRef.current?.detach();
+        watcherMonitorRef.current = null;
+        setHasAnnotations(false);
+        onAnnotationsChangeRef.current?.([]);
+    }, []);
 
     const clearChangeFlushTimer = useCallback(() => {
         if (changeFlushTimerRef.current !== null) {
@@ -104,7 +158,10 @@ export function DesktopAssistancePanel({
         }
     }, []);
 
-    const teardown = useCallback((reason?: string, opts?: { keepPlayback?: boolean }) => {
+    const teardown = useCallback((
+        reason?: string,
+        opts?: { keepPlayback?: boolean; keepAnnotationsForWatcher?: boolean },
+    ) => {
         startSeqRef.current += 1;
         if (renewTimerRef.current !== null) {
             window.clearInterval(renewTimerRef.current);
@@ -116,6 +173,9 @@ export function DesktopAssistancePanel({
         }
         clearChangeFlushTimer();
         monitorRef.current?.detach();
+        if (!opts?.keepAnnotationsForWatcher) {
+            clearAnnotations();
+        }
         dictationRef.current?.stop();
         dictationRef.current = null;
         if (!opts?.keepPlayback || resumablePauseCtrlRef.current.isPaused) {
@@ -137,9 +197,13 @@ export function DesktopAssistancePanel({
         setSession(null);
         setRemainingSecs(0);
         if (current?.status === 'active') {
-            void stopObservation(current.observation_id, reason).catch(() => {});
+            void stopObservation(current.observation_id, reason).catch(() => {
+                const msg = t('pages.desktopAssist.handoffStopFailed');
+                setError(msg);
+                onStopFailedRef.current?.(msg);
+            });
         }
-    }, [clearChangeFlushTimer]);
+    }, [clearAnnotations, clearChangeFlushTimer, t]);
 
     // Load capabilities when the tab becomes active.
     useEffect(() => {
@@ -169,6 +233,17 @@ export function DesktopAssistancePanel({
             document.removeEventListener('visibilitychange', onVisibility);
         };
     }, [active, isConnected, isRtcConnected, connectionEpoch, controllerConnectionId, orgId, teardown]);
+
+    // Clear annotations immediately on capture target / toggle changes.
+    useEffect(() => {
+        if (activeGenRef.current && activeGenRef.current.captureTargetKey !== (captureTargetKey ?? deviceId)) {
+            clearAnnotations();
+        }
+    }, [captureTargetKey, deviceId, clearAnnotations]);
+
+    useEffect(() => {
+        if (!annotationsOn) clearAnnotations();
+    }, [annotationsOn, clearAnnotations]);
 
     useEffect(() => () => teardown('unmount'), [teardown]);
 
@@ -215,6 +290,22 @@ export function DesktopAssistancePanel({
             setError(t('pages.desktopAssist.noVideoFrame'));
             return;
         }
+        // Clear previous annotations before issuing a new round.
+        clearAnnotations();
+        const requestAnnotations = annotationsOnRef.current && Boolean(caps?.annotations_supported);
+        const capturedGen: CaptureGeneration = {
+            observationId: current.observation_id,
+            inputVersion: inputVersionRef.current,
+            frameSeq: frameSeqRef.current + 1,
+            videoTrackId: captured.videoTrackId,
+            connectionEpoch,
+            captureTargetKey: captureTargetKey ?? deviceId,
+            rawVideoWidth: captured.rawVideoWidth,
+            rawVideoHeight: captured.rawVideoHeight,
+            orientation: 0,
+        };
+        const capturedDriftSeq = contentDriftSeqRef.current;
+
         inFlightRef.current = true;
         if (trigger === 'change') {
             pendingChangeRef.current = false;
@@ -238,16 +329,59 @@ export function DesktopAssistancePanel({
                 image_base64_jpeg: captured.base64,
                 width: captured.width,
                 height: captured.height,
+                include_annotations: requestAnnotations,
             });
             if (sessionRef.current?.observation_id !== current.observation_id) return;
+            const safeAnnotations = resp.annotations ?? [];
+            const safeProposal = resp.handoff_proposal
+                ? {
+                    ...resp.handoff_proposal,
+                    summary: stripSecretPlaceholders(resp.handoff_proposal.summary),
+                    instruction: stripSecretPlaceholders(resp.handoff_proposal.instruction),
+                    target_hint: resp.handoff_proposal.target_hint
+                        ? stripSecretPlaceholders(resp.handoff_proposal.target_hint)
+                        : null,
+                }
+                : null;
             setAnswers(prev => [
                 {
                     id: resp.answer_id,
                     prompt: opts?.promptOverride ?? current.prompt,
                     answer: resp.answer_text,
+                    annotations: safeAnnotations,
+                    handoffProposal: safeProposal,
                 },
                 ...prev.slice(0, 19),
             ]);
+
+            // Apply annotations ONLY if captureGeneration and local luma state have not drifted during inference.
+            const liveDims = monitorRef.current?.getRawDimensions();
+            const liveTrackId = monitorRef.current?.getVideoTrackId();
+            const genStillValid = Boolean(
+                annotationsOnRef.current
+                && safeAnnotations.length > 0
+                && contentDriftSeqRef.current === capturedDriftSeq
+                && liveDims
+                && liveTrackId
+                && generationMatches(capturedGen, {
+                    observationId: sessionRef.current.observation_id,
+                    inputVersion: inputVersionRef.current,
+                    videoTrackId: liveTrackId,
+                    connectionEpoch,
+                    captureTargetKey: captureTargetKey ?? deviceId,
+                    rawVideoWidth: liveDims.width,
+                    rawVideoHeight: liveDims.height,
+                    orientation: 0,
+                }),
+            );
+            if (genStillValid) {
+                activeGenRef.current = capturedGen;
+                setHasAnnotations(true);
+                onAnnotationsChangeRef.current?.(safeAnnotations);
+            } else {
+                clearAnnotations();
+            }
+
             const updated: DesktopAssistanceSessionView = {
                 ...current,
                 remaining_images: resp.remaining_images,
@@ -274,7 +408,25 @@ export function DesktopAssistancePanel({
             }
             if (resp.completed) {
                 completedSession = true;
-                teardown('completed', { keepPlayback: ttsOnRef.current && resp.tts_available });
+                const localTtlMs = computeAskOnceLocalTtlMs(current.expires_at_unix_ms, Date.now());
+                const keepWatcher = genStillValid && localTtlMs > 0 && Boolean(videoRef.current && remoteStream);
+                teardown('completed', {
+                    keepPlayback: ttsOnRef.current && resp.tts_available,
+                    keepAnnotationsForWatcher: keepWatcher,
+                });
+                if (keepWatcher && videoRef.current && remoteStream) {
+                    const watcher = new RemoteFrameMonitor();
+                    const attached = watcher.attach(videoRef.current, remoteStream, {
+                        onChange: () => clearAnnotations(),
+                        onTrackLost: () => clearAnnotations(),
+                    });
+                    if (attached) {
+                        watcherMonitorRef.current = watcher;
+                        askOnceWatcherTimerRef.current = window.setTimeout(clearAnnotations, localTtlMs);
+                    } else {
+                        clearAnnotations();
+                    }
+                }
             }
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err));
@@ -310,7 +462,7 @@ export function DesktopAssistancePanel({
             }
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [caps?.min_image_interval_secs, clearChangeFlushTimer, connectionEpoch, controllerConnectionId, t, teardown]);
+    }, [caps?.annotations_supported, caps?.min_image_interval_secs, captureTargetKey, clearAnnotations, clearChangeFlushTimer, connectionEpoch, controllerConnectionId, deviceId, remoteStream, t, teardown, videoRef]);
 
     const flushPendingChange = useCallback(() => {
         const cur = sessionRef.current;
@@ -556,6 +708,9 @@ export function DesktopAssistancePanel({
             monitorRef.current = monitor;
             const attached = monitor.attach(videoRef.current, remoteStream, {
                 onChange: () => {
+                    // Decouple drift invalidation from `inFlight` and the 5s upload throttle.
+                    contentDriftSeqRef.current += 1;
+                    clearAnnotations();
                     const cur = sessionRef.current;
                     if (!cur || cur.status !== 'active' || cur.mode !== 'continuous_observe') return;
                     void sendFrame(cur, 'change');
@@ -765,6 +920,26 @@ export function DesktopAssistancePanel({
                         )}
                     </>
                 )}
+                <label className="flex items-center gap-1.5">
+                    <span>{t('pages.desktopAssist.annotations')}</span>
+                    <Switch
+                        checked={annotationsOn}
+                        disabled={!caps?.annotations_supported}
+                        onCheckedChange={(checked) => setAnnotationsOn(checked)}
+                    />
+                </label>
+                {hasAnnotations && (
+                    <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-6 px-2 text-xs"
+                        onClick={clearAnnotations}
+                    >
+                        <X className="mr-1 h-3 w-3" />
+                        {t('pages.desktopAssist.clearAnnotations')}
+                    </Button>
+                )}
                 {isPlaying && (
                     <Button
                         type="button"
@@ -778,11 +953,129 @@ export function DesktopAssistancePanel({
                 )}
             </div>
 
+            {handoffPreview && (
+                <div className="space-y-2 rounded-md border border-primary/40 bg-muted/40 p-2.5 text-xs">
+                    <div className="flex items-center justify-between font-medium">
+                        <span>{t('pages.desktopAssist.handoffTitle')}</span>
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-6 px-1.5"
+                            onClick={() => setHandoffPreview(null)}
+                        >
+                            <X className="h-3.5 w-3.5" />
+                        </Button>
+                    </div>
+                    <div className="rounded border bg-background/60 p-1.5">
+                        <div className="text-[11px] text-muted-foreground">
+                            {t('pages.desktopAssist.handoffOriginalQuestion')}
+                        </div>
+                        <div className="whitespace-pre-wrap">{handoffPreview.originalQuestion}</div>
+                    </div>
+                    <div className="space-y-1">
+                        <label className="block text-[11px] font-medium">
+                            {handoffPreview.isAiProposal
+                                ? t('pages.desktopAssist.handoffAiDraftLabel')
+                                : t('pages.desktopAssist.handoffUserDraftLabel')}
+                        </label>
+                        <Textarea
+                            value={handoffPreview.draftText}
+                            onChange={e => setHandoffPreview(prev => (prev ? { ...prev, draftText: e.target.value } : null))}
+                            rows={3}
+                            className="text-xs"
+                        />
+                    </div>
+                    {handoffPreview.targetHint && (
+                        <div className="rounded border bg-background/60 p-1.5">
+                            <div className="text-[11px] text-muted-foreground">
+                                {t('pages.desktopAssist.handoffTargetHintLabel')}
+                            </div>
+                            <div>{handoffPreview.targetHint}</div>
+                        </div>
+                    )}
+                    <p className="text-[11px] text-muted-foreground">
+                        {t('pages.desktopAssist.handoffPolicyNotice')}
+                    </p>
+                    <div className="flex items-center justify-end gap-2">
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setHandoffPreview(null)}
+                        >
+                            {t('pages.desktopAssist.handoffCancel')}
+                        </Button>
+                        <Button
+                            type="button"
+                            size="sm"
+                            disabled={!handoffPreview.draftText.trim() || !onHandOffToAgent}
+                            onClick={() => {
+                                const cleaned = handoffPreview.isAiProposal
+                                    ? stripSecretPlaceholders(handoffPreview.draftText)
+                                    : handoffPreview.draftText.trim();
+                                if (!cleaned) return;
+                                const handoffId = `da-handoff-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+                                setHandoffPreview(null);
+                                // Synchronously stop local capture, dictation, TTS, timers, and clear annotations before handing off.
+                                teardown('handoff');
+                                onHandOffToAgent?.({
+                                    handoffId,
+                                    accountKey,
+                                    orgId: null,
+                                    stableDeviceId: deviceId,
+                                    draftText: cleaned,
+                                });
+                            }}
+                        >
+                            <Send className="mr-1 h-3 w-3" />
+                            {t('pages.desktopAssist.handoffConfirm')}
+                        </Button>
+                    </div>
+                </div>
+            )}
+
             <div className="flex flex-1 flex-col gap-2 overflow-y-auto border-t pt-2">
                 {answers.map(item => (
-                    <div key={item.id} className="rounded-md border bg-card p-2 text-xs">
-                        <div className="mb-1 text-muted-foreground">{item.prompt}</div>
+                    <div key={item.id} className="space-y-1.5 rounded-md border bg-card p-2 text-xs">
+                        <div className="text-muted-foreground">{item.prompt}</div>
                         <div className="whitespace-pre-wrap">{item.answer}</div>
+                        {onHandOffToAgent && (
+                            <div className="flex flex-wrap gap-1.5 pt-1">
+                                {item.handoffProposal && (
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="secondary"
+                                        className="h-6 px-2 text-xs"
+                                        onClick={() => setHandoffPreview({
+                                            answerId: item.id,
+                                            originalQuestion: item.prompt,
+                                            draftText: stripSecretPlaceholders(item.handoffProposal!.instruction),
+                                            isAiProposal: true,
+                                            targetHint: item.handoffProposal!.target_hint ?? null,
+                                        })}
+                                    >
+                                        {t('pages.desktopAssist.previewHandoff')}
+                                    </Button>
+                                )}
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-6 px-2 text-xs"
+                                    onClick={() => setHandoffPreview({
+                                        answerId: item.id,
+                                        originalQuestion: item.prompt,
+                                        draftText: item.prompt,
+                                        isAiProposal: false,
+                                        targetHint: null,
+                                    })}
+                                >
+                                    {t('pages.desktopAssist.handOffToAgent')}
+                                </Button>
+                            </div>
+                        )}
                     </div>
                 ))}
             </div>

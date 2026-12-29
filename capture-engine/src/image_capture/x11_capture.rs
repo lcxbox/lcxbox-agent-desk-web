@@ -62,6 +62,7 @@ pub struct X11ImageCapture {
     primary_display_index: usize,
     shm_addr: *const u8,
     shm_id: Option<i32>,
+    shm_size: usize,
     seg: Option<u32>,
 }
 
@@ -114,10 +115,10 @@ impl ImageOutputEnumerator for X11ImageOutputEnumerator {
                 device_name: x11_device_name(idx),
                 display_device_name: None,
                 desktop_coordinates: DisplayRect {
-                    left: d.left as i32,
-                    top: d.top as i32,
-                    right: (d.left + d.width as i16) as i32,
-                    bottom: (d.top + d.height as i16) as i32,
+                    left: i32::from(d.left),
+                    top: i32::from(d.top),
+                    right: i32::from(d.left) + i32::from(d.width),
+                    bottom: i32::from(d.top) + i32::from(d.height),
                 },
                 attached_to_desktop: true,
                 rotation: 0,
@@ -157,10 +158,10 @@ impl ImageCapture for X11ImageCapture {
                 device_name: x11_device_name(index),
                 display_device_name: None,
                 desktop_coordinates: DisplayRect {
-                    left: d.left as i32,
-                    top: d.top as i32,
-                    right: (d.left + d.width as i16) as i32,
-                    bottom: (d.top + d.height as i16) as i32,
+                    left: i32::from(d.left),
+                    top: i32::from(d.top),
+                    right: i32::from(d.left) + i32::from(d.width),
+                    bottom: i32::from(d.top) + i32::from(d.height),
                 },
                 attached_to_desktop: true,
                 rotation: 0,
@@ -180,10 +181,34 @@ impl Drop for X11ImageCapture {
     fn drop(&mut self) {
         if let Some(seg) = self.seg {
             self.connection.shm_detach(seg).ok();
-            unsafe {
+        }
+        unsafe {
+            if !self.shm_addr.is_null() {
                 shmdt(self.shm_addr as _);
-                shmctl(self.shm_id.unwrap(), IPC_RMID, ptr::null_mut());
             }
+            if let Some(shm_id) = self.shm_id {
+                shmctl(shm_id, IPC_RMID, ptr::null_mut());
+            }
+        }
+    }
+}
+
+struct ShmGuard {
+    shm_id: i32,
+    shm_addr: *const u8,
+    disarmed: bool,
+}
+
+impl Drop for ShmGuard {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        unsafe {
+            if !self.shm_addr.is_null() {
+                shmdt(self.shm_addr as _);
+            }
+            shmctl(self.shm_id, IPC_RMID, ptr::null_mut());
         }
     }
 }
@@ -202,42 +227,61 @@ impl X11ImageCapture {
             ));
         }
 
-        let (seg, shm_id, shm_addr) = if connection
+        let mut shm_guard: Option<ShmGuard> = None;
+        let (seg, shm_id, shm_addr, shm_size) = if connection
             .extension_information(shm::X11_EXTENSION_NAME)?
             .is_some()
         {
-            (None, None, ptr::null())
-        } else {
             let screen = &connection.setup().roots[screen];
-
-            match connection.generate_id() {
-                Ok(seg) => unsafe {
-                    let shm_id = shmget(
-                        IPC_PRIVATE,
-                        (screen.width_in_pixels as usize * screen.height_in_pixels as usize) * 4,
-                        IPC_CREAT | 0o777,
-                    );
-
+            let seg_size = (screen.width_in_pixels as usize)
+                .checked_mul(screen.height_in_pixels as usize)
+                .and_then(|pixels| pixels.checked_mul(4));
+            match (connection.generate_id(), seg_size) {
+                (Ok(seg), Some(seg_size)) if seg_size > 0 => unsafe {
+                    let shm_id = shmget(IPC_PRIVATE, seg_size, IPC_CREAT | 0o600);
                     if shm_id < 0 {
-                        return Err(CaptureError::X11ConnectionError(ConnectionError::IoError(
-                            std::io::Error::last_os_error(),
-                        )));
+                        log::warn!(
+                            "X11 shmget failed ({}); falling back to standard capture",
+                            std::io::Error::last_os_error()
+                        );
+                        (None, None, ptr::null(), 0)
+                    } else {
+                        let mut guard = ShmGuard {
+                            shm_id,
+                            shm_addr: ptr::null(),
+                            disarmed: false,
+                        };
+                        let shm_addr = shmat(shm_id, ptr::null(), SHM_RDONLY);
+                        if (shm_addr as isize) < 0 {
+                            log::warn!(
+                                "X11 shmat failed ({}); falling back to standard capture",
+                                std::io::Error::last_os_error()
+                            );
+                            (None, None, ptr::null(), 0)
+                        } else {
+                            guard.shm_addr = shm_addr as *const u8;
+                            match connection.shm_attach(seg, shm_id as u32, false) {
+                                Ok(cookie) if cookie.check().is_ok() => {
+                                    // Keep the guard armed until `X11ImageCapture` is
+                                    // actually constructed so errors from `get_displays`
+                                    // or validation never leak the segment.
+                                    shm_guard = Some(guard);
+                                    (Some(seg), Some(shm_id), shm_addr as *const u8, seg_size)
+                                }
+                                Ok(_) | Err(_) => {
+                                    log::warn!(
+                                        "X11 shm_attach failed; falling back to standard capture"
+                                    );
+                                    (None, None, ptr::null(), 0)
+                                }
+                            }
+                        }
                     }
-
-                    let shm_addr = shmat(shm_id, ptr::null(), SHM_RDONLY);
-
-                    if (shm_addr as isize) < 0 {
-                        return Err(CaptureError::X11ConnectionError(ConnectionError::IoError(
-                            std::io::Error::last_os_error(),
-                        )));
-                    }
-
-                    connection.shm_attach(seg, shm_id as u32, false)?;
-
-                    (Some(seg), Some(shm_id), shm_addr as *const u8)
                 },
-                Err(_) => (None, None, ptr::null()),
+                _ => (None, None, ptr::null(), 0),
             }
+        } else {
+            (None, None, ptr::null(), 0)
         };
 
         let (primary_display_index, displays) = get_displays(&connection, screen)?;
@@ -273,6 +317,9 @@ impl X11ImageCapture {
                 );
             }
         };
+        if let Some(guard) = shm_guard.as_mut() {
+            guard.disarmed = true;
+        }
         Ok(X11ImageCapture {
             index,
             screen,
@@ -281,6 +328,7 @@ impl X11ImageCapture {
             connection,
             shm_addr,
             shm_id,
+            shm_size,
             seg,
         })
     }
@@ -352,8 +400,25 @@ impl X11ImageCapture {
             .reply_unchecked()?
             .ok_or(ConnectionError::UnknownError)?;
 
-        let data: &[u8] =
-            unsafe { std::slice::from_raw_parts(self.shm_addr as _, (reply.size * 4) as usize) };
+        let byte_len = reply.size as usize;
+        let expected_bytes = usize::from(display.width)
+            .checked_mul(usize::from(display.height))
+            .and_then(|pixels| pixels.checked_mul(4));
+        if self.shm_addr.is_null()
+            || byte_len > self.shm_size
+            || !expected_bytes.is_some_and(|expected| byte_len >= expected)
+        {
+            return Err(CaptureError::X11ConnectionError(ConnectionError::IoError(
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "X11 SHM reply size exceeds segment or does not cover display dimensions",
+                ),
+            )));
+        }
+
+        // SAFETY: `shm_addr` is mapped for `shm_size` bytes and `byte_len` is
+        // validated against both `shm_size` and the display's 32-bpp layout.
+        let data: &[u8] = unsafe { std::slice::from_raw_parts(self.shm_addr, byte_len) };
 
         let data = data.to_vec();
 

@@ -17,7 +17,8 @@ use desk_diagnose_core::session::{OwnerUploadRef, PersistedAgentSession};
 use desk_utils::error::DeskErrorCode;
 use sea_orm::sea_query::Query;
 use sea_orm::{
-    ColumnTrait, Condition, ConnectionTrait, DbErr, EntityTrait, PaginatorTrait, QueryFilter, Set,
+    ColumnTrait, Condition, ConnectionTrait, DatabaseBackend, DbErr, EntityTrait, PaginatorTrait,
+    QueryFilter, QuerySelect, Set, Statement, TransactionTrait, Value,
 };
 
 use crate::entity::agent_main_request as request;
@@ -100,6 +101,12 @@ pub enum UploadStoreError {
     Database(DbErr),
 }
 
+impl std::fmt::Display for UploadStoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
 impl From<DbErr> for UploadStoreError {
     fn from(error: DbErr) -> Self {
         Self::Database(error)
@@ -107,9 +114,11 @@ impl From<DbErr> for UploadStoreError {
 }
 
 /// Inserts a newly validated text upload for `owner_user_id` if under the
-/// per-owner 16 staged-file soft cap.
-pub async fn stage(
-    db: &impl ConnectionTrait,
+/// per-owner 16 staged-file soft cap. Wraps the count and insert in a
+/// transaction serialized per owner on PostgreSQL so concurrent uploads across
+/// instances cannot exceed the cap.
+pub async fn stage<C: ConnectionTrait + TransactionTrait>(
+    db: &C,
     owner_user_id: &str,
     prepared: &PreparedUpload,
     now_ms: i64,
@@ -117,58 +126,78 @@ pub async fn stage(
     if owner_user_id.is_empty() {
         return Err(UploadStoreError::Invalid);
     }
-    let count = upload::Entity::find()
-        .filter(upload::Column::OwnerUserId.eq(owner_user_id))
-        .filter(upload::Column::RequestId.is_null())
-        .count(db)
-        .await?;
-    if count >= MAX_STAGED_UPLOADS_PER_OWNER as u64 {
-        return Err(UploadStoreError::LimitReached);
-    }
+    let owner = owner_user_id.to_owned();
+    let prepared = prepared.clone();
+    db.transaction::<_, StagedUpload, UploadStoreError>(|txn| {
+        Box::pin(async move {
+            if txn.get_database_backend() == DatabaseBackend::Postgres {
+                txn.execute_raw(Statement::from_sql_and_values(
+                    DatabaseBackend::Postgres,
+                    "SELECT pg_advisory_xact_lock(hashtext('agent_upload_stage:' || $1))",
+                    [Value::from(owner.clone())],
+                ))
+                .await?;
+            }
+            let count = upload::Entity::find()
+                .filter(upload::Column::OwnerUserId.eq(&owner))
+                .filter(upload::Column::RequestId.is_null())
+                .count(txn)
+                .await?;
+            if count >= MAX_STAGED_UPLOADS_PER_OWNER as u64 {
+                return Err(UploadStoreError::LimitReached);
+            }
 
-    let id = uuid::Uuid::new_v4().simple().to_string();
-    let kind_str = kind_to_str(prepared.kind)?;
-    let size_i64 = i64::try_from(prepared.size_bytes).map_err(|_| UploadStoreError::Invalid)?;
-    let line_i64 = prepared
-        .line_count
-        .map(i64::try_from)
-        .transpose()
-        .map_err(|_| UploadStoreError::Invalid)?;
-    let width_i32 = prepared
-        .width
-        .map(i32::try_from)
-        .transpose()
-        .map_err(|_| UploadStoreError::Invalid)?;
-    let height_i32 = prepared
-        .height
-        .map(i32::try_from)
-        .transpose()
-        .map_err(|_| UploadStoreError::Invalid)?;
-    let active = upload::ActiveModel {
-        id: Set(id.clone()),
-        owner_user_id: Set(owner_user_id.to_owned()),
-        request_id: Set(None),
-        file_name: Set(prepared.file_name.clone()),
-        kind: Set(kind_str.to_owned()),
-        media_type: Set(prepared.media_type.clone()),
-        size_bytes: Set(size_i64),
-        line_count: Set(line_i64),
-        width: Set(width_i32),
-        height: Set(height_i32),
-        content: Set(prepared.content.clone()),
-        created_at: Set(now_ms),
-    };
-    upload::Entity::insert(active).exec(db).await?;
-    Ok(StagedUpload {
-        id,
-        file_name: prepared.file_name.clone(),
-        kind: prepared.kind,
-        media_type: prepared.media_type.clone(),
-        size_bytes: prepared.size_bytes,
-        line_count: prepared.line_count,
-        width: prepared.width,
-        height: prepared.height,
-        content: prepared.content.clone(),
+            let id = uuid::Uuid::new_v4().simple().to_string();
+            let kind_str = kind_to_str(prepared.kind)?;
+            let size_i64 =
+                i64::try_from(prepared.size_bytes).map_err(|_| UploadStoreError::Invalid)?;
+            let line_i64 = prepared
+                .line_count
+                .map(i64::try_from)
+                .transpose()
+                .map_err(|_| UploadStoreError::Invalid)?;
+            let width_i32 = prepared
+                .width
+                .map(i32::try_from)
+                .transpose()
+                .map_err(|_| UploadStoreError::Invalid)?;
+            let height_i32 = prepared
+                .height
+                .map(i32::try_from)
+                .transpose()
+                .map_err(|_| UploadStoreError::Invalid)?;
+            let active = upload::ActiveModel {
+                id: Set(id.clone()),
+                owner_user_id: Set(owner),
+                request_id: Set(None),
+                file_name: Set(prepared.file_name.clone()),
+                kind: Set(kind_str.to_owned()),
+                media_type: Set(prepared.media_type.clone()),
+                size_bytes: Set(size_i64),
+                line_count: Set(line_i64),
+                width: Set(width_i32),
+                height: Set(height_i32),
+                content: Set(prepared.content.clone()),
+                created_at: Set(now_ms),
+            };
+            upload::Entity::insert(active).exec(txn).await?;
+            Ok(StagedUpload {
+                id,
+                file_name: prepared.file_name,
+                kind: prepared.kind,
+                media_type: prepared.media_type,
+                size_bytes: prepared.size_bytes,
+                line_count: prepared.line_count,
+                width: prepared.width,
+                height: prepared.height,
+                content: prepared.content,
+            })
+        })
+    })
+    .await
+    .map_err(|err| match err {
+        sea_orm::TransactionError::Connection(db) => UploadStoreError::Database(db),
+        sea_orm::TransactionError::Transaction(inner) => inner,
     })
 }
 
@@ -216,16 +245,22 @@ pub async fn link_request(
         return Err(UploadStoreError::Invalid);
     }
     ensure_unique_ids(ids)?;
-    let rows = upload::Entity::find()
+    let kinds = upload::Entity::find()
+        .select_only()
+        .column(upload::Column::Kind)
         .filter(upload::Column::OwnerUserId.eq(owner_user_id))
         .filter(upload::Column::RequestId.is_null())
         .filter(upload::Column::Id.is_in(ids.iter().cloned()))
+        .into_tuple::<String>()
         .all(txn)
         .await?;
-    if rows.len() != ids.len() {
+    if kinds.len() != ids.len() {
         return Err(UploadStoreError::Unavailable);
     }
-    let image_count = rows.iter().filter(|row| row.kind == KIND_IMAGE).count();
+    let image_count = kinds
+        .iter()
+        .filter(|kind| kind.as_str() == KIND_IMAGE)
+        .count();
     if image_count > MAX_IMAGES_PER_REQUEST {
         return Err(UploadStoreError::TooManyImages);
     }

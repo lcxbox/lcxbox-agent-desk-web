@@ -107,11 +107,6 @@ export function performServiceOperation(
                     reject(new ServiceRequestError(data?.code, data?.message, response.status === 409))
                     return
                 }
-                if (response.ok && data.data == null) {
-                    // Older servers only acknowledge submission.
-                    finish(undefined)
-                    return
-                }
                 if (!response.ok || !receipt(data.data) || data.data.op !== op) {
                     unknown('connection_lost')
                     return

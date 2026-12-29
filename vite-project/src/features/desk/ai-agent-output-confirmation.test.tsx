@@ -57,7 +57,7 @@ describe('whole-output exact approval', () => {
         const uses = screen.getAllByRole('spinbutton').find(input => (input as HTMLInputElement).disabled);
         expect(uses).toHaveValue(1);
         fireEvent.click(screen.getByRole('button', { name: 'pages.aiAgent.permissionSubmitSelection' }));
-        expect(onDecide.mock.calls[0][1][0]).toMatchObject({ decision: 'approve', max_uses: 1 });
+        expect(onDecide.mock.calls[0][1][0]).toMatchObject({ decision: 'approve', maxUses: 1 });
         rerender(<AgentPermissionRequest request={request(item({ waylandOutputConfirmation: null }))} canDecide onDecide={onDecide} />);
         fireEvent.click(screen.getByRole('button', { name: 'pages.aiAgent.permissionSubmitSelection' }));
         expect(onDecide.mock.calls[1][1][0]).toMatchObject({ decision: 'deny' });

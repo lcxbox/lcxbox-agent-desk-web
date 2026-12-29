@@ -54,7 +54,7 @@ async fn a_record_leaves_pending_exactly_once() {
     // A second instance loses the same claim.
     assert!(!transition_on(&db, id, PENDING, STARTED, 11).await.unwrap());
     assert!(pending_on(&db, 0, 10).await.unwrap().is_empty());
-    assert_eq!(started_on(&db, 10).await.unwrap().len(), 1);
+    assert_eq!(started_on(&db, 0, 10).await.unwrap().len(), 1);
     assert!(transition_on(&db, id, STARTED, DONE, 12).await.unwrap());
     assert_eq!(
         find_on(&db, DecisionKind::Directory, "dir")

@@ -122,56 +122,95 @@ pub(crate) async fn background_services(
         .limit(256)
         .all(db)
         .await?;
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let conversation_ids: std::collections::BTreeSet<String> =
+        rows.iter().map(|r| r.conversation_id.clone()).collect();
+    let dispatch_ids: std::collections::BTreeSet<String> = rows
+        .iter()
+        .map(|r| r.execution_generation.clone())
+        .collect();
+    let mut sessions_by_id: std::collections::HashMap<
+        String,
+        (String, desk_diagnose_core::session::PersistedAgentSession),
+    > = agent_session::Entity::find()
+        .filter(agent_session::Column::ConversationId.is_in(conversation_ids))
+        .filter(agent_session::Column::ActorId.eq(actor))
+        .all(db)
+        .await?
+        .into_iter()
+        .filter_map(|row| {
+            let session =
+                desk_diagnose_core::session::PersistedAgentSession::decode_json(&row.state_json)
+                    .ok()?;
+            Some((row.conversation_id, (row.device_id, session)))
+        })
+        .collect();
+    let missing_roots: std::collections::BTreeSet<String> = rows
+        .iter()
+        .filter_map(|row| {
+            let (_, session) = sessions_by_id.get(&row.conversation_id)?;
+            let (nav_id, _) = BackgroundServiceDto::navigation(session);
+            (nav_id != row.conversation_id && !sessions_by_id.contains_key(&nav_id))
+                .then_some(nav_id)
+        })
+        .collect();
+    if !missing_roots.is_empty() {
+        for root in agent_session::Entity::find()
+            .filter(agent_session::Column::ConversationId.is_in(missing_roots))
+            .filter(agent_session::Column::ActorId.eq(actor))
+            .all(db)
+            .await?
+        {
+            if let Ok(state) =
+                desk_diagnose_core::session::PersistedAgentSession::decode_json(&root.state_json)
+            {
+                sessions_by_id.insert(root.conversation_id, (root.device_id, state));
+            }
+        }
+    }
+    let commands_by_dispatch: std::collections::HashMap<String, String> = outbox::Entity::find()
+        .filter(outbox::Column::DispatchId.is_in(dispatch_ids))
+        .all(db)
+        .await?
+        .into_iter()
+        .filter_map(|outbox| {
+            let payload = serde_json::from_str::<
+                crate::capability_grant_store::CapabilityDispatchPayload,
+            >(&outbox.payload_json)
+            .ok()?;
+            Some((
+                outbox.dispatch_id,
+                BackgroundServiceDto::command_summary(&payload.canonical_input_json),
+            ))
+        })
+        .collect();
+    let registry = connections.read().await;
     let mut services = Vec::with_capacity(rows.len());
     for row in rows {
-        let stored = |conversation: String| {
-            agent_session::Entity::find()
-                .filter(agent_session::Column::ConversationId.eq(conversation))
-                .filter(agent_session::Column::ActorId.eq(actor))
-                .one(db)
-        };
-        let Some(session_row) = stored(row.conversation_id.clone()).await? else {
+        let Some((session_device_id, session)) = sessions_by_id.get(&row.conversation_id) else {
             continue;
         };
-        let Ok(session) = desk_diagnose_core::session::PersistedAgentSession::decode_json(
-            &session_row.state_json,
-        ) else {
-            continue;
-        };
-        let command = outbox::Entity::find()
-            .filter(outbox::Column::DispatchId.eq(&row.execution_generation))
-            .one(db)
-            .await?
-            .and_then(|outbox| {
-                serde_json::from_str::<crate::capability_grant_store::CapabilityDispatchPayload>(
-                    &outbox.payload_json,
-                )
-                .ok()
-            })
-            .map(|payload| BackgroundServiceDto::command_summary(&payload.canonical_input_json))
+        let command = commands_by_dispatch
+            .get(&row.execution_generation)
+            .cloned()
             .unwrap_or_default();
-        let device_name = connections
-            .read()
-            .await
+        let device_name = registry
             .current_oss_server(&row.target_device_id)
             .and_then(|host| host.model.peer.display_name.clone());
-        let (navigation_session_id, workbench_id) = BackgroundServiceDto::navigation(&session);
-        let (navigation_conversation_id, navigation_device_id) = if navigation_session_id
-            == row.conversation_id
-        {
-            BackgroundServiceDto::conversation_target(&session, &session_row.device_id)
-        } else {
-            stored(navigation_session_id.clone())
-                .await?
-                .and_then(|root| {
-                    desk_diagnose_core::session::PersistedAgentSession::decode_json(
-                        &root.state_json,
-                    )
-                    .ok()
-                    .map(|state| BackgroundServiceDto::conversation_target(&state, &root.device_id))
-                })
-                .unwrap_or_default()
-        };
+        let (navigation_session_id, workbench_id) = BackgroundServiceDto::navigation(session);
+        let (navigation_conversation_id, navigation_device_id) =
+            if navigation_session_id == row.conversation_id {
+                BackgroundServiceDto::conversation_target(session, session_device_id)
+            } else {
+                sessions_by_id
+                    .get(&navigation_session_id)
+                    .map(|(root_device, state)| {
+                        BackgroundServiceDto::conversation_target(state, root_device)
+                    })
+                    .unwrap_or_default()
+            };
         services.push(BackgroundServiceDto {
             task_id: row.exec_request_id,
             execution_generation: row.execution_generation,

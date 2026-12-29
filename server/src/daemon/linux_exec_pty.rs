@@ -595,6 +595,48 @@ fn is_no_such_unit(error: &zbus::Error) -> bool {
     )
 }
 
+/// Read-only check returning `true` only when systemd proves the recorded root
+/// PTY scope no longer exists or is inactive/dead. Bus errors or active states
+/// fail closed (`false`) so a live writer is never released early.
+pub async fn is_containment_exited(identity: &str) -> bool {
+    let Some(unit_name) = identity.strip_prefix("systemd-scope:") else {
+        return false;
+    };
+    if !unit_name.starts_with("lad-exec-pty-")
+        || !unit_name.ends_with(".scope")
+        || !unit_name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-.".contains(&byte))
+    {
+        return false;
+    }
+    let Ok(connection) = zbus::Connection::system().await else {
+        return false;
+    };
+    let Ok(manager) = systemd_manager(&connection).await else {
+        return false;
+    };
+    let unit_path: OwnedObjectPath = match manager.call("GetUnit", &(unit_name)).await {
+        Ok(path) => path,
+        Err(error) if is_no_such_unit(&error) => return true,
+        Err(_) => return false,
+    };
+    let Ok(unit) = zbus::Proxy::new(
+        &connection,
+        "org.freedesktop.systemd1",
+        unit_path,
+        "org.freedesktop.systemd1.Unit",
+    )
+    .await
+    else {
+        return false;
+    };
+    let Ok(active_state): Result<String, _> = unit.get_property("ActiveState").await else {
+        return false;
+    };
+    matches!(active_state.as_str(), "inactive" | "failed")
+}
+
 async fn discard_prepared(
     runtime: &LinuxExecPtySupervisor,
     generation: &str,
@@ -762,7 +804,14 @@ pub async fn run_root_pty(
             ) {
                 Ok(0) => break,
                 Ok(count) => count,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    continue;
+                }
                 Err(error) if error.raw_os_error() == Some(libc::EIO) => break,
                 Err(error) => {
                     read_error = Some(
@@ -824,7 +873,40 @@ pub async fn run_root_pty(
         (retained, overflowed, read_error)
     });
 
-    let mut writer = tokio::fs::File::from_std(writer_file);
+    // Put the master open file description into O_NONBLOCK so stdin writes
+    // never stall the timeout/cancel select loop. `reader` shares the same
+    // description and treats `WouldBlock` as retryable above.
+    {
+        use std::os::fd::AsRawFd as _;
+        let fd = writer_file.as_raw_fd();
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags >= 0 {
+            let _ = unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) };
+        }
+    }
+    let writer_fd =
+        tokio::io::unix::AsyncFd::with_interest(writer_file, tokio::io::Interest::WRITABLE)
+            .map_err(|error| format!("PTY AsyncFd setup failed: {error}"));
+    let writer_fd = match writer_fd {
+        Ok(fd) => fd,
+        Err(error) => {
+            stop.store(STOP_INTERNAL, Ordering::Release);
+            drain_stop.store(true, Ordering::Release);
+            drop(resize_file);
+            if prepared.scope.stop().await.is_ok() {
+                runtime.unregister(&payload.plan.execution_generation);
+            }
+            let _ = prepared.child.kill();
+            drop(prepared.master);
+            let _ = reader_task.await;
+            return Err(error);
+        }
+    };
+    enum RootPtyOp {
+        Input { data: Vec<u8>, offset: usize },
+        Resize(desk_agent_protocol::exec_pty::PtyResizeFrame),
+    }
+    let mut pending_ops: std::collections::VecDeque<RootPtyOp> = std::collections::VecDeque::new();
     let mut input_frames = 0_u64;
     let mut input_bytes = 0_u64;
     let deadline = tokio::time::Instant::from_std(started_at)
@@ -836,6 +918,24 @@ pub async fn run_root_pty(
     let mut completion_diagnostics = Vec::new();
 
     loop {
+        while let Some(RootPtyOp::Resize(resize)) = pending_ops.front() {
+            let size = libc::winsize {
+                ws_row: resize.rows,
+                ws_col: resize.cols,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            };
+            if unsafe { libc::ioctl(resize_file.as_raw_fd(), libc::TIOCSWINSZ as _, &size) } != 0 {
+                close_reason = PtyCloseReason::InternalError;
+                pending_ops.clear();
+                break;
+            }
+            pending_ops.pop_front();
+        }
+        if close_reason != PtyCloseReason::Exited {
+            break;
+        }
+        let has_input = matches!(pending_ops.front(), Some(RootPtyOp::Input { .. }));
         tokio::select! {
             _ = poll.tick() => {
                 if !session_registry.is_current(&registration) {
@@ -870,29 +970,23 @@ pub async fn run_root_pty(
                 };
                 match control {
                     PtyWireFrame::Input(input) => {
-                        if writer.write_all(&input.data).await.is_err()
-                            || writer.flush().await.is_err()
-                        {
-                            close_reason = PtyCloseReason::InternalError;
+                        if pending_ops.len() >= crate::worker::exec_registry::PTY_CONTROL_QUEUE_CAP {
+                            close_reason = PtyCloseReason::SlowConsumer;
                             break;
                         }
                         input_frames = input_frames.saturating_add(1);
                         input_bytes = input_bytes.saturating_add(input.data.len() as u64);
+                        pending_ops.push_back(RootPtyOp::Input {
+                            data: input.data,
+                            offset: 0,
+                        });
                     }
                     PtyWireFrame::Resize(resize) => {
-                        let size = libc::winsize {
-                            ws_row: resize.rows,
-                            ws_col: resize.cols,
-                            ws_xpixel: 0,
-                            ws_ypixel: 0,
-                        };
-                        if unsafe {
-                            libc::ioctl(resize_file.as_raw_fd(), libc::TIOCSWINSZ as _, &size)
-                        } != 0
-                        {
-                            close_reason = PtyCloseReason::InternalError;
+                        if pending_ops.len() >= crate::worker::exec_registry::PTY_CONTROL_QUEUE_CAP {
+                            close_reason = PtyCloseReason::SlowConsumer;
                             break;
                         }
+                        pending_ops.push_back(RootPtyOp::Resize(resize));
                     }
                     PtyWireFrame::Cancel(cancel) => {
                         close_reason = cancel.reason;
@@ -904,10 +998,45 @@ pub async fn run_root_pty(
                     }
                 }
             }
+            guard = writer_fd.writable(), if has_input => {
+                let mut guard = match guard {
+                    Ok(guard) => guard,
+                    Err(_) => {
+                        close_reason = PtyCloseReason::InternalError;
+                        break;
+                    }
+                };
+                let write_res = guard.try_io(|inner| {
+                    use std::io::Write as _;
+                    let Some(RootPtyOp::Input { data, offset }) = pending_ops.front_mut() else {
+                        return Ok(0);
+                    };
+                    let file = inner.get_ref();
+                    let written = (&*file).write(&data[*offset..])?;
+                    if written == 0 && *offset < data.len() {
+                        return Err(std::io::Error::from(std::io::ErrorKind::WriteZero));
+                    }
+                    *offset = offset.saturating_add(written);
+                    Ok(written)
+                });
+                match write_res {
+                    Ok(Ok(_)) => {
+                        if matches!(pending_ops.front(), Some(RootPtyOp::Input { data, offset }) if *offset >= data.len()) {
+                            pending_ops.pop_front();
+                        }
+                    }
+                    Ok(Err(error)) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Ok(Err(_)) => {
+                        close_reason = PtyCloseReason::InternalError;
+                        break;
+                    }
+                    Err(_would_block) => {}
+                }
+            }
         }
     }
 
-    drop(writer);
+    drop(writer_fd);
     drop(resize_file);
     // StopUnit uses KillMode=control-group, so descendants are reclaimed even
     // after the direct sudo/doas process exits or forks a root child.

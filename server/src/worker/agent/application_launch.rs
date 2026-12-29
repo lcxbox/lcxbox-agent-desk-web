@@ -84,6 +84,20 @@ pub(crate) mod windows_process;
 #[cfg(windows)]
 mod windows_dispatch;
 
+pub(crate) type AuthorityCheck = std::sync::Arc<
+    dyn Fn() -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<
+                            (),
+                            desk_agent_protocol::application_launch::LaunchFailureReason,
+                        >,
+                    > + Send,
+            >,
+        > + Send
+        + Sync,
+>;
+
 /// Dispatch is journaled independently of task cancellation and command cleanup.
 /// Authority is checked again immediately before the one native submission.
 pub(crate) async fn execute(
@@ -91,11 +105,7 @@ pub(crate) async fn execute(
     dispatch_id: String,
     binding: desk_diagnose_core::application_launch::LaunchApprovalBinding,
     subject: desk_diagnose_core::application_launch::LaunchApprovalSubject,
-    authority: std::sync::Arc<
-        dyn Fn() -> Result<(), desk_agent_protocol::application_launch::LaunchFailureReason>
-            + Send
-            + Sync,
-    >,
+    authority: AuthorityCheck,
 ) -> desk_agent_protocol::application_launch::LaunchApplicationResult {
     #[cfg(windows)]
     {

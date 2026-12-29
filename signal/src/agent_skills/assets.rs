@@ -339,6 +339,8 @@ impl<C: ConnectionTrait + Sync> SkillAssetStoragePort<C> for SignalSkillAssetPor
 }
 
 /// Unlinks unreferenced asset files strictly after the caller's DB commit.
+/// Re-checks `agent_skill_asset` per key so a concurrent upload sharing the same
+/// content-addressed key is never deleted.
 pub async fn unlink_asset_keys<C: ConnectionTrait>(
     db: &C,
     root_override: Option<&Path>,
@@ -351,6 +353,18 @@ pub async fn unlink_asset_keys<C: ConnectionTrait>(
         return;
     };
     for key in keys {
+        let still_referenced = entity::Entity::find()
+            .filter(entity::Column::ContentKey.eq(key.as_str()))
+            .one(db)
+            .await;
+        match still_referenced {
+            Ok(Some(_)) => continue,
+            Err(error) => {
+                log::warn!("Skipping skill asset unlink for {key} after DB check error: {error}");
+                continue;
+            }
+            Ok(None) => {}
+        }
         let Ok((dir, leaf)) = validate_key(key) else {
             continue;
         };
@@ -368,8 +382,10 @@ pub async fn unlink_asset_keys<C: ConnectionTrait>(
     }
 }
 
+const ORPHAN_MTIME_GRACE: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// Sweeps any asset file in `<db_dir>/agent-skill-assets/` that has no live
-/// row in `agent_skill_asset` (e.g. after a rolled-back upload or crash).
+/// row in `agent_skill_asset` and is older than the in-flight upload grace window.
 pub async fn cleanup_orphan_assets(
     db: &crate::config::connection::DatabaseConnection,
 ) -> Result<u64, DbErr> {
@@ -383,19 +399,20 @@ pub async fn cleanup_orphan_assets(
 }
 
 async fn cleanup_orphan_assets_in<C: ConnectionTrait>(db: &C, root: &Path) -> Result<u64, DbErr> {
-    let live: BTreeSet<String> = entity::Entity::find()
-        .select_only()
-        .column(entity::Column::ContentKey)
-        .into_tuple::<String>()
-        .all(db)
-        .await?
-        .into_iter()
-        .collect();
+    cleanup_orphan_assets_in_with_grace(db, root, ORPHAN_MTIME_GRACE).await
+}
+
+async fn cleanup_orphan_assets_in_with_grace<C: ConnectionTrait>(
+    db: &C,
+    root: &Path,
+    grace: std::time::Duration,
+) -> Result<u64, DbErr> {
     let root_path = root.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        let mut removed = 0u64;
+    let candidates = tokio::task::spawn_blocking(move || {
+        let now = std::time::SystemTime::now();
+        let mut candidates: Vec<(String, PathBuf, PathBuf)> = Vec::new();
         let Ok(skill_dirs) = std::fs::read_dir(&root_path) else {
-            return Ok(0);
+            return candidates;
         };
         for entry in skill_dirs.flatten() {
             let dir_path = entry.path();
@@ -413,15 +430,66 @@ async fn cleanup_orphan_assets_in<C: ConnectionTrait>(db: &C, root: &Path) -> Re
                 if !file_path.is_file() {
                     continue;
                 }
+                let Ok(meta) = std::fs::metadata(&file_path) else {
+                    continue;
+                };
+                let Ok(modified) = meta.modified() else {
+                    continue;
+                };
+                let age = now.duration_since(modified).unwrap_or_default();
+                if age < grace {
+                    continue;
+                }
                 let Some(sha) = file_path.file_name().and_then(|s| s.to_str()) else {
                     continue;
                 };
-                let key = asset_key(skill_id, sha);
-                if !live.contains(&key) && std::fs::remove_file(&file_path).is_ok() {
-                    removed += 1;
-                }
+                candidates.push((asset_key(skill_id, sha), dir_path.clone(), file_path));
             }
-            let _ = std::fs::remove_dir(&dir_path);
+        }
+        candidates
+    })
+    .await
+    .map_err(|error| DbErr::Custom(error.to_string()))?;
+
+    if candidates.is_empty() {
+        return Ok(0);
+    }
+    let mut live: BTreeSet<String> = BTreeSet::new();
+    for chunk in candidates.chunks(256) {
+        let found: Vec<String> = entity::Entity::find()
+            .select_only()
+            .column(entity::Column::ContentKey)
+            .filter(entity::Column::ContentKey.is_in(chunk.iter().map(|(k, _, _)| k.clone())))
+            .into_tuple::<String>()
+            .all(db)
+            .await?;
+        live.extend(found);
+    }
+    let to_remove: Vec<(PathBuf, PathBuf)> = candidates
+        .into_iter()
+        .filter(|(key, _, _)| !live.contains(key))
+        .map(|(_, dir_path, file_path)| (dir_path, file_path))
+        .collect();
+    if to_remove.is_empty() {
+        return Ok(0);
+    }
+    tokio::task::spawn_blocking(move || {
+        let now = std::time::SystemTime::now();
+        let mut removed = 0u64;
+        for (dir_path, file_path) in to_remove {
+            let Ok(meta) = std::fs::metadata(&file_path) else {
+                continue;
+            };
+            let Ok(modified) = meta.modified() else {
+                continue;
+            };
+            if now.duration_since(modified).unwrap_or_default() < grace {
+                continue;
+            }
+            if std::fs::remove_file(&file_path).is_ok() {
+                removed += 1;
+                let _ = std::fs::remove_dir(&dir_path);
+            }
         }
         Ok(removed)
     })
@@ -595,10 +663,21 @@ mod tests {
         assert!(!root.join(&skill_id).join(pdf_sha).exists());
         assert!(root.join(&skill_id).join(font_sha).exists());
 
-        // Orphan sweep deletes left-behind files not present in agent_skill_asset.
+        // Unlinking a key that is still referenced in DB must leave the file intact.
+        unlink_asset_keys(&db, Some(&root), &[asset_key(&skill_id, font_sha)]).await;
+        assert!(root.join(&skill_id).join(font_sha).exists());
+
+        // Orphan sweep preserves files inside the grace window and removes aged orphans.
         let orphan_file = root.join(&skill_id).join("f".repeat(64));
         std::fs::write(&orphan_file, b"orphan").unwrap();
-        assert_eq!(cleanup_orphan_assets_in(&db, &root).await.unwrap(), 1);
+        assert_eq!(cleanup_orphan_assets_in(&db, &root).await.unwrap(), 0);
+        assert!(orphan_file.exists());
+        assert_eq!(
+            cleanup_orphan_assets_in_with_grace(&db, &root, std::time::Duration::ZERO)
+                .await
+                .unwrap(),
+            1
+        );
         assert!(!orphan_file.exists());
         assert!(root.join(&skill_id).join(font_sha).exists());
 

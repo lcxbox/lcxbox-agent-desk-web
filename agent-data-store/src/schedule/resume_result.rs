@@ -612,10 +612,7 @@ fn blocks_continuation(class: ActionClass, awaited: bool) -> bool {
     }
     !matches!(
         class,
-        ActionClass::Succeeded
-            | ActionClass::Failed
-            | ActionClass::Withdrawn
-            | ActionClass::LegacyClosed
+        ActionClass::Succeeded | ActionClass::Failed | ActionClass::Withdrawn
     )
 }
 
@@ -630,7 +627,6 @@ mod tests {
             (Succeeded, false, false),
             (Failed, false, false),
             (Withdrawn, false, false),
-            (LegacyClosed, false, false),
             (OutcomeUnknown, true, false),
             (Dispatching, true, false),
             (Open, true, true),

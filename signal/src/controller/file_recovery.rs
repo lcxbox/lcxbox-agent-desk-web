@@ -99,14 +99,20 @@ pub async fn retry_file_recovery_cleanup(
 /// conversations (no bound device), matching the conversations the recovery
 /// scope registration admits.
 async fn live_conversations(
-    db: &sea_orm::DatabaseConnection,
+    db: &crate::config::connection::DatabaseConnection,
     device: &str,
     ids: Vec<String>,
 ) -> Result<std::collections::HashMap<String, Option<String>>, DeskSignalError> {
+    use sea_orm::QuerySelect;
     if ids.is_empty() {
         return Ok(Default::default());
     }
     Ok(agent_session::Entity::find()
+        .select_only()
+        .columns([
+            agent_session::Column::ConversationId,
+            agent_session::Column::Title,
+        ])
         .filter(agent_session::Column::ActorId.eq(SINGLE_ACCOUNT_USER_ID.to_string()))
         .filter(
             sea_orm::Condition::any()
@@ -114,10 +120,10 @@ async fn live_conversations(
                 .add(agent_session::Column::DeviceId.eq("")),
         )
         .filter(agent_session::Column::ConversationId.is_in(ids))
-        .all(db)
+        .into_tuple::<(String, Option<String>)>()
+        .all(&db.read())
         .await?
         .into_iter()
-        .map(|r| (r.conversation_id, r.title))
         .collect())
 }
 #[utoipa::path(tag = "FileRecovery", summary = "Manage the owner's device file backups",
@@ -137,7 +143,7 @@ fn store_failure(error: DeskSignalError) -> ManageFailure {
 }
 
 async fn manage(
-    db: &sea_orm::DatabaseConnection,
+    db: &crate::config::connection::DatabaseConnection,
     connections: &SharedConnectionMap,
     body: FileRecoveryManagementBody,
 ) -> Result<FileRecoveryReply, ManageFailure> {
@@ -216,7 +222,7 @@ async fn manage(
 
 /// Refuse a request or reply for a conversation that no longer exists.
 async fn ensure_live(
-    db: &sea_orm::DatabaseConnection,
+    db: &crate::config::connection::DatabaseConnection,
     device: &str,
     conversation: &str,
 ) -> Result<(), ManageFailure> {
@@ -487,7 +493,7 @@ mod tests {
 
     /// The written HTTP response: status, Cache-Control and JSON body.
     async fn respond(
-        db: &sea_orm::DatabaseConnection,
+        db: &crate::config::connection::DatabaseConnection,
         connections: &SharedConnectionMap,
         command: FileRecoveryCommand,
     ) -> (u16, String, String) {
@@ -618,7 +624,7 @@ mod tests {
         }
         // The conversation store cannot be read.
         assert_failure(
-            &respond(&*store(false).await, &connections, discard("live")).await,
+            &respond(&store(false).await, &connections, discard("live")).await,
             DeskErrorCode::SYSTEM_ERROR,
             "busy",
         );

@@ -152,86 +152,112 @@ impl PortalBackend for XdgPortalBackend {
         }
         let closed = session_closed_token(&connection, &expected_session).await?;
 
-        if target.needs_input() {
-            let select_token = token("devices");
-            let mut options = HashMap::new();
-            options.insert("handle_token", Value::from(select_token.as_str()));
-            options.insert("types", Value::from(REQUIRED_INPUT_DEVICE_TYPES));
-            if availability.persistent_restore {
-                options.insert("persist_mode", Value::from(PERSIST_MODE_EXPLICITLY_REVOKED));
-                if let Some(token) = restore_token.as_deref() {
-                    options.insert("restore_token", Value::from(token));
+        let prepare_result = async {
+            if target.needs_input() {
+                let select_token = token("devices");
+                let mut options = HashMap::new();
+                options.insert("handle_token", Value::from(select_token.as_str()));
+                options.insert("types", Value::from(REQUIRED_INPUT_DEVICE_TYPES));
+                if availability.persistent_restore {
+                    options.insert("persist_mode", Value::from(PERSIST_MODE_EXPLICITLY_REVOKED));
+                    if let Some(token) = restore_token.as_deref() {
+                        options.insert("restore_token", Value::from(token));
+                    }
                 }
+                let _: HashMap<String, OwnedValue> = call_request(
+                    &connection,
+                    &remote,
+                    "SelectDevices",
+                    &(&expected_session, options),
+                    &select_token,
+                    &cancel,
+                )
+                .await?;
             }
+
+            let source_token = token("sources");
+            let mut source_options = HashMap::new();
+            source_options.insert("handle_token", Value::from(source_token.as_str()));
+            source_options.insert("types", Value::from(SOURCE_TYPE_MONITOR));
+            source_options.insert("multiple", Value::from(false));
             let _: HashMap<String, OwnedValue> = call_request(
                 &connection,
-                &remote,
-                "SelectDevices",
-                &(&expected_session, options),
-                &select_token,
+                &screencast,
+                "SelectSources",
+                &(&expected_session, source_options),
+                &source_token,
                 &cancel,
             )
             .await?;
-        }
 
-        let source_token = token("sources");
-        let mut source_options = HashMap::new();
-        source_options.insert("handle_token", Value::from(source_token.as_str()));
-        source_options.insert("types", Value::from(SOURCE_TYPE_MONITOR));
-        source_options.insert("multiple", Value::from(false));
-        let _: HashMap<String, OwnedValue> = call_request(
-            &connection,
-            &screencast,
-            "SelectSources",
-            &(&expected_session, source_options),
-            &source_token,
-            &cancel,
-        )
-        .await?;
-
-        let start_token = token("start");
-        let mut start_options = HashMap::new();
-        start_options.insert("handle_token", Value::from(start_token.as_str()));
-        let response: StartResponse = call_request(
-            &connection,
-            &remote,
-            "Start",
-            &(&expected_session, "", start_options),
-            &start_token,
-            &cancel,
-        )
-        .await?;
-
-        let mut streams = response.streams.unwrap_or_default();
-        if streams.len() != 1 {
-            close_session(&connection, &expected_session).await;
-            return Err(PortalError::InvalidSession(format!(
-                "portal returned {} streams; exactly one is required",
-                streams.len()
-            )));
-        }
-        let (node_id, stream_info) = streams.remove(0);
-        if node_id == 0 {
-            close_session(&connection, &expected_session).await;
-            return Err(PortalError::InvalidSession(
-                "portal returned an invalid zero PipeWire node id".into(),
-            ));
-        }
-        let selected_device_types = response.devices.unwrap_or(0);
-        if target.needs_input()
-            && selected_device_types & REQUIRED_INPUT_DEVICE_TYPES != REQUIRED_INPUT_DEVICE_TYPES
-        {
-            close_session(&connection, &expected_session).await;
-            return Err(PortalError::InputDevicesNotGranted);
-        }
-
-        let fd_options: HashMap<&str, Value<'_>> = HashMap::new();
-        let remote_fd: OwnedFd = screencast
-            .call("OpenPipeWireRemote", &(&expected_session, fd_options))
+            let start_token = token("start");
+            let mut start_options = HashMap::new();
+            start_options.insert("handle_token", Value::from(start_token.as_str()));
+            let response: StartResponse = call_request(
+                &connection,
+                &remote,
+                "Start",
+                &(&expected_session, "", start_options),
+                &start_token,
+                &cancel,
+            )
             .await?;
-        let remote_fd: StdOwnedFd = remote_fd.into();
+
+            let mut streams = response.streams.unwrap_or_default();
+            if streams.len() != 1 {
+                return Err(PortalError::InvalidSession(format!(
+                    "portal returned {} streams; exactly one is required",
+                    streams.len()
+                )));
+            }
+            let (node_id, stream_info) = streams.remove(0);
+            if node_id == 0 {
+                return Err(PortalError::InvalidSession(
+                    "portal returned an invalid zero PipeWire node id".into(),
+                ));
+            }
+            let selected_device_types = response.devices.unwrap_or(0);
+            if target.needs_input()
+                && selected_device_types & REQUIRED_INPUT_DEVICE_TYPES
+                    != REQUIRED_INPUT_DEVICE_TYPES
+            {
+                return Err(PortalError::InputDevicesNotGranted);
+            }
+
+            let fd_options: HashMap<&str, Value<'_>> = HashMap::new();
+            let remote_fd: OwnedFd = screencast
+                .call("OpenPipeWireRemote", &(&expected_session, fd_options))
+                .await?;
+            let remote_proxy = Proxy::new_owned(
+                connection.clone(),
+                PORTAL_DESTINATION,
+                PORTAL_PATH,
+                REMOTE_DESKTOP_INTERFACE,
+            )
+            .await?;
+            Ok((
+                node_id,
+                stream_info,
+                selected_device_types,
+                response.restore_token,
+                StdOwnedFd::from(remote_fd),
+                remote_proxy,
+            ))
+        }
+        .await;
+
+        let (node_id, stream_info, selected_device_types, restore_token, remote_fd, remote_proxy) =
+            match prepare_result {
+                Ok(values) => values,
+                Err(error) => {
+                    closed.cancel();
+                    close_session(&connection, &expected_session).await;
+                    return Err(error);
+                }
+            };
         let session = XdgLiveSession {
             connection,
+            remote_proxy,
             handle: expected_session,
             target,
             stream: PortalStream {
@@ -247,13 +273,14 @@ impl PortalBackend for XdgPortalBackend {
         Ok(PreparedPortalSession {
             session: std::sync::Arc::new(session),
             selected_device_types,
-            restore_token: response.restore_token,
+            restore_token,
         })
     }
 }
 
 struct XdgLiveSession {
     connection: Connection,
+    remote_proxy: Proxy<'static>,
     handle: OwnedObjectPath,
     target: AuthorizationTarget,
     stream: PortalStream,
@@ -351,8 +378,8 @@ impl LivePortalSession for XdgLiveSession {
 }
 
 impl XdgLiveSession {
-    async fn remote_proxy(&self) -> Result<Proxy<'_>, PortalError> {
-        Ok(portal_proxy(&self.connection, REMOTE_DESKTOP_INTERFACE).await?)
+    async fn remote_proxy(&self) -> Result<&Proxy<'static>, PortalError> {
+        Ok(&self.remote_proxy)
     }
 }
 
@@ -500,8 +527,12 @@ async fn session_closed_token(
     let mut signals = proxy.receive_signal("Closed").await?;
     tokio::spawn(async move {
         let _keep_connection_alive = connection;
-        let _ = signals.next().await;
-        signal.cancel();
+        tokio::select! {
+            _ = signal.cancelled() => {}
+            _ = signals.next() => {
+                signal.cancel();
+            }
+        }
     });
     Ok(closed)
 }

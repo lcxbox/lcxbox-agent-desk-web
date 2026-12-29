@@ -27,14 +27,14 @@ impl ScheduleStore {
             || held.trigger_origin != TriggerOrigin::ScheduledTask
             || held.turn_state != desk_diagnose_core::session::TurnState::Running
             || held.current_request_id.as_deref() != Some(request.run_id)
-            || held.current_turn_id.as_deref() != Some(format!("{}-turn", request.run_id).as_str())
+            || held.current_turn_id.as_deref().is_none_or(str::is_empty)
             || held.active_control_connection_id.is_some()
             || held.input_revision != 1
         {
             return Err(ScheduleStoreError::Conflict);
         }
         // Task -> session matches cancellation, paired renewal and tool dispatch.
-        desk_agent_data_store::schedule::lock_run_authority(
+        let authority = desk_agent_data_store::schedule::lock_run_authority(
             txn,
             request.owner,
             request.device,
@@ -43,6 +43,9 @@ impl ScheduleStore {
             request.lease_epoch,
         )
         .await?;
+        if held.current_turn_id.as_deref() != Some(authority.run().turn_id.as_str()) {
+            return Err(ScheduleStoreError::Conflict);
+        }
         let locked = agent_session::Entity::update_many()
             .set(agent_session::ActiveModel {
                 lease_token: Set(held.lease_token as i64),
@@ -87,9 +90,29 @@ pub struct FreshModelDispatch {
 }
 
 impl ScheduleStore {
+    #[cfg(test)]
     pub(crate) fn model_dispatch_budget_key(ordinal: u64, compression: Option<&str>) -> String {
+        Self::model_dispatch_budget_key_for_turn(ordinal, compression, "", None)
+    }
+
+    pub(crate) fn model_dispatch_budget_key_for_turn(
+        ordinal: u64,
+        compression: Option<&str>,
+        run_id: &str,
+        turn_id: Option<&str>,
+    ) -> String {
         compression.map_or_else(
-            || format!("model-step-{ordinal}"),
+            || {
+                if let Some(turn_id) = turn_id
+                    && !turn_id.is_empty()
+                    && !run_id.is_empty()
+                    && turn_id != format!("{run_id}-turn")
+                {
+                    format!("{turn_id}:model-step-{ordinal}")
+                } else {
+                    format!("model-step-{ordinal}")
+                }
+            },
             |identity| format!("model-compression-{}", super::digest(identity)),
         )
     }
@@ -115,6 +138,19 @@ mod tests {
             ScheduleStore::model_dispatch_budget_key(1, None),
             ScheduleStore::model_dispatch_budget_key(2, None)
         );
+        assert_eq!(
+            ScheduleStore::model_dispatch_budget_key_for_turn(1, None, "run-1", Some("run-1-turn")),
+            "model-step-1"
+        );
+        assert_eq!(
+            ScheduleStore::model_dispatch_budget_key_for_turn(
+                1,
+                None,
+                "run-1",
+                Some("run-1-turn-2")
+            ),
+            "run-1-turn-2:model-step-1"
+        );
     }
 }
 
@@ -139,7 +175,13 @@ impl ScheduleStore {
             .map_err(|_| ScheduleStoreError::Invalid)?;
         if ordinal == 0
             || ordinal > i32::MAX as u64
-            || request.logical_key != Self::model_dispatch_budget_key(ordinal, compression)
+            || request.logical_key
+                != Self::model_dispatch_budget_key_for_turn(
+                    ordinal,
+                    compression,
+                    request.run_id,
+                    held.current_turn_id.as_deref(),
+                )
             || !matches!(
                 audit.destination,
                 desk_agent_protocol::data_lineage::DestinationIdentity::Model { .. }
@@ -177,13 +219,22 @@ impl ScheduleStore {
         ordinal: u32,
         compression: Option<&str>,
     ) -> Result<agent_task_budget_reservation::Model, ScheduleStoreError> {
+        let run_turn_id = crate::entity::agent_schedule_run::Entity::find()
+            .filter(crate::entity::agent_schedule_run::Column::RunId.eq(run_id))
+            .one(txn)
+            .await?
+            .map(|r| r.turn_id);
+        let budget_key = Self::model_dispatch_budget_key_for_turn(
+            u64::from(ordinal),
+            compression,
+            run_id,
+            run_turn_id.as_deref(),
+        );
         let budget = agent_task_budget_reservation::Entity::find()
             .filter(agent_task_budget_reservation::Column::OwnerUserId.eq(owner))
             .filter(agent_task_budget_reservation::Column::RunId.eq(run_id))
             .filter(agent_task_budget_reservation::Column::Kind.eq("model_tokens"))
-            .filter(agent_task_budget_reservation::Column::LogicalKey.eq(
-                Self::model_dispatch_budget_key(u64::from(ordinal), compression),
-            ))
+            .filter(agent_task_budget_reservation::Column::LogicalKey.eq(budget_key))
             .one(txn)
             .await?
             .ok_or(ScheduleStoreError::NotFound)?;

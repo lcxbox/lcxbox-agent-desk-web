@@ -33,8 +33,41 @@ use windows_core::{GUID, Interface};
 const REFTIMES_PER_SEC: u64 = 10000000;
 pub const REFTIMES_PER_MILLISEC: u64 = REFTIMES_PER_SEC / 1000;
 
+/// Tracks whether this thread acquired a COM apartment reference that must be
+/// paired with `CoUninitialize` on drop (`RPC_E_CHANGED_MODE` must not uninit).
+struct ComApartmentGuard {
+    owned: bool,
+}
+
+impl ComApartmentGuard {
+    fn init_sta() -> Result<Self, CaptureError> {
+        use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        if hr == S_OK || hr == S_FALSE {
+            Ok(Self { owned: true })
+        } else if hr == RPC_E_CHANGED_MODE {
+            Ok(Self { owned: false })
+        } else {
+            hr.ok()?;
+            Ok(Self { owned: false })
+        }
+    }
+}
+
+impl Drop for ComApartmentGuard {
+    fn drop(&mut self) {
+        if self.owned {
+            log::info!("dropping thread, uninitializing COM");
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
 pub fn init_thread() -> Result<(), CaptureError> {
-    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+    let guard = ComApartmentGuard::init_sta()?;
+    // Manual `init_thread`/`destroy_thread` callers manage COM teardown
+    // explicitly, so do not uninitialize before returning.
+    std::mem::forget(guard);
     Ok(())
 }
 
@@ -52,6 +85,7 @@ pub struct WasapiAudioCapture {
     /// Indicates if the audio capture has started
     /// This is used to prevent starting the capture multiple times
     pub started: bool,
+    _com_guard: ComApartmentGuard,
 }
 
 #[derive(Debug)]
@@ -113,13 +147,16 @@ fn log_wave_format(format: &WAVEFORMATEXTENSIBLE) {
     log::info!("{}", log_str);
 }
 
-pub struct WasapiAudioDeviceEnumerator {}
+pub struct WasapiAudioDeviceEnumerator {
+    _com_guard: ComApartmentGuard,
+}
 
 impl WasapiAudioDeviceEnumerator {
     pub fn new() -> Result<Self, CaptureError> {
-        init_thread()?;
-        let enumerator = WasapiAudioDeviceEnumerator {};
-        Ok(enumerator)
+        let com_guard = ComApartmentGuard::init_sta()?;
+        Ok(Self {
+            _com_guard: com_guard,
+        })
     }
 }
 
@@ -209,8 +246,6 @@ impl AudioDeviceEnumerator for WasapiAudioDeviceEnumerator {
 impl Drop for WasapiAudioDeviceEnumerator {
     fn drop(&mut self) {
         log::info!("WasapiAudioDeviceEnumerator dropped");
-        // Uninitialize COM
-        let _ = destroy_thread();
     }
 }
 
@@ -286,8 +321,6 @@ impl Drop for WasapiAudioCapture {
             let _ = self.stop();
         }
         log::info!("WasapiAudioCapture dropped");
-        // Uninitialize COM
-        let _ = destroy_thread();
     }
 }
 
@@ -303,7 +336,7 @@ impl WasapiAudioCapture {
     /// see https://learn.microsoft.com/zh-cn/windows/win32/coreaudio/capturing-a-stream
     #[allow(unreachable_patterns)]
     pub fn new(desk_settings: &DeskSettings) -> Result<Self, CaptureError> {
-        init_thread()?;
+        let com_guard = ComApartmentGuard::init_sta()?;
 
         let audio_device = if let Some(ref device) = desk_settings.audio_device {
             device.clone()
@@ -400,6 +433,7 @@ impl WasapiAudioCapture {
             audio_capture_client,
             hns_actual_duration,
             started: false,
+            _com_guard: com_guard,
         })
     }
 

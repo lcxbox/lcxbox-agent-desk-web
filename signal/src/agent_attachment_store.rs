@@ -366,14 +366,13 @@ pub async fn read(
     consume: bool,
 ) -> Result<PreparedAttachment, DbErr> {
     let parent = subject(db, run, actor).await?;
-    let root = content_root(db).await?;
-    let txn = crate::db::begin_write(db, agent_session::Entity).await?;
-    lock_parent(&txn, run, actor, &parent.device_id, None).await?;
+    let read_db = db.read();
+    let root = content_root(&read_db).await?;
     let row = attachment::Entity::find_by_id(id)
         .filter(attachment::Column::ConversationId.eq(run))
         .filter(attachment::Column::ActorId.eq(actor))
-        .filter(attachment::Column::DeviceId.eq(parent.device_id))
-        .one(&txn)
+        .filter(attachment::Column::DeviceId.eq(&parent.device_id))
+        .one(&read_db)
         .await?
         .ok_or_else(invalid)?;
     let mut metadata = decode(&row)?;
@@ -386,21 +385,56 @@ pub async fn read(
         .verify(&content)
         .map_err(|e| DbErr::Custom(e.message))?;
     if consume {
-        metadata.last_accessed_at_unix_ms = std::cmp::max(
-            database_time(&txn).await?,
-            metadata.last_accessed_at_unix_ms,
-        );
-        attachment::Entity::update_many()
-            .col_expr(
-                attachment::Column::LastAccessedAtUnixMs,
-                Expr::value(metadata.last_accessed_at_unix_ms as i64),
-            )
-            .filter(attachment::Column::Id.eq(id))
-            .exec(&txn)
-            .await?;
+        metadata.last_accessed_at_unix_ms =
+            touch_accessed_with_device(db, run, actor, &parent.device_id, id).await?;
     }
-    txn.commit().await?;
     Ok(PreparedAttachment { metadata, content })
+}
+
+/// Records a successful attachment read without re-reading or re-hashing file bytes.
+pub async fn touch_accessed(
+    db: &DatabaseConnection,
+    run: &str,
+    actor: &str,
+    id: &str,
+) -> Result<(), DbErr> {
+    let parent = subject(db, run, actor).await?;
+    touch_accessed_with_device(db, run, actor, &parent.device_id, id)
+        .await
+        .map(|_| ())
+}
+
+async fn touch_accessed_with_device(
+    db: &DatabaseConnection,
+    run: &str,
+    actor: &str,
+    device_id: &str,
+    id: &str,
+) -> Result<u64, DbErr> {
+    let txn = crate::db::begin_write(db, agent_session::Entity).await?;
+    lock_parent(&txn, run, actor, device_id, None).await?;
+    let current = attachment::Entity::find_by_id(id)
+        .select_only()
+        .column(attachment::Column::LastAccessedAtUnixMs)
+        .filter(attachment::Column::ConversationId.eq(run))
+        .filter(attachment::Column::ActorId.eq(actor))
+        .filter(attachment::Column::DeviceId.eq(device_id))
+        .into_tuple::<i64>()
+        .one(&txn)
+        .await?
+        .ok_or_else(invalid)?;
+    let previous = u64::try_from(current).map_err(|_| invalid())?;
+    let updated = std::cmp::max(database_time(&txn).await?, previous);
+    attachment::Entity::update_many()
+        .col_expr(
+            attachment::Column::LastAccessedAtUnixMs,
+            Expr::value(updated as i64),
+        )
+        .filter(attachment::Column::Id.eq(id))
+        .exec(&txn)
+        .await?;
+    txn.commit().await?;
+    Ok(updated)
 }
 
 async fn content_root(db: &impl ConnectionTrait) -> Result<std::path::PathBuf, DbErr> {

@@ -230,13 +230,14 @@ pub async fn bind_permission_request(
     Ok(())
 }
 
-/// Recover the approved confirmation metadata matching an exact authorized call.
-pub fn approved_confirmation_on_device(
+/// Recover the approved confirmation metadata and exact item grant id
+/// matching an authorized call.
+pub fn approved_confirmation_with_grant_on_device(
     session: &PersistedAgentSession,
     device_id: &str,
     call: &ToolCall,
     expected_resource_scope: &[String],
-) -> Result<SkillMaterializeConfirmationBinding, AgentError> {
+) -> Result<(SkillMaterializeConfirmationBinding, String), AgentError> {
     if call.name != crate::tool_names::SKILL_MATERIALIZE_BUNDLE {
         return Err(denied("expected skill_materialize_bundle call"));
     }
@@ -260,7 +261,8 @@ pub fn approved_confirmation_on_device(
             let Some(conf) = &item.skill_materialize_confirmation else {
                 continue;
             };
-            if item.tool_name != crate::tool_names::SKILL_MATERIALIZE_BUNDLE
+            if !session.permission_item_approved(request, &item.item_id)
+                || item.tool_name != crate::tool_names::SKILL_MATERIALIZE_BUNDLE
                 || item.validate().is_err()
                 || item.canonical_input_digest_sha256.as_deref() != Some(digest.as_str())
                 || item.resource_scope != expected_resource_scope
@@ -272,7 +274,12 @@ pub fn approved_confirmation_on_device(
                 continue;
             }
             validate_confirmation(conf)?;
-            return Ok(conf.clone());
+            let grant_id = crate::permission_grant::permission_item_grant_id(
+                &session.conversation_id,
+                request,
+                &item.item_id,
+            );
+            return Ok((conf.clone(), grant_id));
         }
     }
     Err(denied(
@@ -280,11 +287,23 @@ pub fn approved_confirmation_on_device(
     ))
 }
 
+/// Recover the approved confirmation metadata matching an exact authorized call.
+pub fn approved_confirmation_on_device(
+    session: &PersistedAgentSession,
+    device_id: &str,
+    call: &ToolCall,
+    expected_resource_scope: &[String],
+) -> Result<SkillMaterializeConfirmationBinding, AgentError> {
+    approved_confirmation_with_grant_on_device(session, device_id, call, expected_resource_scope)
+        .map(|(binding, _)| binding)
+}
+
 /// Durable preflight for `materialize_skill_bundle`, analogous to `LaunchCallPreflight`.
 pub struct SkillMaterializePreflight {
     target: ObjectRef,
     action: ComputerActionKind,
     confirmation: SkillMaterializeConfirmationBinding,
+    required_grant_id: String,
     capability: CapabilityDescriptor,
     provider_id: String,
     surface: ProductSurface,
@@ -334,7 +353,8 @@ impl SkillMaterializePreflight {
         }
         let args = SkillMaterializeArgs::parse_from_call(call)?;
         let resource_scope = fresh_object_resource_scope(std::slice::from_ref(&target));
-        let binding = approved_confirmation_on_device(session, device_id, call, &resource_scope)?;
+        let (binding, required_grant_id) =
+            approved_confirmation_with_grant_on_device(session, device_id, call, &resource_scope)?;
         let conf = &binding.confirmation;
         let mut sorted_paths = args.paths;
         sorted_paths.sort();
@@ -375,6 +395,7 @@ impl SkillMaterializePreflight {
             target,
             action,
             confirmation: binding,
+            required_grant_id,
             capability: capability.clone(),
             provider_id: provider.wire.provider_id.clone(),
             surface,
@@ -397,6 +418,12 @@ impl SkillMaterializePreflight {
 
     pub fn confirmation(&self) -> &SkillMaterializeConfirmationBinding {
         &self.confirmation
+    }
+
+    /// Exact grant id derived from the approved permission item backing this
+    /// confirmation, so execution cannot consume an older request's grant.
+    pub fn required_grant_id(&self) -> &str {
+        &self.required_grant_id
     }
 
     pub fn canonical_input_json(&self) -> &str {
@@ -694,5 +721,37 @@ mod tests {
         };
         let call = preflight.grant_call(&subject).unwrap();
         assert!(is_capability_grant_candidate(&grants[0], &call));
+        assert_eq!(
+            preflight.required_grant_id(),
+            crate::permission_grant::permission_item_grant_id(
+                &session.conversation_id,
+                &request,
+                &item.item_id
+            )
+        );
+        // Selecting with a different required_grant_id must refuse the older active grant.
+        assert!(matches!(
+            crate::capability_grant::select_grant_with_required_id(
+                &grants,
+                &call,
+                session.trigger_origin,
+                Some("grant-other-request"),
+            ),
+            crate::capability_grant::GrantSelection::Required { .. }
+        ));
+        // PartiallyApproved without an approved decision record for this item must fail closed.
+        let mut partial = session.permission_requests[0].clone();
+        partial.state = PermissionRequestState::PartiallyApproved;
+        session.permission_requests = vec![partial];
+        session.permission_decisions.clear();
+        assert!(
+            approved_confirmation_with_grant_on_device(
+                &session,
+                "dev1",
+                &dispatch_call,
+                preflight.resource_scope(),
+            )
+            .is_err()
+        );
     }
 }

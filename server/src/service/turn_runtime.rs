@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use desk_signal::model::SharedConnectionMap;
 use desk_turn::model::{Statistics, TurnApiState, TurnSettings};
 use desk_turn::runtime::TurnPosture;
-use desk_turn::service::startup_turn_server;
+use desk_turn::service::startup_turn_server_with_observer;
 use desk_turn::supervisor::{
     StartedRuntime, TurnRuntimeDriver, TurnRuntimeHandle, TurnRuntimeParams, TurnSupervisorHandle,
 };
@@ -76,11 +76,12 @@ impl TurnRuntimeDriver for HostTurnDriver {
             self.connection_map.clone(),
             statistics.clone(),
         ));
-        let api_state = startup_turn_server(
+        let api_state = startup_turn_server_with_observer(
             settings,
-            auth,
+            auth.clone(),
             statistics,
             Arc::new(desk_turn::service::AllowAllRelayTrafficGate),
+            auth,
         )
         .await
         .map_err(|e| e.to_string())?;

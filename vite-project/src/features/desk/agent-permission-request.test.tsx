@@ -79,7 +79,7 @@ describe('shared permission review', () => {
         expect(screen.queryByText('pages.aiAgent.permissionMaxUses')).not.toBeInTheDocument();
         expect(screen.queryAllByRole('spinbutton')).toHaveLength(0);
         fireEvent.click(submit());
-        expect(onDecide.mock.calls[0][1][0]).toMatchObject({ resource_scope: ['external_web_host:example.com'] });
+        expect(onDecide.mock.calls[0][1][0]).toMatchObject({ resourceScope: ['external_web_host:example.com'] });
     });
     it('shows a pending state only once in the review card', () => {
         render(<AgentPermissionRequest request={request()} canDecide onDecide={vi.fn()} />);
@@ -146,7 +146,7 @@ describe('shared permission review', () => {
         expect(screen.queryByText('pages.aiAgent.localUiCheck')).toBeNull();
         expect(screen.getByRole('checkbox', { name: operation })).toBeChecked();
         fireEvent.click(submit());
-        expect(onDecide.mock.calls[0][1][0]).toMatchObject({ decision: 'approve', operation_scope: [operation] });
+        expect(onDecide.mock.calls[0][1][0]).toMatchObject({ decision: 'approve', operationScope: [operation] });
     });
     it.each(['set_value', 'set_range_value', 'set_expanded'] as const)('shows the observed application and allows narrowing approval to %s', (action) => {
         const onDecide = vi.fn().mockResolvedValue(true);
@@ -160,7 +160,7 @@ describe('shared permission review', () => {
         expect(screen.getByRole('checkbox', { name: 'Calendar' })).toBeChecked();
         fireEvent.click(screen.getByRole('checkbox', { name: 'ui:invoke' }));
         fireEvent.click(submit());
-        expect(onDecide.mock.calls[0][1][0]).toMatchObject({ decision: 'approve', resource_scope: ['ui_application:sha256:opaque'], operation_scope: [`ui:${action}`], max_uses: 8 });
+        expect(onDecide.mock.calls[0][1][0]).toMatchObject({ decision: 'approve', resourceScope: ['ui_application:sha256:opaque'], operationScope: [`ui:${action}`], maxUses: 8 });
     });
     it('shows background input scope and narrows actions independently of semantic UI', () => {
         const onDecide = vi.fn().mockResolvedValue(true);
@@ -174,7 +174,7 @@ describe('shared permission review', () => {
         expect(screen.getByRole('checkbox', { name: 'Calendar' })).toBeChecked();
         fireEvent.click(screen.getByRole('checkbox', { name: 'background_input:click' }));
         fireEvent.click(submit());
-        expect(onDecide.mock.calls[0][1][0]).toMatchObject({ decision: 'approve', resource_scope: ['ui_application:sha256:opaque'], operation_scope: ['background_input:type_text'], max_uses: 8 });
+        expect(onDecide.mock.calls[0][1][0]).toMatchObject({ decision: 'approve', resourceScope: ['ui_application:sha256:opaque'], operationScope: ['background_input:type_text'], maxUses: 8 });
     });
     it('rejects native UI approval without an application scope', () => {
         const onDecide = vi.fn().mockResolvedValue(true);
@@ -191,7 +191,7 @@ describe('shared permission review', () => {
         fireEvent.click(screen.getByRole('checkbox', { name: 'target:b' }));
         fireEvent.click(submit());
         expect(onDecide).toHaveBeenCalledWith(value, [
-            { itemId: 'read', decision: 'approve', resource_scope: ['target:a'], operation_scope: ['observe'], export_destinations: [], max_uses: 2 },
+            { itemId: 'read', decision: 'approve', resourceScope: ['target:a'], operationScope: ['observe'], exportDestinations: [], maxUses: 2 },
             { itemId: 'command', decision: 'deny' }, { itemId: 'file', decision: 'deny' }, { itemId: 'output', decision: 'deny' },
         ]);
     });
@@ -236,7 +236,7 @@ describe('shared permission review', () => {
         expect(card).toHaveTextContent('report.pdf · 2.0 KiB');
         expect(card).toHaveTextContent('pages.aiAgent.browserActionConfirmation.omittedElements');
         fireEvent.click(submit());
-        expect(onDecide.mock.calls[0][1][0]).toMatchObject({ itemId: 'upload', decision: 'approve', max_uses: 2 });
+        expect(onDecide.mock.calls[0][1][0]).toMatchObject({ itemId: 'upload', decision: 'approve', maxUses: 2 });
     });
     it.each(['disabled', 'busy', 'waitingForTurn'] as const)('blocks both approval and denial when %s', flag => {
         const onDecide = vi.fn().mockResolvedValue(true);
@@ -333,13 +333,13 @@ describe('shared permission review', () => {
             const onDecide = vi.fn().mockResolvedValue(true);
             const { unmount } = render(<AgentPermissionRequest request={command()} canDecide onDecide={onDecide} />);
             fireEvent.click(submit());
-            expect(onDecide.mock.calls[0][1][0]).toMatchObject({ decision: 'approve', resource_scope: ['target:current_device', input, plan], operation_scope: ['command_run'] });
+            expect(onDecide.mock.calls[0][1][0]).toMatchObject({ decision: 'approve', resourceScope: ['target:current_device', input, plan], operationScope: ['command_run'] });
             unmount();
             onDecide.mockClear();
             render(<AgentPermissionRequest request={command()} canDecide onDecide={onDecide} />);
             fireEvent.click(screen.getByRole('checkbox', { name: 'target:current_device' }));
             fireEvent.click(submit());
-            expect(onDecide.mock.calls[0][1][0].resource_scope).toEqual([input, plan]);
+            expect(onDecide.mock.calls[0][1][0].resourceScope).toEqual([input, plan]);
         });
         it('shows the command before the scope', () => {
             render(<AgentPermissionRequest request={command()} canDecide onDecide={vi.fn()} />);
@@ -426,6 +426,6 @@ describe('shared permission review', () => {
         expect(screen.getByRole('spinbutton')).toBeDisabled();
         expect(screen.getByRole('spinbutton')).toHaveValue(1);
         fireEvent.click(submit());
-        expect(onDecide.mock.calls[0][1][0]).toMatchObject({ decision: 'approve', max_uses: 1 });
+        expect(onDecide.mock.calls[0][1][0]).toMatchObject({ decision: 'approve', maxUses: 1 });
     });
 });

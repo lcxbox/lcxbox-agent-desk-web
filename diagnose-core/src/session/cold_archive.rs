@@ -134,13 +134,30 @@ fn is_recovery_placeholder_needing_label(message: &ChatMessage) -> bool {
     let Some(call_id) = message.tool_call_id.as_deref() else {
         return false;
     };
-    message.role == ChatRole::Tool
-        && message.data_envelope.is_none()
-        && message.message_id == recovery_message_id(call_id)
-        && matches!(
-            message.text.as_str(),
-            RECOVER_NOT_EXECUTED | RECOVER_OUTCOME_UNKNOWN | RECOVER_INTERRUPTED
-        )
+    if message.role != ChatRole::Tool
+        || message.data_envelope.is_some()
+        || message.message_id != recovery_message_id(call_id)
+    {
+        return false;
+    }
+    if matches!(
+        message.text.as_str(),
+        RECOVER_NOT_EXECUTED | RECOVER_OUTCOME_UNKNOWN | RECOVER_INTERRUPTED
+    ) {
+        return true;
+    }
+    message.background_task_id.as_deref().is_some_and(|bg_id| {
+        message.text
+            == crate::chat::background_task_running_result(
+                bg_id,
+                desk_agent_protocol::exec::ExecRunMode::Foreground,
+            )
+            || message.text
+                == crate::chat::background_task_running_result(
+                    bg_id,
+                    desk_agent_protocol::exec::ExecRunMode::Background,
+                )
+    })
 }
 
 impl PersistedAgentSession {

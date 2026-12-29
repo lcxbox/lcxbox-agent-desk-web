@@ -1034,7 +1034,13 @@ impl MediaProducer {
     /// Execute one FIFO media-slot command. Command acceptance is echoed on
     /// the reliable event lane; actual streaming/active/off truth is emitted
     /// separately by the runner threads with the same epoch/generation.
-    pub fn apply_media_settings(&self, command: ApplyMediaSettingsPayload) {
+    /// Returns `(updated_payload, capture_generation)` when a video
+    /// `Start`/`Restart` was accepted so the worker runtime can keep
+    /// `InputDispatcher`, `vd_state`, and epoch tracking synchronized.
+    pub fn apply_media_settings(
+        &self,
+        command: ApplyMediaSettingsPayload,
+    ) -> Option<(StartMediaPayload, u64)> {
         let generation = match &command.action {
             MediaSettingsAction::LiveVideo {
                 target_generation, ..
@@ -1073,6 +1079,7 @@ impl MediaProducer {
         let guard_matches =
             epoch_matches && (expected_current.is_none() || current_generation == expected_current);
 
+        let mut updated_video: Option<(StartMediaPayload, u64)> = None;
         let outcome = match command.action.clone() {
             MediaSettingsAction::LiveVideo { settings, .. } if guard_matches => {
                 self.update_settings(settings);
@@ -1084,6 +1091,14 @@ impl MediaProducer {
                     command.media_kind,
                     settings,
                 ) {
+                    if command.media_kind == MediaKind::Video {
+                        updated_video = self
+                            .inner
+                            .lock()
+                            .expect("media producer lock poisoned")
+                            .get(&command.connection_id)
+                            .map(|task| (task.start_payload.clone(), task.generation));
+                    }
                     MediaSettingsApplyOutcome::Accepted
                 } else {
                     MediaSettingsApplyOutcome::Failed
@@ -1102,6 +1117,14 @@ impl MediaProducer {
                     command.media_kind,
                     settings,
                 ) {
+                    if command.media_kind == MediaKind::Video {
+                        updated_video = self
+                            .inner
+                            .lock()
+                            .expect("media producer lock poisoned")
+                            .get(&command.connection_id)
+                            .map(|task| (task.start_payload.clone(), task.generation));
+                    }
                     MediaSettingsApplyOutcome::Accepted
                 } else {
                     MediaSettingsApplyOutcome::Failed
@@ -1121,6 +1144,7 @@ impl MediaProducer {
                     .then_some(DeskErrorCode::ACTION_NEED_RETRY.code()),
             },
         ));
+        updated_video
     }
 
     /// Stop every active pipeline. Called by `worker::session` on

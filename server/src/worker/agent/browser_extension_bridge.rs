@@ -12,7 +12,7 @@ mod native_chrome;
 pub mod native_host;
 pub mod native_manifest;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -399,6 +399,7 @@ struct BrowserExtensionState {
     pages: HashMap<String, BrowserPageRef>,
     pending: HashMap<String, dispatch::Pending>,
     issued_calls: HashSet<String>,
+    issued_call_order: VecDeque<String>,
 }
 
 #[derive(Debug, Default)]
@@ -530,6 +531,7 @@ impl BrowserExtensionBroker {
         fail_pending(&mut state, BrowserExtensionBridgeError::Disconnected);
         state.pages.clear();
         state.issued_calls.clear();
+        state.issued_call_order.clear();
         state.connection = Some(ConnectedExtension {
             revision,
             adapter,
@@ -571,6 +573,7 @@ impl BrowserExtensionBroker {
         state.surface = None;
         state.pages.clear();
         state.issued_calls.clear();
+        state.issued_call_order.clear();
     }
 
     #[cfg(test)]
@@ -739,10 +742,28 @@ impl BrowserExtensionBroker {
             if state.issued_calls.contains(&request.call_id) {
                 return Err(BrowserExtensionBridgeError::DuplicateRequest);
             }
-            if state.pending.len() >= dispatch::CAPACITY
-                || state.issued_calls.len() >= dispatch::MAX_CALL_IDS
-            {
+            if state.pending.len() >= dispatch::CAPACITY {
                 return Err(BrowserExtensionBridgeError::Busy);
+            }
+            if state.issued_calls.len() >= dispatch::MAX_CALL_IDS {
+                // Evict oldest completed call IDs while keeping every in-flight
+                // ID pinned so long-lived connections never wedge at 4,096 calls.
+                let mut scanned = 0usize;
+                let total = state.issued_call_order.len();
+                while state.issued_calls.len() >= dispatch::MAX_CALL_IDS && scanned < total {
+                    scanned += 1;
+                    let Some(oldest) = state.issued_call_order.pop_front() else {
+                        break;
+                    };
+                    if state.pending.contains_key(&oldest) {
+                        state.issued_call_order.push_back(oldest);
+                    } else {
+                        state.issued_calls.remove(&oldest);
+                    }
+                }
+                if state.issued_calls.len() >= dispatch::MAX_CALL_IDS {
+                    return Err(BrowserExtensionBridgeError::Busy);
+                }
             }
             if state.surface.as_ref() != Some(surface)
                 || extension_action_page(&canonical_request.action).is_some_and(|page| {
@@ -759,6 +780,7 @@ impl BrowserExtensionBroker {
                 mpsc::error::TrySendError::Closed(_) => BrowserExtensionBridgeError::Disconnected,
             })?;
             state.issued_calls.insert(request.call_id.clone());
+            state.issued_call_order.push_back(request.call_id.clone());
             state.pending.insert(
                 request.call_id.clone(),
                 dispatch::Pending {
@@ -969,8 +991,8 @@ pub(super) fn spawn_ipc_listener(
                     ));
                 }
                 Err(error) => {
-                    log::warn!("Browser extension IPC listener stopped: {error}");
-                    break;
+                    log::warn!("Browser extension IPC listener accept failed: {error}");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
                 }
             }
         }
@@ -2031,5 +2053,76 @@ mod tests {
         candidate = authoritative.clone();
         candidate.observed_at_unix_ms += 1;
         assert!(!same_page_identity(&candidate, &authoritative));
+    }
+
+    #[tokio::test]
+    async fn issued_calls_ring_evicts_completed_ids_past_limit_without_wedging() {
+        let broker = Arc::new(bound_test_broker());
+        let (outbound_tx, mut outbound_rx) = mpsc::channel(dispatch::CAPACITY);
+        let revision = broker
+            .attach("device-1", "session-1", &extension_hello(), outbound_tx)
+            .unwrap();
+        let responder = tokio::spawn(async move {
+            while let Some(outbound) = outbound_rx.recv().await {
+                assert!(outbound.try_begin());
+                let _: BrowserExtensionRequest = serde_json::from_str(&outbound).unwrap();
+            }
+        });
+        let surface = broker.surface_ref().unwrap();
+        // Pre-seed MAX_CALL_IDS completed entries; the very next dispatch must
+        // evict the oldest completed entry instead of returning Busy forever.
+        {
+            let mut state = broker.state.lock().unwrap();
+            for i in 0..dispatch::MAX_CALL_IDS {
+                let id = format!("old-{i}");
+                state.issued_calls.insert(id.clone());
+                state.issued_call_order.push_back(id);
+            }
+        }
+        let request = BrowserActionRequest {
+            schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
+            call_id: "fresh-call".into(),
+            action: BrowserAction::OpenPage {
+                target: BrowserNavigationTarget {
+                    url: "https://example.com/".into(),
+                    origin: BrowserOrigin {
+                        kind: BrowserOriginKind::Https,
+                        host_ascii: "example.com".into(),
+                        port: 443,
+                    },
+                },
+            },
+        };
+        let broker_complete = Arc::clone(&broker);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            broker_complete.complete_for_revision(
+                revision,
+                BrowserExtensionResponse {
+                    schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
+                    message_type: BrowserExtensionResponseType::Response,
+                    request_id: "fresh-call".into(),
+                    ok: false,
+                    result: None,
+                    error_code: Some("extension_test_done".into()),
+                },
+            );
+        });
+        let result = broker.execute(&surface, &request).await;
+        // Eviction succeeded: we reached extension execution rather than Busy.
+        assert!(
+            !matches!(result, Err(BrowserExtensionBridgeError::Busy)),
+            "unexpected Busy after evicting completed call IDs: {result:?}"
+        );
+        // The oldest ID was evicted while the recent call ID stays duplicate-guarded.
+        assert!(
+            !broker.state.lock().unwrap().issued_calls.contains("old-0"),
+            "expected oldest completed call ID to be evicted"
+        );
+        assert_eq!(
+            broker.execute(&surface, &request).await,
+            Err(BrowserExtensionBridgeError::DuplicateRequest)
+        );
+        responder.abort();
     }
 }

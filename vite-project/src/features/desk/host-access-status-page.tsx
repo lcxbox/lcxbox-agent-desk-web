@@ -156,7 +156,7 @@ export default function HostAccessStatusPage() {
     useEffect(() => {
         const receive = (event: Event) => {
             const result = (event as CustomEvent<ControlResult>).detail;
-            if (result.request_id !== pendingRequest) return;
+            if (pendingRequestRef.current === null || result.request_id !== pendingRequestRef.current) return;
             pendingRequestRef.current = null;
             setPendingRequest(null);
             setPendingDisconnectId(null);
@@ -164,7 +164,7 @@ export default function HostAccessStatusPage() {
         };
         window.addEventListener(CONTROL_RESULT_EVENT, receive);
         return () => window.removeEventListener(CONTROL_RESULT_EVENT, receive);
-    }, [pendingRequest, t]);
+    }, [t]);
 
     const requestControl = async (payload: Record<string, unknown>) => {
         if (pendingRequestRef.current !== null) return;
@@ -180,10 +180,12 @@ export default function HostAccessStatusPage() {
         try {
             await emit(CONTROL_EVENT, { request_id, ...payload });
         } catch (error) {
-            pendingRequestRef.current = null;
-            setPendingRequest(null);
-            setPendingDisconnectId(null);
-            setControlError(error instanceof Error ? error.message : String(error));
+            if (pendingRequestRef.current === request_id) {
+                pendingRequestRef.current = null;
+                setPendingRequest(null);
+                setPendingDisconnectId(null);
+                setControlError(error instanceof Error ? error.message : String(error));
+            }
         }
     };
 

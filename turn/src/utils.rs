@@ -45,7 +45,11 @@ pub fn validate_rest_credential(
     realm: &str,
     now_secs: u64,
 ) -> Option<Vec<u8>> {
-    let expiration: u64 = username.split(':').next()?.parse().ok()?;
+    let (exp_str, name) = username.split_once(':')?;
+    if name.is_empty() {
+        return None;
+    }
+    let expiration: u64 = exp_str.parse().ok()?;
     if now_secs >= expiration {
         return None; // expired (boundary `==` counts as expired)
     }
@@ -72,6 +76,13 @@ mod tests {
             key,
             turn::auth::generate_auth_key(&username, REALM, &password)
         );
+    }
+
+    #[test]
+    fn rejects_username_without_colon_or_empty_name() {
+        assert!(validate_rest_credential(SECRET, "9999999999", REALM, 100).is_none());
+        assert!(validate_rest_credential(SECRET, "9999999999:", REALM, 100).is_none());
+        assert!(validate_rest_credential(SECRET, ":host-1", REALM, 100).is_none());
     }
 
     #[test]

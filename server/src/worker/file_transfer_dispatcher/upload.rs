@@ -178,6 +178,29 @@ impl FileTransferDispatcher {
             );
             return;
         }
+        let next_bytes = state.received_bytes.checked_add(chunk_len);
+        if u64::from(chunk_index) != state.received_chunks
+            || state.received_chunks >= state.total_chunks
+            || next_bytes.is_none_or(|total| total > state.expected_bytes)
+        {
+            let _ = self.inner.lock().await.take_upload(&key);
+            Self::discard_partial(&upload, &mut state).await;
+            let expected_index = state.received_chunks;
+            let expected_bytes = state.expected_bytes;
+            drop(state);
+            self.fail_transfer(
+                &connection_id,
+                &transfer_id,
+                DeskErrorCode::INVALID_STATE,
+                format!(
+                    "Invalid upload chunk {chunk_index} (expected index {expected_index}, size limit {expected_bytes} bytes)"
+                ),
+            )
+            .await;
+            self.finish_activity(&connection_id, &transfer_id, FileTransferOutcome::Failed)
+                .await;
+            return;
+        }
         let write_start = Instant::now();
         if let Err(error) = state.file.write_all(&chunk_data).await {
             error!(
@@ -550,6 +573,9 @@ impl FileTransferDispatcher {
                 Ok(())
             }
         };
+        // Reject non-leaf names (including Windows `D:evil.txt` and ADS names)
+        // for every upload target before opening any directory or staging file.
+        super::session_directory::validate_leaf_file_name(file_name)?;
         let directory = match (&req.target_dir, req.target_location) {
             (None, Some(UploadLocation::Downloads)) => {
                 reject_session_key()?;
@@ -605,6 +631,12 @@ impl FileTransferDispatcher {
         let mut destination = None;
         for suffix in 0..if no_replace { 10_000 } else { 1 } {
             let path = directory.join(upload_name(file_name, suffix));
+            if path.parent() != Some(directory.as_path()) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "invalid uploaded file name",
+                ));
+            }
             let occupied = match tokio::fs::symlink_metadata(&path).await {
                 Ok(metadata) => {
                     if !no_replace && metadata.is_dir() {
@@ -727,5 +759,154 @@ mod explicit_target_tests {
             explicit_upload_dir("").as_deref(),
             cfg!(unix).then_some(std::path::Path::new("/"))
         );
+    }
+
+    #[test]
+    fn leaf_file_name_rejects_drive_relative_and_ads_names() {
+        for bad in [
+            "",
+            ".",
+            "..",
+            "D:evil.txt",
+            "file:stream",
+            "a/b",
+            "a\\b",
+            "a\0b",
+        ] {
+            assert!(
+                super::super::session_directory::validate_leaf_file_name(bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+        assert!(super::super::session_directory::validate_leaf_file_name("report.txt").is_ok());
+        assert!(super::super::session_directory::validate_leaf_file_name(".env").is_ok());
+    }
+
+    #[tokio::test]
+    async fn handle_binary_rejects_out_of_order_and_oversized_chunks_and_discards_staging() {
+        use desk_ipc_protocol::dual_transport::inprocess;
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, mut rx) = inprocess::make_event_inprocess_with_cap::<FileTransferPayload>(16);
+        let (activity_tx, _activity_rx) = mpsc::unbounded_channel();
+        let (policy, _mirror, _upstream) = PolicyAccess::for_test(
+            desk_signal_facade::model::security_settings::SecuritySettings {
+                allow_file_transfer: Some(true),
+                ..Default::default()
+            },
+        );
+        let mut d = FileTransferDispatcher::new(
+            tx,
+            policy,
+            Arc::new(HostControlHub::new_local()),
+            ConnectionCeilingStore::new(),
+            activity_tx,
+        );
+        d.download_directory = Some(dir.path().to_path_buf());
+        d.start_connection(&StartMediaPayload {
+            resolved_wayland_control_mode: None,
+            connection_id: "c1".into(),
+            connection_epoch: "e1".into(),
+            video_generation: 1,
+            audio_generation: 1,
+            video_codec: desk_ipc_protocol::message::MediaCodec::H264,
+            video_encoder: desk_signal_facade::model::media_capability::VideoEncoderId::X264,
+            video_device: None,
+            fps: 30,
+            bitrate_kbps: 0,
+            quality: 0,
+            start_video: true,
+            audio: None,
+            image_capture: "default".to_string(),
+            enable_dirty_rect: false,
+            show_mouse: false,
+        })
+        .await;
+
+        let make_frame = |tid: &str, idx: u32, data: &[u8]| FileTransferPayload {
+            connection_id: "c1".into(),
+            data: build_binary_chunk(tid, idx, data),
+            is_text: false,
+            transfer_id: Some(tid.into()),
+        };
+
+        // 1. Out-of-order chunk (chunk_index 1 when expecting 0)
+        let t_order = "00000000-0000-4000-8000-000000000011";
+        d.accept_upload(
+            "c1".into(),
+            UploadRequest {
+                transfer_id: t_order.into(),
+                file_name: "a.bin".into(),
+                file_size: 8,
+                chunk_size: 4,
+                target_dir: Some(dir.path().to_string_lossy().into_owned()),
+                target_location: None,
+                session_key: None,
+                total_chunks: 2,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        let staging_order = d
+            .inner
+            .lock()
+            .await
+            .upload_states
+            .get(&TransferKey::new("c1", t_order))
+            .unwrap()
+            .staging
+            .clone();
+        assert!(staging_order.exists());
+        d.handle_binary(make_frame(t_order, 1, b"1234")).await;
+        assert!(!staging_order.exists());
+        assert!(
+            !d.inner
+                .lock()
+                .await
+                .upload_states
+                .contains_key(&TransferKey::new("c1", t_order))
+        );
+
+        // 2. Oversized chunk exceeding expected_bytes
+        let t_size = "00000000-0000-4000-8000-000000000022";
+        d.accept_upload(
+            "c1".into(),
+            UploadRequest {
+                transfer_id: t_size.into(),
+                file_name: "b.bin".into(),
+                file_size: 4,
+                chunk_size: 4,
+                target_dir: Some(dir.path().to_string_lossy().into_owned()),
+                target_location: None,
+                session_key: None,
+                total_chunks: 1,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        let staging_size = d
+            .inner
+            .lock()
+            .await
+            .upload_states
+            .get(&TransferKey::new("c1", t_size))
+            .unwrap()
+            .staging
+            .clone();
+        d.handle_binary(make_frame(t_size, 0, b"123456")).await;
+        assert!(!staging_size.exists());
+        let mut saw_error = false;
+        while let Ok(Some(frame)) = tokio::time::timeout(Duration::from_millis(50), rx.recv()).await
+        {
+            if let Ok(FileTransferMessage::TransferError(err)) =
+                serde_json::from_slice::<FileTransferMessage>(&frame.data)
+                && err.transfer_id == t_size
+                && err.error_code == DeskErrorCode::INVALID_STATE
+            {
+                saw_error = true;
+            }
+        }
+        assert!(saw_error);
     }
 }

@@ -1705,6 +1705,37 @@ impl GoalRun {
         Ok(true)
     }
 
+    /// Atomically replace an unstarted independent reservation (used during
+    /// steering takeover when the unsent call's upper bound changed) without
+    /// creating a fake settlement. Restores the previous reservation on error.
+    pub fn replace_unstarted_independent_with_id(
+        &mut self,
+        id: &str,
+        new_upper: GoalUsage,
+        now_unix_ms: u64,
+    ) -> Result<bool, GoalError> {
+        valid_id(id)?;
+        if self.independent_settlements.contains_key(id) {
+            return Err(GoalError::InvalidState);
+        }
+        let Some(previous) = self.independent_reservations.remove(id) else {
+            return self.reserve_independent_with_id(id, new_upper, now_unix_ms);
+        };
+        if previous == new_upper {
+            self.independent_reservations
+                .insert(id.to_owned(), previous);
+            return Ok(false);
+        }
+        match self.reserve_independent_with_id(id, new_upper, now_unix_ms) {
+            Ok(changed) => Ok(changed),
+            Err(err) => {
+                self.independent_reservations
+                    .insert(id.to_owned(), previous);
+                Err(err)
+            }
+        }
+    }
+
     /// Known physical usage may arrive after the source closes and may exceed an
     /// estimate. Keep the incurred facts; subsequent reservations fail on totals.
     pub fn settle_independent_with_id(
@@ -1802,9 +1833,8 @@ impl GoalRun {
             .budget_reservations
             .get(id)
             .ok_or(GoalError::InvalidState)?;
-        if !actual.within(reserved) {
-            return Err(GoalError::BudgetExceeded);
-        }
+        // Actual model usage can exceed the reservation upper bound; settle the
+        // true usage and release the reservation instead of stranding it open.
         let remaining = self
             .reserved
             .checked_sub(reserved)
@@ -2317,12 +2347,9 @@ impl GoalRun {
             .reserved
             .checked_sub(charge)
             .ok_or(GoalError::InvalidState)?;
-        if !next_used
+        let over_budget = !next_used
             .checked_add(next_reserved)
-            .is_some_and(|usage| usage.fits(self.limits))
-        {
-            return Err(GoalError::BudgetExceeded);
-        }
+            .is_some_and(|usage| usage.fits(self.limits));
         self.used = next_used;
         self.reserved = next_reserved;
         self.budget_settlements
@@ -2340,6 +2367,7 @@ impl GoalRun {
         self.input_revision = next_revision;
         self.state_version = state_version;
         self.state = if now_unix_ms >= self.deadline_unix_ms {
+            self.device_unavailable_since_unix_ms = None;
             GoalState::Failed
         } else if interrupted
             || awaiting_work
@@ -2347,6 +2375,8 @@ impl GoalRun {
             || prior_state == GoalState::Paused(GoalPauseReason::Recovery)
         {
             GoalState::Paused(GoalPauseReason::Recovery)
+        } else if over_budget {
+            GoalState::Paused(GoalPauseReason::Budget)
         } else if let GoalState::Paused(reason) = prior_state {
             GoalState::Paused(reason)
         } else {
@@ -2616,6 +2646,7 @@ impl GoalRun {
             .state_version
             .checked_add(1)
             .ok_or(GoalError::ArithmeticOverflow)?;
+        self.model_wait_attempts = 0;
         self.device_wait_attempts = 1;
         self.device_unavailable_since_unix_ms
             .get_or_insert(now_unix_ms);
@@ -3652,6 +3683,40 @@ mod tests {
     }
 
     #[test]
+    fn replace_unstarted_independent_with_id_updates_or_restores_on_budget_error() {
+        let mut goal = goal();
+        let now = goal.updated_at_unix_ms + 1;
+        let first = GoalUsage {
+            model_calls: 1,
+            input_tokens: 100,
+            ..Default::default()
+        };
+        let second = GoalUsage {
+            model_calls: 1,
+            input_tokens: 250,
+            ..Default::default()
+        };
+        let too_large = GoalUsage {
+            model_calls: 1,
+            input_tokens: u64::MAX / 2,
+            ..Default::default()
+        };
+        goal.reserve_independent_with_id("ind-1", first, now)
+            .unwrap();
+        assert_eq!(
+            goal.replace_unstarted_independent_with_id("ind-1", second, now + 1),
+            Ok(true)
+        );
+        assert_eq!(goal.independent_reservations.get("ind-1"), Some(&second));
+        assert!(!goal.independent_settlements.contains_key("ind-1"));
+        assert_eq!(
+            goal.replace_unstarted_independent_with_id("ind-1", too_large, now + 2),
+            Err(GoalError::BudgetExceeded)
+        );
+        assert_eq!(goal.independent_reservations.get("ind-1"), Some(&second));
+    }
+
+    #[test]
     fn settled_independent_entries_are_compacted_without_double_charging() {
         let mut goal = goal();
         let calls = 3 * 512 + 1;
@@ -4207,5 +4272,51 @@ mod tests {
             .unwrap();
         assert_eq!(goal.stalled_slices, 1);
         goal.validate().unwrap();
+    }
+
+    #[test]
+    fn wait_for_device_and_deadline_revise_and_over_reserved_settle_preserve_invariants() {
+        // wait_for_device clears model_wait_attempts before entering Waiting(Device).
+        let mut g = goal();
+        g.model_wait_attempts = 2;
+        g.wait_for_device(1_001).unwrap();
+        assert_eq!(g.model_wait_attempts, 0);
+        g.validate().unwrap();
+
+        // revise_input past deadline clears device_unavailable_since_unix_ms.
+        let mut g = goal();
+        g.device_unavailable_since_unix_ms = Some(1_000);
+        let past_deadline = g.deadline_unix_ms;
+        let next_rev = g.input_revision + 1;
+        g.revise_input(next_rev, past_deadline).unwrap();
+        assert_eq!(g.state, GoalState::Failed);
+        assert_eq!(g.device_unavailable_since_unix_ms, None);
+        g.validate().unwrap();
+
+        // settle_with_id releases reservation even when actual usage exceeds reserved bound.
+        let mut g = goal();
+        g.claim_slice(1_001).unwrap();
+        let reserved = GoalUsage {
+            model_calls: 1,
+            input_tokens: 10,
+            ..GoalUsage::default()
+        };
+        let actual = GoalUsage {
+            model_calls: 1,
+            input_tokens: 25,
+            ..GoalUsage::default()
+        };
+        g.reserve_with_id("over-est", reserved, 1_001).unwrap();
+        assert_eq!(g.settle_with_id("over-est", actual, 1_002), Ok(true));
+        assert!(g.budget_reservations.is_empty());
+        assert_eq!(
+            g.reserved,
+            GoalUsage {
+                slices: 1,
+                ..GoalUsage::default()
+            }
+        );
+        assert_eq!(g.used.input_tokens, 25);
+        g.validate().unwrap();
     }
 }

@@ -271,7 +271,11 @@ async fn relay_or_not_found_not_found_falls_through() {
 fn frame(to: Option<&str>, is_response: bool) -> SignalingModel {
     SignalingModel::new(
         "req-1",
-        SignalingType::ListTerminalCommands,
+        if is_response {
+            SignalingType::TerminalCommandsListed
+        } else {
+            SignalingType::ListTerminalCommands
+        },
         None,
         to.map(str::to_string),
         None,
@@ -356,4 +360,213 @@ fn classify_request_with_target_honors_explicit_ignore() {
         } => assert!(ignore_not_found),
         _ => panic!("expected Deliver"),
     }
+}
+
+#[actix_web::test]
+async fn browser_cannot_spoof_response_state_or_code_session_responses() {
+    use crate::model::auth_context::AuthContext;
+    use crate::model::peer::{PeerInfo, SignalingPeer};
+    use crate::model::signal::{SignalingResponseState, SignalingUser};
+    use actix_web::{FromRequest, test::TestRequest, web};
+
+    struct TestUser;
+    impl SignalingUser for TestUser {
+        fn get_access(&self) -> Option<&str> {
+            None
+        }
+        fn get_target_connection_id(&self) -> Option<&str> {
+            None
+        }
+    }
+
+    async fn make_handler(
+        auth: AuthContext,
+    ) -> (actix_web::body::BoxBody, SignalingHandler<TestUser>) {
+        let req = TestRequest::get()
+            .insert_header(("upgrade", "websocket"))
+            .insert_header(("connection", "upgrade"))
+            .insert_header(("sec-websocket-version", "13"))
+            .insert_header(("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="))
+            .to_http_request();
+        let payload = web::Payload::from_request(&req, &mut actix_web::dev::Payload::None)
+            .await
+            .unwrap();
+        let (response, session, _) = actix_ws::handle(&req, payload).unwrap();
+        let remote_desk_type = auth.remote_desk_type;
+        let handler = SignalingHandler::init(
+            "conn-1".into(),
+            SignalingPeer {
+                version_info: None,
+                peer: PeerInfo {
+                    remote_desk_type,
+                    operation_system: Default::default(),
+                    display_name: None,
+                },
+                server: None,
+            },
+            web::Data::new(SharedConnectionMap::new()),
+            session,
+            TestUser,
+            None,
+            None,
+            None,
+            auth,
+            CredentialPolicy::Plain,
+            1,
+            None,
+        )
+        .await
+        .unwrap();
+        (response.into_body(), handler)
+    }
+
+    async fn read_ws_text_frame(body: &mut actix_web::body::BoxBody) -> SignalingModel {
+        use actix_web::body::MessageBody;
+        use std::pin::Pin;
+        let bytes = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            futures::future::poll_fn(|cx| Pin::new(&mut *body).poll_next(cx)),
+        )
+        .await
+        .expect("expected WS frame")
+        .expect("stream open")
+        .expect("valid bytes");
+        let offset = match bytes[1] & 0x7f {
+            126 => 4,
+            127 => 10,
+            _ => 2,
+        };
+        serde_json::from_slice(&bytes[offset..]).unwrap()
+    }
+
+    let ok_state = Some(SignalingResponseState::success());
+    for auth in [
+        AuthContext::cookie(1, RemoteDeskTypeEnum::Browser),
+        AuthContext::code_session("code-1"),
+    ] {
+        let (mut body, mut handler) = make_handler(auth).await;
+        // Spoofed response_state on request frames is refused with a registered error response.
+        let mut req_frame = SignalingModel::new(
+            "r1-req",
+            SignalingType::RequestRemoteAccess,
+            Some("conn-1".into()),
+            Some("peer".into()),
+            None,
+            None,
+        );
+        req_frame.response_state = ok_state.clone();
+        let control = handler
+            .handle_message(serde_json::to_string(&req_frame).unwrap().into())
+            .await
+            .expect("refuse_inbound answers request instead of dropping silently");
+        assert!(matches!(control, MessageControl::Continue));
+        let reply = read_ws_text_frame(&mut body).await;
+        assert_eq!(reply.signaling_type, SignalingType::RemoteAccessInitialized);
+        assert_eq!(reply.request_id, "r1-req");
+        assert_eq!(
+            reply.response_state.as_ref().map(|s| s.error_code),
+            Some(DeskErrorCode::PERMISSION_ERROR.code())
+        );
+
+        // Non-request frames carrying spoofed response_state are refused/dropped cleanly.
+        for ty in [SignalingType::Offer, SignalingType::SendTerminalInput] {
+            let mut m = SignalingModel::new(
+                "r1",
+                ty,
+                Some("conn-1".into()),
+                Some("peer".into()),
+                None,
+                None,
+            );
+            m.response_state = ok_state.clone();
+            let control = handler
+                .handle_message(serde_json::to_string(&m).unwrap().into())
+                .await
+                .expect("refuse_inbound drops non-request frame");
+            assert!(matches!(control, MessageControl::Continue));
+        }
+        // Response-only signaling types from either CookieAuth or CodeSession browser must be rejected.
+        let resp = SignalingModel::new(
+            "r2",
+            SignalingType::ControlAccepted,
+            Some("conn-1".into()),
+            Some("peer".into()),
+            None,
+            None,
+        );
+        let err = handler
+            .handle_message(serde_json::to_string(&resp).unwrap().into())
+            .await
+            .expect_err("browser originating response type must fail");
+        assert!(
+            matches!(err, DeskSignalFacadeError::CustomError(e) if e.error_code == DeskErrorCode::PERMISSION_ERROR)
+        );
+    }
+
+    // Legitimate server Answer carrying response_state is NOT blocked by the browser guard.
+    let (_server_body, mut server) =
+        make_handler(AuthContext::token_auth(1, 1, RemoteDeskTypeEnum::Server)).await;
+    let mut answer = SignalingModel::new(
+        "r3",
+        SignalingType::Answer,
+        Some("conn-1".into()),
+        Some("missing-peer".into()),
+        None,
+        None,
+    );
+    answer.response_state = ok_state.clone();
+    // WebRTC frames are no longer misclassified as responses via `response_state`,
+    // so forwarding to a missing peer returns SESSION_NOT_FOUND rather than PERMISSION_ERROR.
+    let err = server
+        .handle_message(serde_json::to_string(&answer).unwrap().into())
+        .await
+        .expect_err("missing peer for WebRtc Answer surfaces SESSION_NOT_FOUND");
+    assert!(
+        matches!(err, DeskSignalFacadeError::CustomError(e) if e.error_code == DeskErrorCode::SESSION_NOT_FOUND)
+    );
+
+    // An actual Response-role frame to a missing peer passes the guard and is benignly ignored.
+    let mut resp = SignalingModel::new(
+        "r4",
+        SignalingType::TerminalCommandsListed,
+        Some("conn-1".into()),
+        Some("missing-peer".into()),
+        None,
+        None,
+    );
+    resp.response_state = ok_state;
+    server
+        .handle_message(serde_json::to_string(&resp).unwrap().into())
+        .await
+        .expect("server Response with response_state must pass guard and drop miss");
+}
+
+#[test]
+fn classify_unmatched_forward_ignores_spoofed_response_state_on_requests() {
+    let mut request = SignalingModel::new(
+        "req-spoof",
+        SignalingType::RequestRemoteAccess,
+        Some("browser-1".into()),
+        None,
+        None,
+        None,
+    );
+    request.response_state = Some(crate::model::signal::SignalingResponseState::success());
+    assert!(matches!(
+        classify_unmatched_forward(&request, false),
+        UnmatchedForward::MissingTarget
+    ));
+
+    let response = SignalingModel::new(
+        "resp-1",
+        SignalingType::ControlAccepted,
+        Some("host-1".into()),
+        None,
+        None,
+        None,
+    );
+    assert!(matches!(
+        classify_unmatched_forward(&response, false),
+        UnmatchedForward::Drop
+    ));
 }

@@ -14,8 +14,8 @@ const root = ReactDOM.createRoot(document.getElementById('root')!)
 void bootstrapApplication({
     root,
     initialize: async () => {
-        await initializeI18n()
         initializeNativeLocaleBridge()
+        await initializeI18n()
 
         if (
             import.meta.env.DEV &&

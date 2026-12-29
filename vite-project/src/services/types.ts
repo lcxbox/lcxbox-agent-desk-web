@@ -8828,6 +8828,58 @@ export type DeskSettings = {
     x264_encoder?: (null | X264EncoderSettings);
 };
 
+export const desktopAssistanceAnnotationKindEnum = {
+    box: "box",
+    point: "point"
+} as const;
+
+export type DesktopAssistanceAnnotationKindEnumKey = (typeof desktopAssistanceAnnotationKindEnum)[keyof typeof desktopAssistanceAnnotationKindEnum];
+
+export type DesktopAssistanceAnnotationKind = DesktopAssistanceAnnotationKindEnumKey;
+
+export type DesktopAssistanceAnnotation = {
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    height: number;
+    /**
+     * @description Deterministic per-round identifier derived from `order` (e.g. `\"a1\"`).
+     * @type string
+    */
+    id: string;
+    /**
+     * @type string
+    */
+    kind: DesktopAssistanceAnnotationKind;
+    /**
+     * @type string
+    */
+    label: string;
+    /**
+     * @description Display order in `1..=8`.
+     * @minLength 0
+     * @type integer, int32
+    */
+    order: number;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    width: number;
+    /**
+     * @description Normalized permille coordinates in `0..=1000`.
+     * @minLength 0
+     * @type integer, int32
+    */
+    x: number;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    y: number;
+};
+
 export type DesktopAssistanceAsrRequest = {
     /**
      * @type string,null
@@ -8844,6 +8896,10 @@ export type DesktopAssistanceAsrRequest = {
 };
 
 export type DesktopAssistanceCapabilities = {
+    /**
+     * @type boolean | undefined
+    */
+    annotations_supported?: boolean;
     /**
      * @type boolean
     */
@@ -8897,6 +8953,26 @@ export type DesktopAssistanceCapabilities = {
      * @type boolean
     */
     vision_available: boolean;
+};
+
+export type DesktopAssistanceHandoffProposal = {
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    annotation_order?: number | null;
+    /**
+     * @type string
+    */
+    instruction: string;
+    /**
+     * @type string
+    */
+    summary: string;
+    /**
+     * @type string,null
+    */
+    target_hint?: string | null;
 };
 
 export const desktopAssistanceModeEnum = {
@@ -13935,20 +14011,20 @@ export type PermissionItemDecisionBody = ({
     /**
      * @type array | undefined
     */
-    export_destinations?: DestinationIdentity[];
+    exportDestinations?: DestinationIdentity[];
     /**
      * @minLength 0
      * @type integer, int32
     */
-    max_uses: number;
+    maxUses: number;
     /**
      * @type array
     */
-    operation_scope: string[];
+    operationScope: string[];
     /**
      * @type array
     */
-    resource_scope: string[];
+    resourceScope: string[];
 } | {
     /**
      * @type string
@@ -17490,6 +17566,10 @@ export type RestResponseDesktopAssistanceCapabilities = {
     */
     data?: {
         /**
+         * @type boolean | undefined
+        */
+        annotations_supported?: boolean;
+        /**
          * @type boolean
         */
         asr_available: boolean;
@@ -20895,6 +20975,10 @@ export type RestResponseSubmitDesktopAssistanceFrameResponse = {
     */
     data?: {
         /**
+         * @type array | undefined
+        */
+        annotations?: DesktopAssistanceAnnotation[];
+        /**
          * @type string
         */
         answer_id: string;
@@ -20906,6 +20990,22 @@ export type RestResponseSubmitDesktopAssistanceFrameResponse = {
          * @type boolean
         */
         completed: boolean;
+        /**
+         * @minLength 0
+         * @type integer | undefined, int32
+        */
+        frame_height?: number;
+        /**
+         * @minLength 0
+         * @type integer | undefined, int64
+        */
+        frame_seq?: number;
+        /**
+         * @minLength 0
+         * @type integer | undefined, int32
+        */
+        frame_width?: number;
+        handoff_proposal?: (null | DesktopAssistanceHandoffProposal);
         /**
          * @minLength 0
          * @type integer, int64
@@ -20929,6 +21029,10 @@ export type RestResponseSubmitDesktopAssistanceFrameResponse = {
          * @type boolean
         */
         tts_available: boolean;
+        /**
+         * @type string,null
+        */
+        video_source_key?: string | null;
     };
     /**
      * @type string,null
@@ -24298,6 +24402,10 @@ export type SubmitDesktopAssistanceFrameRequest = {
     */
     image_base64_jpeg: string;
     /**
+     * @type boolean | undefined
+    */
+    include_annotations?: boolean;
+    /**
      * @minLength 0
      * @type integer, int64
     */
@@ -24327,6 +24435,10 @@ export type SubmitDesktopAssistanceFrameRequest = {
 
 export type SubmitDesktopAssistanceFrameResponse = {
     /**
+     * @type array | undefined
+    */
+    annotations?: DesktopAssistanceAnnotation[];
+    /**
      * @type string
     */
     answer_id: string;
@@ -24338,6 +24450,22 @@ export type SubmitDesktopAssistanceFrameResponse = {
      * @type boolean
     */
     completed: boolean;
+    /**
+     * @minLength 0
+     * @type integer | undefined, int32
+    */
+    frame_height?: number;
+    /**
+     * @minLength 0
+     * @type integer | undefined, int64
+    */
+    frame_seq?: number;
+    /**
+     * @minLength 0
+     * @type integer | undefined, int32
+    */
+    frame_width?: number;
+    handoff_proposal?: (null | DesktopAssistanceHandoffProposal);
     /**
      * @minLength 0
      * @type integer, int64
@@ -24361,6 +24489,10 @@ export type SubmitDesktopAssistanceFrameResponse = {
      * @type boolean
     */
     tts_available: boolean;
+    /**
+     * @type string,null
+    */
+    video_source_key?: string | null;
 };
 
 export type SupportSessionStatus = {
@@ -27073,6 +27205,11 @@ export type ListTerminalQueryParams = {
      * @type string,null
     */
     device_id?: string | null;
+    /**
+     * @description Browser-supplied (untrusted) grant-session selector for finite\ncapability-scoped sessions, mirroring `StartTerminalSession::grant_session_id`.
+     * @type string,null
+    */
+    grant_session_id?: string | null;
 };
 
 /**

@@ -31,12 +31,21 @@ fn expected_parent(name: &[u8]) -> Option<&'static [u8]> {
 pub(crate) fn inspect(parts: &Parts, sheets: &[String]) -> PackageResult<Vec<RuleFormula>> {
     let mut result = Vec::new();
     let mut total = 0;
-    // Scan every XML part, including nonstandard part paths and orphaned parts.
-    // Relationship/type authorization is a separate prerequisite for native open.
-    for (path, bytes) in parts
-        .iter()
-        .filter(|(path, _)| path.to_ascii_lowercase().ends_with(".xml"))
-    {
+    // Scan every XML part (including uppercase .XML and non-.xml parts declared
+    // as XML in [Content_Types].xml), including nonstandard and orphaned parts.
+    let content_types = parts
+        .get("[Content_Types].xml")
+        .map(|bytes| crate::ooxml_package::parse_content_types(bytes, false))
+        .transpose()?;
+    for (path, bytes) in parts.iter().filter(|(path, _)| {
+        let lower = path.to_ascii_lowercase();
+        path.as_str() != "[Content_Types].xml"
+            && !lower.ends_with(".rels")
+            && (lower.ends_with(".xml")
+                || content_types
+                    .as_ref()
+                    .is_some_and(|ct| ct.is_xml_part(path)))
+    }) {
         let mut reader = NsReader::from_reader(bytes.as_slice());
         reader.config_mut().expand_empty_elements = true;
         let mut stack: Vec<Vec<u8>> = Vec::new();
@@ -147,6 +156,23 @@ mod tests {
         assert_eq!(result[5].element, "totalsRowFormula");
         assert!(result.iter().all(|r| r.part == "custom/rules.xml"));
         assert_eq!(parts, before);
+    }
+    #[test]
+    fn scans_non_xml_part_declared_as_xml_in_content_types() {
+        let types = br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/custom/rules.part" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#;
+        let parts: Parts = [
+            ("[Content_Types].xml".into(), types.to_vec()),
+            (
+                "custom/rules.part".into(),
+                format!(
+                    "<worksheet xmlns=\"{}\"><definedNames><definedName>WEBSERVICE(1)</definedName></definedNames></worksheet>",
+                    std::str::from_utf8(S).unwrap()
+                )
+                .into_bytes(),
+            ),
+        ]
+        .into();
+        assert!(inspect(&parts, &["Sheet1".into()]).is_err());
     }
     #[test]
     fn rejects_unsafe_misplaced_and_extension_rule_formulas() {

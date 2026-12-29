@@ -43,26 +43,13 @@ pub(super) async fn open_regular(path: &std::path::Path) -> std::io::Result<(Fil
 
 impl FileTransferDispatcher {
     pub(super) async fn open_read(&self, conn: &str, req: DownloadRequest, cancelled: &AtomicBool) {
-        let path = PathBuf::from(req.file_path);
-        let (file, size) = match open_regular(&path).await {
-            Ok(file) => file,
-            Err(e) => {
-                let code = match e.kind() {
-                    ErrorKind::NotFound | ErrorKind::InvalidInput => {
-                        DeskErrorCode::FILE_PATH_NOT_FOUND
-                    }
-                    _ => DeskErrorCode::SYSTEM_ERROR,
-                };
-                self.fail_transfer(conn, &req.transfer_id, code, e.to_string())
-                    .await;
-                return;
-            }
-        };
         let id = req.transfer_id;
         let generation = self
             .policy
             .capability(SecurityPermissionType::FileTransfer)
             .generation;
+        // Authorize before touching the filesystem so unauthorized callers
+        // cannot probe file existence, type, or size.
         if !self.permission_for(conn, false).await {
             self.fail_transfer(
                 conn,
@@ -73,6 +60,40 @@ impl FileTransferDispatcher {
             .await;
             return;
         }
+        if cancelled.load(Ordering::SeqCst)
+            || !self.inner.lock().await.active_connections.contains(conn)
+        {
+            return;
+        }
+        if generation
+            != self
+                .policy
+                .capability(SecurityPermissionType::FileTransfer)
+                .generation
+        {
+            self.fail_transfer(
+                conn,
+                &id,
+                DeskErrorCode::PERMISSION_ERROR,
+                "File transfer policy changed".into(),
+            )
+            .await;
+            return;
+        }
+        let path = PathBuf::from(req.file_path);
+        let (file, size) = match open_regular(&path).await {
+            Ok(file) => file,
+            Err(e) => {
+                let code = match e.kind() {
+                    ErrorKind::NotFound | ErrorKind::InvalidInput => {
+                        DeskErrorCode::FILE_PATH_NOT_FOUND
+                    }
+                    _ => DeskErrorCode::SYSTEM_ERROR,
+                };
+                self.fail_transfer(conn, &id, code, e.to_string()).await;
+                return;
+            }
+        };
         let mut state = self.inner.lock().await;
         if cancelled.load(Ordering::SeqCst) || !state.active_connections.contains(conn) {
             return;

@@ -63,8 +63,12 @@ function waitForBridgeToken(timeoutMs = 5000): Promise<string> {
     })
 }
 
+let bridgeListenersInitialized = false
+
 export function initializeNativeLocaleBridge(): void {
     rememberShellMarker()
+    if (bridgeListenersInitialized) return
+    bridgeListenersInitialized = true
     window.addEventListener(BRIDGE_READY_EVENT, (event) => {
         const detail = (event as CustomEvent<{
             token?: string

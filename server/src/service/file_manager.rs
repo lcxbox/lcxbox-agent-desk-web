@@ -116,28 +116,30 @@ async fn list_files_at_path(
     };
     let path = PathBuf::from(&path_str);
 
+    let page_no = query_list.page_no.max(1);
+    let page_count = query_list.page_count.max(1);
     let mut file_info_list = vec![];
     // Exact path of each entry, kept beside its lossy wire string.
     let mut entry_paths = vec![];
-    if query_list.page_no == 1 {
-        //get parent dir
-        if let Some(parent_dir) = path.parent() {
-            let mut parent_file_info = FileInfo::new(parent_dir.to_path_buf())?;
-            parent_file_info.name = "..".to_string();
-            // add parent dir to list
-            file_info_list.push(parent_file_info);
-            entry_paths.push(parent_dir.to_path_buf());
-        }
+    let parent_dir = path.parent().map(PathBuf::from);
+    if page_no == 1
+        && let Some(parent_dir) = parent_dir.as_ref()
+    {
+        let mut parent_file_info = FileInfo::new(parent_dir.clone())?;
+        parent_file_info.name = "..".to_string();
+        // add parent dir to list
+        file_info_list.push(parent_file_info);
+        entry_paths.push(parent_dir.clone());
     }
 
     let mut entries = tokio::fs::read_dir(path.as_path()).await?;
-    let start_index = (query_list.page_no - 1) * query_list.page_count;
-    let mut total_count = 1i64;
+    let start_index = page_no.saturating_sub(1).saturating_mul(page_count);
+    let mut total_count = i64::from(parent_dir.is_some());
     while let Some(entry) = entries.next_entry().await? {
-        total_count += 1;
+        total_count = total_count.saturating_add(1);
         if total_count <= start_index {
             continue;
-        } else if (file_info_list.len() as i64) < query_list.page_count {
+        } else if (file_info_list.len() as i64) < page_count {
             let file_info = FileInfo::new(entry.path())?;
             debug!("file_info={:?}", file_info);
             file_info_list.push(file_info);

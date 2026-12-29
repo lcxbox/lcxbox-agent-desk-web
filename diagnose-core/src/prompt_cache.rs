@@ -202,12 +202,28 @@ impl ProjectedBody {
     }
 }
 
-fn mac(key: &[u8], bytes: &[u8]) -> String {
-    use hmac::{Hmac, Mac};
-    let mut value = Hmac::<sha2::Sha256>::new_from_slice(key).expect("HMAC accepts any key length");
-    value.update(b"agent-cache-layout-v1\0");
-    value.update(bytes);
-    format!("{:x}", value.finalize().into_bytes())
+struct MacWriter(hmac::Hmac<sha2::Sha256>);
+
+impl std::io::Write for MacWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        use hmac::Mac;
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn mac_json<T: serde::Serialize + ?Sized>(key: &[u8], value: &T) -> Option<String> {
+    use hmac::Mac;
+    let mut writer = MacWriter(
+        hmac::Hmac::<sha2::Sha256>::new_from_slice(key).expect("HMAC accepts any key length"),
+    );
+    writer.0.update(b"agent-cache-layout-v1\0");
+    serde_json::to_writer(&mut writer, value).ok()?;
+    Some(format!("{:x}", writer.0.finalize().into_bytes()))
 }
 
 fn plain_block(value: &Value) -> Value {
@@ -284,24 +300,21 @@ pub fn observe(
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect(),
     );
-    let source_binding = mac(key, &serde_json::to_vec(source).ok()?);
-    let options_binding = mac(key, &serde_json::to_vec(&header).ok()?);
+    let source_binding = mac_json(key, source)?;
+    let options_binding = mac_json(key, &header)?;
     // The full declaration list may change while deferred definitions preserve the prefix.
-    let tools_binding = mac(key, &serde_json::to_vec(&body["tools"]).ok()?);
+    let tools_binding = mac_json(key, &body["tools"])?;
     let tools_changed = previous
         .filter(|old| old.source_binding == source_binding)
         .map(|old| old.tools_binding != tools_binding);
-    let binding = mac(key, &serde_json::to_vec(&(source, header)).ok()?);
+    let binding = mac_json(key, &(source, header))?;
     let mut blocks = Vec::new();
     let mut positions = Vec::new();
     let mut chain = binding.clone();
     let mut logical_position = 0usize;
     let mut anchor = None;
     let mut append = |value: Value, position: Option<(usize, usize, usize)>| {
-        chain = mac(
-            key,
-            &serde_json::to_vec(&(&chain, value)).expect("JSON is serializable"),
-        );
+        chain = mac_json(key, &(&chain, value)).expect("JSON is serializable");
         blocks.push(chain.clone());
         positions.push(position);
         blocks.len() - 1
@@ -434,7 +447,7 @@ pub fn record_response(
     key: &[u8],
 ) {
     if let Some(observation) = observation {
-        observation.response_digest = serde_json::to_vec(turn).ok().map(|bytes| mac(key, &bytes));
+        observation.response_digest = mac_json(key, turn);
     }
 }
 

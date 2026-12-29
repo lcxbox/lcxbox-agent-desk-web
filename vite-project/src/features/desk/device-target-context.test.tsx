@@ -99,6 +99,7 @@ describe('stable device target admission and runtime', () => {
     it('encodes stable and finite identities without route aliases', () => {
         expect(devicePath('a/b', 'files', 5)).toBe('/desk/device/a%2Fb/files?org_id=5');
         expect(sessionPath('c/1')).toBe('/desk/session/c%2F1');
+        expect(sessionPath('c/1', 'terminal')).toBe('/desk/session/c%2F1/terminal');
     });
 });
 
@@ -116,6 +117,7 @@ describe('finite session boundary', () => {
             element={<FiniteTargetBoundary accountKey="code-session"><Runtime /></FiniteTargetBoundary>} /></Routes></MemoryRouter>);
         await screen.findByText('c1:empty'); expect(current.kind).toBe('session');
         expect(current.resolution.deviceKey).toBeNull(); expect(current.deviceId).toBeUndefined();
+        expect(current.path('terminal')).toBe('/desk/session/c1/terminal');
         await current.assertCurrent(); expect(get).not.toHaveBeenCalled();
     });
 });

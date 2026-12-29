@@ -46,7 +46,7 @@ pub fn create_video_encoder(
         )?),
         VideoEncoderType::H264 => Box::new(H264Encoder::new(
             desk_setting.get_h264_encoder_settings(display_info),
-        )),
+        )?),
         VideoEncoderType::VP8 => Box::new(VpxEncoder::new(
             vpx_encode::VideoCodecId::VP8,
             desk_setting.get_vp8_encoder_settings(),

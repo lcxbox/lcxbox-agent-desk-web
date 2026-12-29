@@ -474,6 +474,13 @@ export function useAgentDeviceUploads({
     }, []);
 
     const clear = useCallback(() => {
+        for (const item of itemsRef.current) {
+            if (item.transferId) {
+                for (const handle of slotHandlesRef.current.values()) {
+                    handle.cancelTransfer(item.transferId);
+                }
+            }
+        }
         pendingQueueRef.current = [];
         cancelledIdsRef.current.clear();
         transferToLocalRef.current.clear();

@@ -235,7 +235,6 @@ pub(super) async fn run_pipe_server(
             config_json,
             log_dir: Some(log_dir),
             data_dir: Some(data_dir),
-            signaling_url: None,
             auth_token: ipc_token,
             host_upstream_url: Some(host_upstream_url),
             // This Unix-socket path does not create a dedicated media

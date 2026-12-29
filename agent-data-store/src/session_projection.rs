@@ -113,25 +113,6 @@ impl AgentSessionProjection {
             message_count: i32::try_from(msg_count).unwrap_or(i32::MAX),
         }
     }
-
-    /// Safe default values for legacy/unclassified rows without current-schema state.
-    pub fn legacy_default() -> Self {
-        Self {
-            first_question: None,
-            client_conversation_id: None,
-            surface: "unknown".into(),
-            is_main: false,
-            is_workbench: false,
-            turn_state: "idle".into(),
-            has_decision_pause: false,
-            has_terminal_permission_wait: false,
-            has_open_question: false,
-            waiting_device_ref: None,
-            pending_approval_count: 0,
-            input_revision: 0,
-            message_count: 0,
-        }
-    }
 }
 
 fn compact_question_prefix(question: &str) -> Option<String> {

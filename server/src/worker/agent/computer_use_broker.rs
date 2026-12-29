@@ -3783,16 +3783,29 @@ impl ComputerUseBroker {
             let retained = super::macos_accessibility_observer::retained_element_ids()?;
             #[cfg(windows)]
             let retained = super::windows_uia_observer::retained_element_ids()?;
+            #[cfg(any(target_os = "macos", windows))]
+            {
+                identities = self.ui_identities.lock().map_err(|_| {
+                    error(
+                        AgentErrorKind::Internal,
+                        "UI identity store unavailable",
+                        false,
+                    )
+                })?;
+                identities.retain(|_, target| matches!(target, ResolvedObject::UiElement { fingerprint, .. } if retained.contains(fingerprint)));
+            }
             #[cfg(not(any(target_os = "macos", windows)))]
-            let retained = std::collections::HashSet::<String>::new();
-            identities = self.ui_identities.lock().map_err(|_| {
-                error(
-                    AgentErrorKind::Internal,
-                    "UI identity store unavailable",
-                    false,
-                )
-            })?;
-            identities.retain(|_, target| matches!(target, ResolvedObject::UiElement { fingerprint, .. } if retained.contains(fingerprint)));
+            {
+                // Platforms without a native retained-ID table must not sweep
+                // live identities against an empty set.
+                identities = self.ui_identities.lock().map_err(|_| {
+                    error(
+                        AgentErrorKind::Internal,
+                        "UI identity store unavailable",
+                        false,
+                    )
+                })?;
+            }
         }
         if !identities.contains_key(&id) && identities.len() >= MAX_OBJECT_REFS {
             return Err(error(
@@ -4044,19 +4057,32 @@ impl ComputerUseBroker {
             let retained = super::macos_accessibility_observer::retained_element_ids()?;
             #[cfg(windows)]
             let retained = super::windows_uia_observer::retained_element_ids()?;
+            #[cfg(any(target_os = "macos", windows))]
+            {
+                objects = self.objects.lock().map_err(|_| {
+                    error(
+                        AgentErrorKind::Internal,
+                        "Computer Use object store is unavailable",
+                        false,
+                    )
+                })?;
+                objects.retain(|_, object| match &object.resolved {
+                    ResolvedObject::UiElement { fingerprint, .. } => retained.contains(fingerprint),
+                    _ => true,
+                });
+            }
             #[cfg(not(any(target_os = "macos", windows)))]
-            let retained = std::collections::HashSet::<String>::new();
-            objects = self.objects.lock().map_err(|_| {
-                error(
-                    AgentErrorKind::Internal,
-                    "Computer Use object store is unavailable",
-                    false,
-                )
-            })?;
-            objects.retain(|_, object| match &object.resolved {
-                ResolvedObject::UiElement { fingerprint, .. } => retained.contains(fingerprint),
-                _ => true,
-            });
+            {
+                // Platforms without a native retained-ID table must not sweep
+                // live UI element refs against an empty set.
+                objects = self.objects.lock().map_err(|_| {
+                    error(
+                        AgentErrorKind::Internal,
+                        "Computer Use object store is unavailable",
+                        false,
+                    )
+                })?;
+            }
         }
         if !objects.contains_key(&key) && objects.len() >= MAX_OBJECT_REFS {
             return Err(error(

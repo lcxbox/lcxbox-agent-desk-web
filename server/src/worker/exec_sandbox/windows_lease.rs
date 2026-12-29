@@ -47,6 +47,42 @@ static IDLE_MINUTES: AtomicU32 = AtomicU32::new(DEFAULT_IDLE_MINUTES);
 /// `Preparing` (plan 6.5.3).
 static LABELLING: AtomicBool = AtomicBool::new(false);
 
+struct LabellingGuard;
+
+impl LabellingGuard {
+    fn try_acquire() -> Option<Self> {
+        (!LABELLING.swap(true, Ordering::AcqRel)).then_some(Self)
+    }
+}
+
+impl Drop for LabellingGuard {
+    fn drop(&mut self) {
+        LABELLING.store(false, Ordering::Release);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReapIdentityAction {
+    Proceed,
+    DropRecord,
+    RetryLater,
+}
+
+fn classify_reap_identity(
+    result: Result<(u32, u64), io::ErrorKind>,
+    expected: (u32, u64),
+) -> ReapIdentityAction {
+    match result {
+        Ok(id) if id == expected => ReapIdentityAction::Proceed,
+        Ok(_) | Err(io::ErrorKind::NotFound) => ReapIdentityAction::DropRecord,
+        Err(_) => ReapIdentityAction::RetryLater,
+    }
+}
+
+fn should_drop_after_clear(result: Result<u64, ()>) -> bool {
+    matches!(result, Ok(0))
+}
+
 /// Set the idle time after which an unused label is revoked (clamped).
 pub(crate) fn set_idle_minutes(minutes: u32) {
     IDLE_MINUTES.store(
@@ -371,6 +407,9 @@ pub(crate) fn acquire(
                     drop(lock_file);
                     let exclusive = store.record_lock(&record).map_err(io_restriction)?;
                     if lock(&exclusive, true, false) {
+                        let Some(guard) = LabellingGuard::try_acquire() else {
+                            return Err(SandboxError::Preparing);
+                        };
                         if let Some(r) = mapping
                             .records
                             .iter_mut()
@@ -378,12 +417,9 @@ pub(crate) fn acquire(
                         {
                             r.state = State::Applying;
                         }
-                        if LABELLING.swap(true, Ordering::AcqRel) {
-                            return Err(SandboxError::Preparing);
-                        }
                         locked.save(&mapping).map_err(io_restriction)?;
                         drop(locked);
-                        wait_for_label(&store, record, exclusive, deadline)?;
+                        wait_for_label(&store, record, exclusive, guard, deadline)?;
                         continue;
                     }
                 }
@@ -396,9 +432,9 @@ pub(crate) fn acquire(
                     .iter()
                     .any(|r| covers(&root_str, &r.path) && r.state != State::Applied);
                 if !descendant_busy {
-                    if LABELLING.swap(true, Ordering::AcqRel) {
+                    let Some(guard) = LabellingGuard::try_acquire() else {
                         return Err(SandboxError::Preparing);
-                    }
+                    };
                     let record = Record {
                         path: root_str.clone(),
                         volume,
@@ -409,7 +445,7 @@ pub(crate) fn acquire(
                     let exclusive = match store.record_lock(&record) {
                         Ok(f) if lock(&f, true, false) => f,
                         other => {
-                            LABELLING.store(false, Ordering::Release);
+                            drop(guard);
                             if let Err(e) = other {
                                 return Err(io_restriction(e));
                             }
@@ -419,12 +455,9 @@ pub(crate) fn acquire(
                         }
                     };
                     mapping.records.push(record.clone());
-                    if let Err(e) = locked.save(&mapping) {
-                        LABELLING.store(false, Ordering::Release);
-                        return Err(io_restriction(e));
-                    }
+                    locked.save(&mapping).map_err(io_restriction)?;
                     drop(locked);
-                    wait_for_label(&store, record, exclusive, deadline)?;
+                    wait_for_label(&store, record, exclusive, guard, deadline)?;
                     continue;
                 }
                 drop(locked);
@@ -444,11 +477,15 @@ fn wait_for_label(
     store: &Arc<Store>,
     record: Record,
     exclusive: File,
+    guard: LabellingGuard,
     deadline: Instant,
 ) -> Result<(), SandboxError> {
     let (tx, rx) = mpsc::channel();
     let store = Arc::clone(store);
     std::thread::spawn(move || {
+        // Hold `guard` for the full background labelling lifecycle, including
+        // panics or early exits, so a second worker thread never races it.
+        let _guard = guard;
         let outcome = label_root(Path::new(&record.path));
         if let Ok(locked) = store.lock()
             && let Ok(mut mapping) = locked.load()
@@ -471,7 +508,6 @@ fn wait_for_label(
             let _ = locked.save(&mapping);
         }
         drop(exclusive);
-        LABELLING.store(false, Ordering::Release);
         let _ = tx.send(outcome);
     });
     let wait = deadline.saturating_duration_since(Instant::now());
@@ -551,16 +587,30 @@ pub(crate) fn reap(everything: bool) -> (usize, usize) {
         if !lock(&exclusive, true, false) {
             continue;
         }
-        // Gone, moved or replaced: nothing left to revoke at this path.
-        let same = open_dir(Path::new(&record.path))
+        // Only remove the record when the directory is genuinely gone or replaced;
+        // transient identity read errors keep it so a later pass can retry.
+        let identity_result = open_dir(Path::new(&record.path))
             .and_then(|h| windows_label::identity(&h))
-            .is_ok_and(|id| id == (record.volume, record.file));
-        if !same {
-            mapping
-                .records
-                .retain(|r| !r.path.eq_ignore_ascii_case(&record.path));
-            let _ = locked.save(&mapping);
-            continue;
+            .map_err(|e| {
+                let kind = e.kind();
+                if kind != io::ErrorKind::NotFound {
+                    log::warn!(
+                        "exec sandbox: could not verify identity of {}: {e}",
+                        record.path
+                    );
+                }
+                kind
+            });
+        match classify_reap_identity(identity_result, (record.volume, record.file)) {
+            ReapIdentityAction::Proceed => {}
+            ReapIdentityAction::DropRecord => {
+                mapping
+                    .records
+                    .retain(|r| !r.path.eq_ignore_ascii_case(&record.path));
+                let _ = locked.save(&mapping);
+                continue;
+            }
+            ReapIdentityAction::RetryLater => continue,
         }
         if let Some(r) = mapping
             .records
@@ -573,20 +623,27 @@ pub(crate) fn reap(everything: bool) -> (usize, usize) {
             break;
         }
         drop(locked);
-        match windows_label::clear_label(Path::new(&record.path)) {
-            Ok(f) if f.count > 0 => log::warn!(
-                "exec sandbox: revoking the label of {} left {} item(s): {}",
-                record.path,
-                f.count,
-                f.sample.join("; ")
-            ),
-            Ok(_) => {}
-            Err(e) => log::warn!(
-                "exec sandbox: revoking the label of {} failed: {e}",
-                record.path
-            ),
-        }
-        if let Ok(locked) = store.lock()
+        let clear_outcome = match windows_label::clear_label(Path::new(&record.path)) {
+            Ok(f) if f.count > 0 => {
+                log::warn!(
+                    "exec sandbox: revoking the label of {} left {} item(s): {}",
+                    record.path,
+                    f.count,
+                    f.sample.join("; ")
+                );
+                Ok(f.count as u64)
+            }
+            Ok(_) => Ok(0),
+            Err(e) => {
+                log::warn!(
+                    "exec sandbox: revoking the label of {} failed: {e}",
+                    record.path
+                );
+                Err(())
+            }
+        };
+        if should_drop_after_clear(clear_outcome)
+            && let Ok(locked) = store.lock()
             && let Ok(mut mapping) = locked.load()
         {
             mapping

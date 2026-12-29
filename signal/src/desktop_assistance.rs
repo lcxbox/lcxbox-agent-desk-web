@@ -24,9 +24,9 @@ use desk_agent_protocol::desktop_observation::{
 };
 use desk_diagnose_core::chat::{ChatMessage, ChatRole};
 use desk_diagnose_core::desktop_assistance::{
-    DESKTOP_ASSISTANCE_SYSTEM_PROMPT, FrameAdmissionCheck, LastApprovedTurn, build_round_user_text,
-    can_submit_frame, is_suspected_echo, next_status_after_frame, validate_jpeg_frame,
-    validate_prompt,
+    FrameAdmissionCheck, LastApprovedTurn, build_round_user_text, build_system_prompt,
+    can_submit_frame, is_suspected_echo, next_status_after_frame,
+    parse_structured_desktop_assist_output, validate_jpeg_frame, validate_prompt,
 };
 use desk_diagnose_core::prompt::ResponseFormatSpec;
 use desk_diagnose_core::seam::{ModelRequest, ModelSeam as _, NullTurnSink};
@@ -220,6 +220,7 @@ impl OssDesktopAssistanceService {
             None
         };
         let speech_pub = speech_cfg.public_view();
+        let annotations_supported = vision_reason.is_none();
         DesktopAssistanceCapabilities {
             available: vision_reason.is_none(),
             vision_available: vision_reason.is_none(),
@@ -237,6 +238,7 @@ impl OssDesktopAssistanceService {
             min_image_interval_secs: DEFAULT_MIN_IMAGE_INTERVAL_SECS,
             lease_renew_secs: DEFAULT_LEASE_RENEW_SECS,
             lease_ttl_secs: DEFAULT_LEASE_TTL_SECS,
+            annotations_supported,
         }
     }
 
@@ -462,7 +464,10 @@ impl OssDesktopAssistanceService {
                 "observation ownership mismatch",
             ));
         }
-        if obs.status == DesktopAssistanceStatus::Active {
+        if matches!(
+            obs.status,
+            DesktopAssistanceStatus::Active | DesktopAssistanceStatus::Completed
+        ) {
             obs.status = DesktopAssistanceStatus::Stopped;
             obs.cancel_active_calls();
         }
@@ -619,7 +624,7 @@ impl OssDesktopAssistanceService {
                 ChatMessage::text(
                     format!("da-sys-{}", req.frame_seq),
                     ChatRole::System,
-                    DESKTOP_ASSISTANCE_SYSTEM_PROMPT,
+                    build_system_prompt(req.include_annotations),
                 ),
                 ChatMessage::text(
                     format!("da-user-{}", req.frame_seq),
@@ -641,7 +646,10 @@ impl OssDesktopAssistanceService {
                     DesktopAssistanceError::new(DeskErrorCode::SYSTEM_ERROR, e.message)
                 })?,
             };
-            Ok(turn.text.trim().to_string())
+            Ok(parse_structured_desktop_assist_output(
+                &turn.text,
+                req.include_annotations,
+            ))
         }
         .await;
 
@@ -655,10 +663,20 @@ impl OssDesktopAssistanceService {
         obs.in_flight = false;
         obs.active_vision_cancel = None;
 
-        let answer_text = result?;
+        let parsed = result?;
+        let answer_text = parsed.answer_text;
+        let delivery_now = now_unix_ms();
         if obs.status != DesktopAssistanceStatus::Active
             || obs.input_version != expected_input_version
+            || delivery_now >= obs.expires_at_unix_ms
+            || delivery_now >= obs.lease_expires_at_unix_ms
         {
+            if obs.status == DesktopAssistanceStatus::Active
+                && (delivery_now >= obs.expires_at_unix_ms
+                    || delivery_now >= obs.lease_expires_at_unix_ms)
+            {
+                obs.status = DesktopAssistanceStatus::Expired;
+            }
             return Err(DesktopAssistanceError::new(
                 DeskErrorCode::DESKTOP_ASSISTANCE_SESSION_EXPIRED,
                 "observation invalidated before delivery",
@@ -686,6 +704,12 @@ impl OssDesktopAssistanceService {
             completed: obs.status != DesktopAssistanceStatus::Active,
             tts_available,
             play_generation: obs.play_generation,
+            frame_seq: req.frame_seq,
+            frame_width: validated.width,
+            frame_height: validated.height,
+            video_source_key: obs.video_source_key.clone(),
+            annotations: parsed.annotations,
+            handoff_proposal: parsed.handoff_proposal,
         })
     }
 
@@ -746,13 +770,18 @@ impl OssDesktopAssistanceService {
                 "observation ownership mismatch",
             ));
         }
+        let now = now_unix_ms();
         if matches!(
             obs.status,
-            DesktopAssistanceStatus::Stopped | DesktopAssistanceStatus::Revoked
-        ) {
+            DesktopAssistanceStatus::Stopped
+                | DesktopAssistanceStatus::Revoked
+                | DesktopAssistanceStatus::Expired
+        ) || now >= obs.expires_at_unix_ms
+            || now >= obs.lease_expires_at_unix_ms
+        {
             return Err(DesktopAssistanceError::new(
                 DeskErrorCode::DESKTOP_ASSISTANCE_SESSION_EXPIRED,
-                "observation stopped or revoked",
+                "observation stopped, revoked, or expired",
             ));
         }
         let text = obs
@@ -933,6 +962,7 @@ mod tests {
 
         let caps = svc.capabilities(&model, &speech);
         assert!(!caps.available);
+        assert!(!caps.annotations_supported);
         assert_eq!(
             caps.unavailable_reason.as_deref(),
             Some("vision_model_image_unsupported")
@@ -941,6 +971,7 @@ mod tests {
         model.supports_image_input = true;
         let caps = svc.capabilities(&model, &speech);
         assert!(caps.available);
+        assert!(caps.annotations_supported);
         assert!(!caps.asr_available);
         assert!(!caps.tts_available);
     }
@@ -1031,5 +1062,121 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn completed_stop_cancels_active_tts_and_expired_obs_rejects_tts() {
+        let svc = OssDesktopAssistanceService::default();
+        let now = now_unix_ms();
+        let tts_cancel = CancellationToken::new();
+        let mut answers = HashMap::new();
+        answers.insert("ans-1".to_string(), "ok".to_string());
+        svc.state.lock().unwrap().observations.insert(
+            "obs-comp".into(),
+            ActiveObservation {
+                observation_id: "obs-comp".into(),
+                owner_user_id: "u-1".into(),
+                device_id: "dev-1".into(),
+                controller_connection_id: "ctrl-1".into(),
+                connection_epoch: "ep-1".into(),
+                mode: DesktopAssistanceMode::AskOnce,
+                prompt: "check".into(),
+                input_version: 1,
+                frame_seq: 1,
+                remaining_images: 9,
+                expires_at_unix_ms: now + 60_000,
+                lease_expires_at_unix_ms: now + 30_000,
+                last_frame_at_unix_ms: Some(now),
+                status: DesktopAssistanceStatus::Completed,
+                video_source_key: None,
+                in_flight: false,
+                last_approved: None,
+                approved_answers: answers.clone(),
+                last_answer_id: Some("ans-1".into()),
+                last_answer_text: Some("ok".into()),
+                play_generation: 1,
+                active_vision_cancel: None,
+                active_tts_cancel: Some((1, tts_cancel.clone())),
+            },
+        );
+        // Active TTS on Completed is allowed before expiry/stop.
+        let (_, _) = svc.lookup_tts_text("u-1", "obs-comp", "ans-1", 2).unwrap();
+        assert!(tts_cancel.is_cancelled());
+
+        // Stopping a Completed observation cancels active TTS and blocks future TTS.
+        let active_after_lookup = svc
+            .state
+            .lock()
+            .unwrap()
+            .observations
+            .get("obs-comp")
+            .unwrap()
+            .active_tts_cancel
+            .as_ref()
+            .unwrap()
+            .1
+            .clone();
+        let stopped = svc
+            .stop(
+                "u-1",
+                &StopDesktopAssistanceRequest {
+                    observation_id: "obs-comp".into(),
+                    reason: Some("handoff".into()),
+                },
+            )
+            .unwrap();
+        assert_eq!(stopped.status, DesktopAssistanceStatus::Stopped);
+        assert!(active_after_lookup.is_cancelled());
+        assert!(svc.lookup_tts_text("u-1", "obs-comp", "ans-1", 3).is_err());
+
+        // Expired lease rejects TTS even when status is Completed.
+        svc.state.lock().unwrap().observations.insert(
+            "obs-exp-tts".into(),
+            ActiveObservation {
+                observation_id: "obs-exp-tts".into(),
+                owner_user_id: "u-1".into(),
+                device_id: "dev-1".into(),
+                controller_connection_id: "ctrl-1".into(),
+                connection_epoch: "ep-1".into(),
+                mode: DesktopAssistanceMode::AskOnce,
+                prompt: "check".into(),
+                input_version: 1,
+                frame_seq: 1,
+                remaining_images: 9,
+                expires_at_unix_ms: now + 60_000,
+                lease_expires_at_unix_ms: now - 1,
+                last_frame_at_unix_ms: Some(now - 5_000),
+                status: DesktopAssistanceStatus::Completed,
+                video_source_key: None,
+                in_flight: false,
+                last_approved: None,
+                approved_answers: answers,
+                last_answer_id: Some("ans-1".into()),
+                last_answer_text: Some("ok".into()),
+                play_generation: 1,
+                active_vision_cancel: None,
+                active_tts_cancel: None,
+            },
+        );
+        assert!(
+            svc.lookup_tts_text("u-1", "obs-exp-tts", "ans-1", 1)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn structured_output_helper_strips_metadata_and_respects_flag() {
+        let raw = "Click here.\n```desktop_assist_meta\n\
+{\"annotations\":[{\"order\":1,\"kind\":\"box\",\"label\":\"OK\",\"x\":100,\"y\":100,\"width\":50,\"height\":50}],\
+\"handoff_proposal\":{\"summary\":\"Click\",\"instruction\":\"Click OK\"}}\n```";
+        let with_ann = parse_structured_desktop_assist_output(raw, true);
+        assert_eq!(with_ann.answer_text, "Click here.");
+        assert_eq!(with_ann.annotations.len(), 1);
+        assert!(with_ann.handoff_proposal.is_some());
+
+        let without_ann = parse_structured_desktop_assist_output(raw, false);
+        assert_eq!(without_ann.answer_text, "Click here.");
+        assert!(without_ann.annotations.is_empty());
+        assert!(without_ann.handoff_proposal.is_none());
     }
 }

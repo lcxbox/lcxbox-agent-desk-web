@@ -209,7 +209,8 @@ pub async fn stage_bundle_authorized(
         .get(req.connection_id)
         .cloned()
         .ok_or(StagePayloadError::Offline)?;
-    if target.auth_context.auth_kind != AuthKind::TokenAuth
+    if target.lifecycle.is_retired()
+        || target.auth_context.auth_kind != AuthKind::TokenAuth
         || target.auth_context.remote_desk_type != RemoteDeskTypeEnum::Server
         || req
             .device_id
@@ -228,6 +229,14 @@ pub async fn stage_bundle_authorized(
     let total_bytes = req.payload_bytes.len() as u64;
 
     for (idx, chunk) in chunks.into_iter().enumerate() {
+        if connections
+            .read()
+            .await
+            .get(req.connection_id)
+            .is_none_or(|conn| conn.lifecycle.is_retired())
+        {
+            return Err(StagePayloadError::Offline);
+        }
         let chunk_index = u32::try_from(idx).map_err(|_| StagePayloadError::InvalidRequest)?;
         let payload = StageComputerActionPayload {
             work_id: req.work_id.to_owned(),

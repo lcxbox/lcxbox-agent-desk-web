@@ -898,7 +898,7 @@ impl SignalAgentTools {
                 return Err(error);
             }
         };
-        let frame = build_exec_frame(
+        let frame = match build_exec_frame(
             &target,
             &self.target_connection_id,
             actor_user_id,
@@ -911,7 +911,19 @@ impl SignalAgentTools {
             &plan,
             &validation_input,
             secrets,
-        )?;
+        ) {
+            Ok(frame) => frame,
+            Err(error) => {
+                self.pending.cancel_result(&request_id);
+                if let Err(store_error) = exec_store.mark_unsent(&request_id).await {
+                    log::warn!(
+                        "[agent-exec] could not settle a task whose frame failed to build: {}",
+                        store_error.message
+                    );
+                }
+                return Err(error);
+            }
+        };
         if let Some(carrier_id) = dispatch_carrier_id.as_deref()
             && !crate::exec_pty_carrier::global_exec_pty_carriers().bind_for_dispatch(
                 carrier_id,
@@ -1697,7 +1709,10 @@ impl ToolSeam for SignalAgentTools {
                 if matches!(reply.state, ExecState::Reserved | ExecState::Running) {
                     return Ok(WaitOutcome::StillRunning);
                 }
-                let disposition = EdgeExecDisposition::from_reconciled_state(&reply);
+                let mut disposition = EdgeExecDisposition::from_reconciled_state(&reply);
+                store
+                    .admit_file_changes(execution_id, &mut disposition)
+                    .await;
                 store
                     .finalize(&task.target_connection_id, execution_id, &disposition)
                     .await?;

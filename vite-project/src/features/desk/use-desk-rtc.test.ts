@@ -268,6 +268,46 @@ describe('useDeskRTC inbound signaling drain', () => {
         expect(peerConnectionCloseCount).toBe(0);
     });
 
+    it('clears channels and closes the previous PC when connection_epoch changes', async () => {
+        const { subscribe, emit } = makeSignalingHarness();
+        const { result } = renderHook(() =>
+            useDeskRTC({
+                deskId: 'desk-1',
+                subscribe,
+                sendTracked: vi.fn((opts: any) => ({
+                    requestId: opts.requestId ?? 'r',
+                    disposition: 'sent' as const,
+                })),
+                cancelQueued: vi.fn(),
+                cancelQueuedScope: vi.fn(),
+            }),
+        );
+
+        await act(async () => {
+            emit({
+                signaling_type: SIGNALING_TYPE_CODE_REMOTE_ACCESS_INITIALIZED,
+                signaling_data: { ice_servers: [], connection_epoch: 'epoch-a' },
+            });
+        });
+        await act(async () => {
+            await result.current.connect({ video_encoder: 'H264' });
+        });
+        expect(result.current.clipboardChannelState).not.toBeNull();
+        expect(result.current.fileTransferChannel).not.toBeNull();
+        expect(result.current.cursorSyncChannel).not.toBeNull();
+
+        await act(async () => {
+            emit({
+                signaling_type: SIGNALING_TYPE_CODE_REMOTE_ACCESS_INITIALIZED,
+                signaling_data: { ice_servers: [], connection_epoch: 'epoch-b' },
+            });
+        });
+        expect(peerConnectionCloseCount).toBe(1);
+        expect(result.current.clipboardChannelState).toBeNull();
+        expect(result.current.fileTransferChannel).toBeNull();
+        expect(result.current.cursorSyncChannel).toBeNull();
+    });
+
     it('normalizes initial and renegotiated Offers without changing RED', async () => {
         const sendTracked = vi.fn((opts: any) => {
             opts.onSent?.(opts.requestId);

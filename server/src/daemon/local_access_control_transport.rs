@@ -192,8 +192,17 @@ pub async fn serve(_endpoint: PathBuf, service: Arc<LocalAccessControlService>) 
         let allowed_sid = choose_local_access_user_sid(session_sid, daemon_sid);
         let sddl = super::pipe_security::build_pipe_sddl(allowed_sid.as_deref());
         let server = create_windows_pipe(LOCAL_ACCESS_CONTROL_ENDPOINT, &sddl, false)?;
-        server.connect().await?;
-        let peer = windows_peer(&server)?;
+        if let Err(error) = server.connect().await {
+            log::warn!("local-access named-pipe connect failed: {error:#}");
+            continue;
+        }
+        let peer = match windows_peer(&server) {
+            Ok(peer) => peer,
+            Err(error) => {
+                log::warn!("local-access named-pipe peer verification failed: {error:#}");
+                continue;
+            }
+        };
         let service = service.clone();
         actix_web::rt::spawn(async move {
             if let Err(error) = handle_connection(server, peer, service).await {
@@ -270,6 +279,11 @@ pub(crate) fn windows_peer(
     let mut pid = 0u32;
     unsafe { GetNamedPipeClientProcessId(pipe_handle, &mut pid)? };
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)? };
+    let _owned_process = unsafe {
+        <std::os::windows::io::OwnedHandle as std::os::windows::io::FromRawHandle>::from_raw_handle(
+            process.0,
+        )
+    };
     let mut path = vec![0u16; 32768];
     let mut len = path.len() as u32;
     unsafe {
@@ -282,9 +296,6 @@ pub(crate) fn windows_peer(
     }
     let executable_path = PathBuf::from(String::from_utf16(&path[..len as usize])?);
     let (user_id, elevated) = windows_token_identity(process)?;
-    unsafe {
-        let _ = windows::Win32::Foundation::CloseHandle(process);
-    }
     Ok(VerifiedLocalPeer::from_native_transport(
         pid,
         user_id,
@@ -353,26 +364,57 @@ pub(crate) fn windows_token_identity(
 
 #[cfg(unix)]
 pub async fn serve(endpoint: PathBuf, service: Arc<LocalAccessControlService>) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
     use tokio::net::UnixListener;
 
-    if endpoint.exists() {
-        std::fs::remove_file(&endpoint)?;
+    let parent = endpoint
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    // Bind inside a dedicated 0o700 staging directory, chmod the socket 0o600,
+    // and atomically rename into place. Never mutate `parent`'s permissions
+    // because system `runtime_root` is intentionally 0o711 for non-root workers.
+    struct StagingDir(PathBuf);
+    impl Drop for StagingDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
-    if let Some(parent) = endpoint.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let listener = UnixListener::bind(&endpoint)?;
-    std::fs::set_permissions(&endpoint, std::fs::Permissions::from_mode(0o600))?;
+    let tag = uuid::Uuid::new_v4().simple().to_string();
+    let staging_path = parent.join(format!(".s{}", &tag[..6]));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&staging_path)?;
+    let _staging = StagingDir(staging_path.clone());
+    let staged = staging_path.join("s");
+    let listener = UnixListener::bind(&staged)?;
+    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o600))?;
+    std::fs::rename(&staged, &endpoint)?;
+    drop(_staging);
     loop {
         let (stream, _) = listener.accept().await?;
-        let credentials = stream.peer_cred()?;
-        let pid = credentials
-            .pid()
-            .and_then(|pid| u32::try_from(pid).ok())
-            .context("local-access peer pid unavailable")?;
+        let credentials = match stream.peer_cred() {
+            Ok(creds) => creds,
+            Err(error) => {
+                log::warn!("local-access unix peer_cred failed: {error:#}");
+                continue;
+            }
+        };
+        let Some(pid) = credentials.pid().and_then(|pid| u32::try_from(pid).ok()) else {
+            log::warn!("local-access peer pid unavailable");
+            continue;
+        };
         let uid = credentials.uid();
-        let executable_path = unix_executable_path(pid)?;
+        let executable_path = match unix_executable_path(pid) {
+            Ok(path) => path,
+            Err(error) => {
+                log::warn!(
+                    "local-access unix peer executable lookup failed (pid={pid}): {error:#}"
+                );
+                continue;
+            }
+        };
         let peer = VerifiedLocalPeer::from_native_transport(
             pid,
             uid.to_string(),
@@ -502,6 +544,76 @@ mod tests {
 
         assert!(path.is_absolute());
         assert!(path.file_name().is_some());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_serve_preserves_parent_mode_and_survives_peer_disconnect() {
+        use crate::daemon::local_access_control::{
+            LocalAccessAuthChallenge, LocalAuthProof, LocalUserAuthenticator, VerifiedLocalPeer,
+        };
+        use crate::daemon::remote_access::{
+            RemoteAccessCoordinator, RemoteAccessGate, RemoteAccessState, RemoteAccessStateStore,
+        };
+        use crate::host_control::HostControlHub;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        struct NoopAuthenticator;
+
+        #[async_trait::async_trait]
+        impl LocalUserAuthenticator for NoopAuthenticator {
+            async fn verify(
+                &self,
+                _peer: &VerifiedLocalPeer,
+                _challenge: &LocalAccessAuthChallenge,
+                _proof: &LocalAuthProof,
+            ) -> anyhow::Result<()> {
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("runtime");
+        std::fs::create_dir_all(&parent).unwrap();
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o711)).unwrap();
+        let endpoint = parent.join("remote-access-control.sock");
+        let store = RemoteAccessStateStore::new(dir.path().join("remote-access-state.toml"));
+        let initial = RemoteAccessState::unlocked(1);
+        store.persist(&initial).unwrap();
+        let hub = HostControlHub::new_local();
+        let coordinator = Arc::new(RemoteAccessCoordinator::new(
+            store,
+            RemoteAccessGate::new(initial),
+            hub.host_activity(),
+        ));
+        let service = Arc::new(LocalAccessControlService::new(
+            coordinator,
+            Arc::new(NoopAuthenticator),
+        ));
+        let task = tokio::spawn(serve(endpoint.clone(), service));
+        for _ in 0..50 {
+            if endpoint.exists() || task.is_finished() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        if task.is_finished() {
+            panic!("serve exited early: {:?}", task.await);
+        }
+        assert!(endpoint.exists());
+        let parent_mode = std::fs::metadata(&parent).unwrap().permissions().mode() & 0o777;
+        assert_eq!(parent_mode, 0o711, "parent directory mode must not change");
+        let sock_mode = std::fs::metadata(&endpoint).unwrap().permissions().mode() & 0o777;
+        assert_eq!(sock_mode, 0o600, "socket must be 0o600");
+
+        // An immediate client connect + drop must not kill the accept loop.
+        let s1 = tokio::net::UnixStream::connect(&endpoint).await.unwrap();
+        drop(s1);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(!task.is_finished(), "listener loop must stay alive");
+        let s2 = tokio::net::UnixStream::connect(&endpoint).await.unwrap();
+        drop(s2);
+        task.abort();
     }
 
     #[cfg(target_os = "windows")]

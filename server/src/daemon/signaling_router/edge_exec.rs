@@ -850,6 +850,7 @@ async fn dispatch_root_edge_exec_pty(
         })
         .await;
         let result = if matches!(admitted, Ok(Ok(()))) {
+            let recorded_containment = Arc::new(std::sync::Mutex::new(None::<String>));
             let result = crate::daemon::linux_exec_pty::run_root_pty(
                 payload.clone(),
                 registration,
@@ -859,6 +860,27 @@ async fn dispatch_root_edge_exec_pty(
                 Arc::clone(&task_ctx.exec_ledger),
                 |containment_identity| {
                     started = true;
+                    if let Ok(mut slot) = recorded_containment.lock() {
+                        *slot = Some(containment_identity.clone());
+                    }
+                    let root_for_bind = root.clone();
+                    let writer_for_bind = writer_id.clone();
+                    let identity_for_bind = containment_identity.clone();
+                    tokio::task::spawn_blocking(move || {
+                        if let Err(error) =
+                            crate::file_recovery_service::open_device_quota(&root_for_bind)
+                                .and_then(|q| q.lock())
+                                .and_then(|mut q| {
+                                    q.set_writer_containment(
+                                        "daemon-root",
+                                        &writer_for_bind,
+                                        identity_for_bind,
+                                    )
+                                })
+                        {
+                            log::warn!("root PTY writer containment binding failed: {error}");
+                        }
+                    });
                     start_root_pty_progress(
                         &task_ctx,
                         &task_request_id,
@@ -880,6 +902,29 @@ async fn dispatch_root_edge_exec_pty(
                 if !matches!(retired, Ok(Ok(_))) {
                     log::warn!("root PTY file writer settlement pending");
                 }
+            } else if let Some(identity) = recorded_containment.lock().ok().and_then(|g| g.clone())
+            {
+                // Keep the writer blocking overlapping restores until systemd
+                // proves the containment scope has exited.
+                tokio::spawn(async move {
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                        if crate::daemon::linux_exec_pty::is_containment_exited(&identity).await {
+                            let root_for_finish = root.clone();
+                            let writer_for_finish = writer_id.clone();
+                            let retired = tokio::task::spawn_blocking(move || {
+                                crate::file_recovery_service::open_device_quota(&root_for_finish)?
+                                    .lock()?
+                                    .finish_writer("daemon-root", &writer_for_finish)
+                            })
+                            .await;
+                            if !matches!(retired, Ok(Ok(_))) {
+                                log::warn!("root PTY deferred writer settlement pending");
+                            }
+                            break;
+                        }
+                    }
+                });
             }
             result
         } else {

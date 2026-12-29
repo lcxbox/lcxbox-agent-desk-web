@@ -3375,10 +3375,10 @@ export function useAiAgentChat({
             ? {
                 itemId: item.itemId,
                 decision: 'approve',
-                resource_scope: item.resourceScope,
-                operation_scope: item.operationScope,
-                export_destinations: item.exportDestinations,
-                max_uses: item.suggestedMaxUses,
+                resourceScope: item.resourceScope,
+                operationScope: item.operationScope,
+                exportDestinations: item.exportDestinations,
+                maxUses: item.suggestedMaxUses,
             }
             : { itemId: item.itemId, decision: 'deny' }),
     ), [submitPermissionDecision]);
@@ -3582,7 +3582,7 @@ export function useAiAgentChat({
             }
             if (conversationId.current === currentConversationId) await loadSnapshot(currentConversationId);
         } finally {
-            setTaskCancelling(null);
+            setTaskCancelling((current) => current === taskId ? null : current);
         }
     }, [backgroundTasks, commandTasks, deskId, loadSnapshot, taskCancelling]);
 

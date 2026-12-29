@@ -19,7 +19,7 @@ pub fn classify(
     };
     if session.surface != AgentSessionSurface::AiAgent
         || session.actor_id != query.actor_id
-        || session.device_id != device_id
+        || !session.admits_agent_device(device_id)
         || session.conversation_id != query.scope.conversation_id
     {
         return Unavailable;
@@ -119,5 +119,19 @@ mod tests {
             classify(&query, "device", None),
             ComputerActionTurnState::Unavailable
         );
+    }
+
+    #[test]
+    fn admits_multi_device_and_workbench_sessions() {
+        use ComputerActionTurnState::*;
+        let (mut session, query) = fixture();
+        session.device_id.clear();
+        session
+            .bind_agent_request_targets(vec!["device".into()])
+            .unwrap();
+        assert_eq!(classify(&query, "device", Some(&session)), Current);
+        assert_eq!(classify(&query, "other", Some(&session)), Unavailable);
+        session.finish_turn(TurnState::Idle, "later");
+        assert_eq!(classify(&query, "device", Some(&session)), Revoked);
     }
 }

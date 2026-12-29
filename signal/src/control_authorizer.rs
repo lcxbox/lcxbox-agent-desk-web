@@ -28,7 +28,6 @@ use desk_agent_protocol::authz::{
     AUTHORIZATION_BLOCK_VERSION, AuthorizationBlock, AuthorizedControlPayload, AuthzActor,
     AuthzDevice, ExecAdmissionPolicy,
 };
-use desk_agent_protocol::exec::ResolveExecData;
 use desk_agent_protocol::{AgentScope, Capability, RiskLevel};
 use desk_signal_facade::model::auth_context::{AuthContext, AuthKind};
 use desk_signal_facade::model::connection::{ConnectionState, SharedConnectionMap};
@@ -517,23 +516,8 @@ impl ControlFrameAuthorizer for SignalControlAuthorizer {
                     )
                     .await;
             }
-            // A signal-owned agentic exec parks its approval here. Consume only
-            // when the request id and browser connection both match; otherwise
-            // this is the ordinary browser-initiated ConfirmExec flow and still
-            // relays to the host unchanged.
+            // Browser-initiated ConfirmExec relays directly to the host.
             if model.signaling_type == SignalingType::ResolveExecution {
-                if let Ok(data) = model.get_data::<ResolveExecData>()
-                    && crate::agent_exec::global_agent_exec_pending()
-                        .resolve(&actor.model.connection_id, &data)
-                {
-                    log::info!(
-                        "[agent-exec] approval resolved exec_request_id={} browser={} decision={:?}",
-                        data.exec_request_id.0,
-                        actor.model.connection_id,
-                        data.decision
-                    );
-                    return ControlFrameOutcome::Handled;
-                }
                 return ControlFrameOutcome::Forward(model.clone());
             }
 

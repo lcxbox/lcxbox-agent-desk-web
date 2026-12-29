@@ -214,7 +214,7 @@ fn lex(text: &str, start: usize) -> Result<(usize, Vec<Token<'_>>), Stop> {
                         expect = Expect::After;
                     }
                     _ => {
-                        let (end, null) = lex_scalar(bytes, pos).ok_or(Stop::Invalid)?;
+                        let (end, null) = lex_scalar(bytes, pos)?;
                         if !null {
                             tokens.push(Token {
                                 start: pos,
@@ -357,27 +357,37 @@ fn hex4(bytes: &[u8], start: usize) -> Option<u32> {
 }
 
 /// Lex a number or literal; the flag is set for `null`.
-fn lex_scalar(bytes: &[u8], start: usize) -> Option<(usize, bool)> {
+fn lex_scalar(bytes: &[u8], start: usize) -> Result<(usize, bool), Stop> {
+    let rest = &bytes[start..];
     for (literal, null) in [(&b"true"[..], false), (b"false", false), (b"null", true)] {
-        if bytes[start..].starts_with(literal) {
-            return Some((start + literal.len(), null));
+        if rest.starts_with(literal) {
+            return Ok((start + literal.len(), null));
+        }
+        if !rest.is_empty() && literal.starts_with(rest) {
+            return Err(Stop::Incomplete);
         }
     }
-    let digits = |mut index: usize| {
+    let digits = |mut index: usize| -> Result<usize, Stop> {
         let first = index;
         while bytes.get(index).is_some_and(u8::is_ascii_digit) {
             index += 1;
         }
-        (index > first).then_some(index)
+        if index > first {
+            Ok(index)
+        } else if index == bytes.len() {
+            Err(Stop::Incomplete)
+        } else {
+            Err(Stop::Invalid)
+        }
     };
     let mut index = start;
     if bytes.get(index) == Some(&b'-') {
         index += 1;
     }
-    index = match bytes.get(index)? {
+    index = match byte_at(bytes, index)? {
         b'0' => index + 1,
         b'1'..=b'9' => digits(index)?,
-        _ => return None,
+        _ => return Err(Stop::Invalid),
     };
     if bytes.get(index) == Some(&b'.') {
         index = digits(index + 1)?;
@@ -389,7 +399,7 @@ fn lex_scalar(bytes: &[u8], start: usize) -> Option<(usize, bool)> {
         }
         index = digits(index)?;
     }
-    Some((index, false))
+    Ok((index, false))
 }
 
 /// Write back only the literals whose content changes. A member value is
@@ -677,4 +687,30 @@ fn classify_json(tokens: &[Token<'_>], depth: u8) -> rules::CredentialSeverity {
         }
     }
     severity
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_record_reports_incomplete_on_truncated_scalars() {
+        for truncated in [
+            r#"{"a": tr"#,
+            r#"{"a": fa"#,
+            r#"{"a": nu"#,
+            r#"{"a": 1."#,
+            r#"{"a": 1e+"#,
+            r#"{"a": -"#,
+        ] {
+            assert_eq!(
+                json_record(truncated),
+                JsonRecord::Incomplete,
+                "{truncated}"
+            );
+        }
+        assert_eq!(json_record(r#"{"a": true}"#), JsonRecord::Complete(11));
+        assert_eq!(json_record(r#"{"a": 1.2e+3}"#), JsonRecord::Complete(13));
+        assert_eq!(json_record(r#"{"a": 1.x}"#), JsonRecord::Invalid);
+    }
 }

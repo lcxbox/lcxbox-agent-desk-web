@@ -391,15 +391,6 @@ pub enum RemoteDeskTypeEnum {
     Server,
 }
 
-/// Request remote access model.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct RequestRemoteAccess {
-    pub connection_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct RequestRemoteData {}
-
 /// Minimal user trait for signaling permission checks.
 /// Both web/server-user::CurrentUser and manager::CurrentUser should implement this.
 pub trait SignalingUser: Send + Sync {

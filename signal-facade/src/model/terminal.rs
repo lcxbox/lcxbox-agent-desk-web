@@ -71,6 +71,10 @@ pub struct ListTerminalQuery {
     /// the OSS single-instance signal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_id: Option<String>,
+    /// Browser-supplied (untrusted) grant-session selector for finite
+    /// capability-scoped sessions, mirroring `StartTerminalSession::grant_session_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_session_id: Option<String>,
 }
 
 /// Start terminal query path
@@ -180,7 +184,20 @@ mod wincode_tests {
 
         let empty: ListTerminalQuery = serde_json::from_str("{}").unwrap();
         assert!(empty.device_id.is_none());
+        assert!(empty.grant_session_id.is_none());
         assert_eq!(serde_json::to_string(&empty).unwrap(), "{}");
+
+        let with_grant: ListTerminalQuery =
+            serde_json::from_str(r#"{"grant_session_id":"GRANTSESSION123"}"#).unwrap();
+        assert_eq!(
+            with_grant.grant_session_id.as_deref(),
+            Some("GRANTSESSION123")
+        );
+        assert!(with_grant.device_id.is_none());
+        assert_eq!(
+            serde_json::to_string(&with_grant).unwrap(),
+            r#"{"grant_session_id":"GRANTSESSION123"}"#
+        );
     }
 
     #[test]

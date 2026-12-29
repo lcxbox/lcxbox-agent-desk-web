@@ -1,6 +1,6 @@
 import { AccessCodeProtectionSettingsCard } from './access-code-protection-settings';
 import { DeviceCodeSettingsCard } from './device-code-settings';
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Loader2, Plus, RefreshCw, Trash2, Edit2 } from "lucide-react"
 
@@ -45,7 +45,7 @@ export function DeviceCodeList() {
     const { t } = useTranslation()
     const { toast } = useToast()
 
-    const page = 1
+    const [page, setPage] = useState(1)
     const pageSize = 20
 
     const { data: listResp, isLoading, isFetching, refetch } = useListDeviceCodes({
@@ -59,7 +59,25 @@ export function DeviceCodeList() {
     const { mutateAsync: batchDeleteDeviceCodes, isPending: isBatchDeleting } = useBatchDeleteDeviceCodes()
 
     const list = listResp?.data?.items || []
+    const total = listResp?.data?.total ?? 0
+    const totalPages = Math.max(1, Math.ceil(total / pageSize))
+    const selectableIds = list.filter((c: DeviceCodeItem) => !c.isOnline).map((c: DeviceCodeItem) => c.id)
     const [selectedIds, setSelectedIds] = useState<number[]>([])
+
+    useEffect(() => {
+        if (!isLoading && page > totalPages) {
+            setPage(totalPages)
+            setSelectedIds([])
+        }
+    }, [isLoading, page, totalPages])
+
+    useEffect(() => {
+        const present = new Set(list.filter((c: DeviceCodeItem) => !c.isOnline).map((c: DeviceCodeItem) => c.id))
+        setSelectedIds((prev) => {
+            const next = prev.filter((id) => present.has(id))
+            return next.length === prev.length ? prev : next
+        })
+    }, [list])
 
     const [isCreateOpen, setIsCreateOpen] = useState(false)
     const [createForm, setCreateForm] = useState<{ clientId: string; deviceCode: string; capabilities: SecuritySettings | null }>({ clientId: '', deviceCode: '', capabilities: null })
@@ -276,10 +294,11 @@ export function DeviceCodeList() {
                                     <TableRow>
                                         <TableHead className="w-[50px]">
                                             <Checkbox
-                                                checked={list.length > 0 && selectedIds.length === list.filter((c: DeviceCodeItem) => !c.isOnline).length}
+                                                disabled={selectableIds.length === 0}
+                                                checked={selectableIds.length > 0 && selectedIds.length === selectableIds.length}
                                                 onCheckedChange={(checked) => {
                                                     if (checked) {
-                                                        setSelectedIds(list.filter((c: DeviceCodeItem) => !c.isOnline).map((c: DeviceCodeItem) => c.id))
+                                                        setSelectedIds(selectableIds)
                                                     } else {
                                                         setSelectedIds([])
                                                     }
@@ -297,7 +316,7 @@ export function DeviceCodeList() {
                                 <TableBody>
                                     {list.length === 0 ? (
                                         <TableRow>
-                                            <TableCell colSpan={6} className="h-24 text-center">
+                                            <TableCell colSpan={7} className="h-24 text-center">
                                                 No results.
                                             </TableCell>
                                         </TableRow>
@@ -349,6 +368,35 @@ export function DeviceCodeList() {
                                     )}
                                 </TableBody>
                             </Table>
+                        </div>
+                    )}
+                    {totalPages > 1 && (
+                        <div className="mt-4 flex items-center justify-end gap-2 text-sm">
+                            <span className="text-muted-foreground">
+                                {page} / {totalPages}
+                            </span>
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={page <= 1 || isFetching}
+                                onClick={() => {
+                                    setSelectedIds([])
+                                    setPage((prev) => Math.max(1, prev - 1))
+                                }}
+                            >
+                                {t('common.previous')}
+                            </Button>
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={page >= totalPages || isFetching}
+                                onClick={() => {
+                                    setSelectedIds([])
+                                    setPage((prev) => Math.min(totalPages, prev + 1))
+                                }}
+                            >
+                                {t('common.next')}
+                            </Button>
                         </div>
                     )}
                 </CardContent>

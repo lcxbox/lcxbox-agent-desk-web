@@ -429,13 +429,21 @@ async fn pinned_public_client(
     url: &url::Url,
     strict_tls: bool,
 ) -> Result<reqwest::Client, AgentError> {
-    let host = url
-        .host_str()
-        .ok_or_else(|| invalid("Web Research URL has no host"))?;
     let port = url.port_or_known_default().unwrap_or(443);
-    let addresses = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|_| transport("Web Research DNS lookup failed"))?
+    let (host_for_resolve, addresses) = match url.host() {
+        Some(url::Host::Ipv4(ip)) => (None, vec![std::net::SocketAddr::new(ip.into(), port)]),
+        Some(url::Host::Ipv6(ip)) => (None, vec![std::net::SocketAddr::new(ip.into(), port)]),
+        Some(url::Host::Domain(domain)) => {
+            let resolved = tokio::net::lookup_host((domain, port))
+                .await
+                .map_err(|_| transport("Web Research DNS lookup failed"))?
+                .collect::<Vec<_>>();
+            (Some(domain), resolved)
+        }
+        None => return Err(invalid("Web Research URL has no host")),
+    };
+    let addresses = addresses
+        .into_iter()
         .filter(|address| {
             desk_utils::ssrf::check_transport(
                 address.ip(),
@@ -451,16 +459,18 @@ async fn pinned_public_client(
             "Web Research target did not resolve to a permitted public address",
         ));
     }
-    let builder = reqwest::Client::builder();
-    let builder = if strict_tls {
-        builder.no_proxy().https_only(true)
-    } else {
-        builder
-    };
-    builder
+    // Always disable env proxies so requests cannot bypass local SSRF checks.
+    let mut builder = reqwest::Client::builder()
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .resolve_to_addrs(host, &addresses)
+        .connect_timeout(std::time::Duration::from_secs(10));
+    if strict_tls {
+        builder = builder.https_only(true);
+    }
+    if let Some(domain) = host_for_resolve {
+        builder = builder.resolve_to_addrs(domain, &addresses);
+    }
+    builder
         .build()
         .map_err(|_| internal("Web Research client is unavailable"))
 }

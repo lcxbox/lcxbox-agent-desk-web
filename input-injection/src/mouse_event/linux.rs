@@ -145,29 +145,20 @@ impl MouseEventHandler for UinputMouseEventHandler {
     }
 
     fn handle_mouse_wheel(&mut self, event: &MouseEventData) -> Result<(), InputError> {
-        self.wheel_acc_y += event.delta_y;
-        self.wheel_acc_x += event.delta_x;
-
-        let step = 100.0;
-        let mut ticks_y = 0;
-        while self.wheel_acc_y >= step {
-            ticks_y += 1;
-            self.wheel_acc_y -= step;
-        }
-        while self.wheel_acc_y <= -step {
-            ticks_y -= 1;
-            self.wheel_acc_y += step;
-        }
-
-        let mut ticks_x = 0;
-        while self.wheel_acc_x >= step {
-            ticks_x += 1;
-            self.wheel_acc_x -= step;
-        }
-        while self.wheel_acc_x <= -step {
-            ticks_x -= 1;
-            self.wheel_acc_x += step;
-        }
+        const WHEEL_STEP: f64 = 100.0;
+        const MAX_WHEEL_TICKS_PER_EVENT: i32 = 120;
+        let ticks_y = accumulate_wheel_ticks(
+            &mut self.wheel_acc_y,
+            event.delta_y,
+            WHEEL_STEP,
+            MAX_WHEEL_TICKS_PER_EVENT,
+        );
+        let ticks_x = accumulate_wheel_ticks(
+            &mut self.wheel_acc_x,
+            event.delta_x,
+            WHEEL_STEP,
+            MAX_WHEEL_TICKS_PER_EVENT,
+        );
 
         if ticks_x == 0 && ticks_y == 0 {
             return Ok(());
@@ -199,5 +190,58 @@ impl MouseEventHandler for UinputMouseEventHandler {
 
         self.virtual_device.emit(&events)?;
         Ok(())
+    }
+}
+
+/// Accumulate wheel delta in O(1) time, ignoring non-finite input and clamping
+/// both emitted ticks and the residual accumulator so extreme deltas cannot hang.
+fn accumulate_wheel_ticks(acc: &mut f64, delta: f64, step: f64, max_ticks: i32) -> i32 {
+    if !delta.is_finite() || !step.is_finite() || step <= 0.0 || max_ticks <= 0 {
+        return 0;
+    }
+    if !acc.is_finite() {
+        *acc = 0.0;
+    }
+    let total = *acc + delta;
+    if !total.is_finite() {
+        *acc = 0.0;
+        return if delta.is_sign_positive() {
+            max_ticks
+        } else {
+            -max_ticks
+        };
+    }
+    let raw_ticks = (total / step).trunc();
+    let clamped = raw_ticks.clamp(-(max_ticks as f64), max_ticks as f64) as i32;
+    *acc = (total - raw_ticks * step).clamp(-step, step);
+    clamped
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::accumulate_wheel_ticks;
+
+    #[test]
+    fn accumulates_normal_and_negative_deltas() {
+        let mut acc = 0.0;
+        assert_eq!(accumulate_wheel_ticks(&mut acc, 40.0, 100.0, 120), 0);
+        assert_eq!(accumulate_wheel_ticks(&mut acc, 80.0, 100.0, 120), 1);
+        assert!((acc - 20.0).abs() < 1e-6);
+        assert_eq!(accumulate_wheel_ticks(&mut acc, -250.0, 100.0, 120), -2);
+        assert!((acc - (-30.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn clamps_extreme_and_ignores_non_finite_deltas() {
+        let mut acc = 0.0;
+        assert_eq!(accumulate_wheel_ticks(&mut acc, 1e30, 100.0, 120), 120);
+        assert!(acc.abs() <= 100.0);
+        assert_eq!(accumulate_wheel_ticks(&mut acc, -1e30, 100.0, 120), -120);
+        assert!(acc.abs() <= 100.0);
+        assert_eq!(
+            accumulate_wheel_ticks(&mut acc, f64::INFINITY, 100.0, 120),
+            0
+        );
+        assert_eq!(accumulate_wheel_ticks(&mut acc, f64::NAN, 100.0, 120), 0);
     }
 }

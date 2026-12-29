@@ -248,6 +248,57 @@ async fn desired_cancel_and_unknown_receipt_do_not_prevent_late_actual_result() 
         .unwrap()
         .unwrap();
     assert_eq!(uncertain.status, "unknown");
+    // Unadmitted file_changes reported during cancel/reconcile must be stripped.
+    let mut bad_disposition = EdgeExecDisposition::Executed {
+        outcome: desk_agent_protocol::AgentOutcome::Ok(desk_agent_protocol::OperationOutput::Exec(
+            desk_agent_protocol::ExecOutput {
+                started: true,
+                termination_signal: None,
+                failure: None,
+                diagnostics: vec![],
+                exit_code: Some(0),
+                streams: desk_agent_protocol::ExecOutputStreams::Split {
+                    stdout: "ok".into(),
+                    stderr: String::new(),
+                    stdout_truncated: false,
+                    stderr_truncated: false,
+                    stdout_total_bytes: 0,
+                    stderr_total_bytes: 0,
+                },
+                duration_ms: 1,
+                redactions: vec![],
+                file_changes: Some(desk_agent_protocol::exec::ExecFileChanges {
+                    snapshot: desk_agent_protocol::exec::ExecSnapshotOutcome::Taken,
+                    recovery_id: Some("c".repeat(64)),
+                    started_at_unix_ms: 1,
+                    finished_at_unix_ms: 2,
+                    roots: vec![desk_agent_protocol::exec::ExecFileChangeRoot {
+                        root: desk_agent_protocol::exec::ExecSnapshotRoot::Cwd {
+                            path: "/unauthorized".into(),
+                        },
+                        directory: desk_agent_protocol::computer_use::ObjectRef {
+                            token: "cwd-ref".into(),
+                            snapshot_id: "snap".into(),
+                            object_kind: desk_agent_protocol::computer_use::ObjectKind::Directory,
+                        },
+                    }],
+                    changes: vec![],
+                    truncated: false,
+                }),
+            },
+        )),
+    };
+    store
+        .admit_file_changes(&before.execution_generation, &mut bad_disposition)
+        .await;
+    let EdgeExecDisposition::Executed {
+        outcome:
+            desk_agent_protocol::AgentOutcome::Ok(desk_agent_protocol::OperationOutput::Exec(out)),
+    } = bad_disposition
+    else {
+        panic!("expected executed outcome");
+    };
+    assert!(out.file_changes.is_none());
     assert!(candidate(&db, id).await.unwrap().is_some());
     store
         .consume_event(&before.event_id, &uncertain.status)

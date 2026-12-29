@@ -252,7 +252,15 @@ export function useFileTransfer(deskId: string | undefined, orgId?: number, fixe
     const claimSignalingSocket = target?.claimSignalingSocket;
     const refreshTarget = target?.refresh;
     const alive = useRef(true);
-    useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+    const removalTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+    useEffect(() => {
+        alive.current = true;
+        return () => {
+            alive.current = false;
+            for (const timer of removalTimersRef.current) clearTimeout(timer);
+            removalTimersRef.current.clear();
+        };
+    }, []);
     const wsRef = useRef<WebSocket | null>(null);
     const pcRef = useRef<RTCPeerConnection | null>(null);
     const dcRef = useRef<RTCDataChannel | null>(null);
@@ -337,11 +345,15 @@ export function useFileTransfer(deskId: string | undefined, orgId?: number, fixe
     }, []);
 
 
-    // Remove a completed/errored transfer after delay
+    // Remove a completed/errored transfer after delay (no-op once unmounted).
     const removeTransferAfterDelay = useCallback((transferId: string, delayMs = 60000) => {
-        setTimeout(() => {
+        if (!alive.current) return;
+        const timer = setTimeout(() => {
+            removalTimersRef.current.delete(timer);
+            if (!alive.current) return;
             setTransfers(prev => prev.filter(t => t.transferId !== transferId));
         }, delayMs);
+        removalTimersRef.current.add(timer);
     }, []);
 
     // Best-effort send of a control message to the host. Swallows any
@@ -469,16 +481,33 @@ export function useFileTransfer(deskId: string | undefined, orgId?: number, fixe
         dc.binaryType = 'arraybuffer';
         const preview = new PreviewClient(dc, sessionRef.current?.previewScope);
         previewClient.current = preview;
-        dc.onclose = () => preview.dispose();
-        uploadController.current?.dispose();
-        uploadController.current = new UploadController(dc, row => {
+        dc.onclose = () => {
+            if (dcRef.current !== dc) return;
+            preview.dispose();
+            uploadController.current?.dispose();
+            for (const transferId of activeTransfers.current.settleAll()) {
+                void cleanupDownload(transferId);
+                updateTransfer(transferId, {
+                    status: 'error',
+                    errorMessage: 'File transfer channel closed',
+                });
+                removeTransferAfterDelay(transferId);
+            }
+        };
+        const previousController = uploadController.current;
+        previousController?.dispose();
+        uploadController.current = null;
+        const controller = new UploadController(dc, row => {
+            if (uploadController.current !== controller) return;
             setTransfers(previous => previous.some(item => item.transferId === row.transferId)
                 ? previous.map(item => item.transferId === row.transferId ? row : item)
                 : [...previous, row]);
             if (['completed', 'error', 'cancelled'].includes(row.status)) removeTransferAfterDelay(row.transferId);
         });
+        uploadController.current = controller;
 
         dc.onmessage = (event) => {
+            if (dcRef.current !== dc) return;
             if (typeof event.data === 'string') {
                 // JSON control message. Never awaited inside the event
                 // callback; a rejecting handler must not become an
@@ -536,11 +565,20 @@ export function useFileTransfer(deskId: string | undefined, orgId?: number, fixe
         };
 
         dc.onerror = (event) => {
+            if (dcRef.current !== dc) return;
             preview.dispose();
             console.error('File transfer data channel error:', event);
             uploadController.current?.dispose();
+            for (const transferId of activeTransfers.current.settleAll()) {
+                void cleanupDownload(transferId);
+                updateTransfer(transferId, {
+                    status: 'error',
+                    errorMessage: 'File transfer channel error',
+                });
+                removeTransferAfterDelay(transferId);
+            }
         };
-    }, [updateTransfer, computeSpeedInfo, handleControlMessage, failDownload, removeTransferAfterDelay]);
+    }, [cleanupDownload, updateTransfer, computeSpeedInfo, handleControlMessage, failDownload, removeTransferAfterDelay]);
 
     // --- Connection lifecycle ---
 
@@ -568,6 +606,7 @@ export function useFileTransfer(deskId: string | undefined, orgId?: number, fixe
         dcRef.current = null;
         if (dc) {
             dc.onopen = null;
+            dc.onclose = null;
             dc.onmessage = null;
             dc.onerror = null;
             try {
@@ -601,10 +640,22 @@ export function useFileTransfer(deskId: string | undefined, orgId?: number, fixe
         const pc = pcRef.current;
         diagnostics.noteStates(pc?.iceGatheringState ?? null, pc?.iceConnectionState ?? null);
         diagnostics.failStage('dataChannel');
+        // Wake any upload parked on the gate before clearing the DC ref so
+        // terminal upload state updates still reach React.
+        const controller = uploadController.current;
+        controller?.dispose();
+        if (uploadController.current === controller) {
+            uploadController.current = null;
+        }
         closeDataPlane();
-        // Wake any upload parked on the gate; without the channel it will never
-        // be accepted.
-        uploadController.current?.dispose();
+        for (const transferId of activeTransfers.current.settleAll()) {
+            void cleanupDownload(transferId);
+            updateTransfer(transferId, {
+                status: 'error',
+                errorMessage: error.message || 'File transfer channel closed',
+            });
+            removeTransferAfterDelay(transferId);
+        }
         setChannelStatus('failed');
         setChannelFailure({
             kind: isConnectionError(error) ? error.kind : null,
@@ -618,7 +669,7 @@ export function useFileTransfer(deskId: string | undefined, orgId?: number, fixe
             if (attempt.timeout) clearTimeout(attempt.timeout);
             attempt.reject(error);
         }
-    }, [closeDataPlane]);
+    }, [cleanupDownload, closeDataPlane, removeTransferAfterDelay, updateTransfer]);
 
     /**
      * End the signaling session and everything that depends on it.
@@ -907,17 +958,20 @@ export function useFileTransfer(deskId: string | undefined, orgId?: number, fixe
                     handleRemoteAccessReply(signaling);
                 } else if (signaling_type === SIGNALING_TYPE_CODE_ANSWER) {
                     const pc = pcRef.current;
-                    if (pc) {
+                    if (pc && wsRef.current === ws) {
                         await pc.setRemoteDescription(new RTCSessionDescription(signaling_data));
+                        if (wsRef.current !== ws || pcRef.current !== pc) return;
                     }
                 } else if (signaling_type === SIGNALING_TYPE_CODE_ICE_CANDIDATE) {
                     const pc = pcRef.current;
                     if (
                         pc
+                        && wsRef.current === ws
                         && signaling_data.connection_epoch
                             === sessionRef.current?.init?.connection_epoch
                     ) {
                         await pc.addIceCandidate(new RTCIceCandidate(signaling_data.candidate));
+                        if (wsRef.current !== ws || pcRef.current !== pc) return;
                     }
                 }
             } catch (e) {

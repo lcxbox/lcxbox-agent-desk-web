@@ -47,7 +47,19 @@ export function useMobileDeskInteraction({ videoRef, available, blocked, suspend
         return rect ? model.map({ x: clientX - rect.left, y: clientY - rect.top }) : null;
     }, [model]);
     const onPointerPosition = useCallback((point: Point) => {
+        const previousCursor = model.cursor;
+        const hadVisible = model.cursorVisible;
+        const previousPixel = previousCursor && model.valid ? model.project(previousCursor) : null;
         model.updatePhysicalPointer(point);
+        const nowVisible = model.cursorVisible;
+        const nextPixel = model.cursor && model.valid ? model.project(model.cursor) : null;
+        // Skip redraw only when projected screen movement is under 1 px,
+        // visibility is unchanged, and no gesture/marker deadline is armed.
+        if (hadVisible === nowVisible && model.nextDeadline === null && previousPixel && nextPixel
+            && Math.abs(previousPixel.x - nextPixel.x) < 1
+            && Math.abs(previousPixel.y - nextPixel.y) < 1) {
+            return;
+        }
         refresh();
     }, [model, refresh]);
     const onRelease = useCallback((preserveViewport = false) => {

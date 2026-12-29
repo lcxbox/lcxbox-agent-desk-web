@@ -1563,7 +1563,23 @@ impl ToolSeam for SignalAiAgentTools {
             if desk_agent_data_store::main_request::steering::superseded().await {
                 return Ok(WaitOutcome::Adjusted);
             }
-            let notify = global_computer_action_pending().subscribe(execution_id);
+            struct WaiterGuard<'a> {
+                store: Arc<pending::SignalComputerActionPendingStore>,
+                generation: &'a str,
+                notify: Arc<tokio::sync::Notify>,
+            }
+            impl Drop for WaiterGuard<'_> {
+                fn drop(&mut self) {
+                    self.store.release(self.generation, &self.notify);
+                }
+            }
+            let pending_store = global_computer_action_pending();
+            let waiter_guard = WaiterGuard {
+                notify: pending_store.subscribe(execution_id),
+                store: pending_store,
+                generation: execution_id,
+            };
+            let notify = &waiter_guard.notify;
             let outcome = desk_diagnose_core::future::boxed(|| async {
                 store
                     .wait_computer_result(

@@ -22,8 +22,15 @@ impl IpcListener {
     pub async fn accept(&mut self) -> std::io::Result<IpcStream> {
         loop {
             let (stream, _) = self.listener.accept().await?;
-            if verify_peer_euid(&stream, self.euid)? {
-                return Ok(stream);
+            match verify_peer_euid(&stream, self.euid) {
+                Ok(true) => return Ok(stream),
+                Ok(false) => continue,
+                Err(error) => {
+                    log::debug!(
+                        "skipping browser extension IPC peer after credential error: {error}"
+                    );
+                    continue;
+                }
             }
         }
     }

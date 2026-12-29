@@ -29,7 +29,11 @@ pub async fn list_connections(
 
     let connections: Vec<ConnectionModel> = snapshots
         .into_iter()
-        .map(|model| model.as_ref().clone())
+        .map(|model| {
+            let mut served = model.as_ref().clone();
+            served.requester_is_owner = true;
+            served
+        })
         .collect();
     Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(connections)))
 }
@@ -54,9 +58,13 @@ pub async fn get_device_connection(
         .filter(|state| !state.lifecycle.is_retired())
         .map(|state| state.model.clone());
     match model {
-        Some(model) => HttpResponse::Ok()
-            .insert_header(("cache-control", "no-store"))
-            .json(RestResponse::succeed_with_data(model.as_ref().clone())),
+        Some(model) => {
+            let mut served = model.as_ref().clone();
+            served.requester_is_owner = true;
+            HttpResponse::Ok()
+                .insert_header(("cache-control", "no-store"))
+                .json(RestResponse::succeed_with_data(served))
+        }
         None => HttpResponse::Ok()
             .insert_header(("cache-control", "no-store"))
             .json(RestResponse::failed(

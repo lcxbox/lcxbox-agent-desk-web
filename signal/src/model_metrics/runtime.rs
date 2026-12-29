@@ -107,8 +107,7 @@ macro_rules! metric_tables {
     };
 }
 
-const ALL_METRICS_TABLES: [&str; 7] = [
-    "model_metric_lease",
+const ALL_METRICS_TABLES: [&str; 6] = [
     "model_metric_event",
     "model_metric_compact",
     "model_metric_record",

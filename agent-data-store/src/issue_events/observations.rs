@@ -1,6 +1,7 @@
 use super::*;
 use crate::entity::agent_issue_reply as reply;
 use desk_diagnose_core::issue_events::CommentDisposition;
+use sea_orm::ExprTrait;
 
 pub fn decode_comment(row: &event::Model) -> Result<IssueSourceComment, AgentStoreError> {
     let json = row
@@ -149,8 +150,13 @@ pub async fn is_outgoing_echo_on(
     let mut identity =
         Condition::any().add(reply::Column::CommentId.eq(signed(comment.comment_id)?));
     if let Some(marker) = marker {
-        identity =
-            identity.add(reply::Column::ReceiptJson.contains(format!("\"marker\":\"{marker}\"")));
+        let needle = format!("\"marker\":\"{}\"", marker.to_ascii_lowercase());
+        identity = identity.add(
+            sea_orm::sea_query::Expr::expr(sea_orm::sea_query::Func::lower(
+                sea_orm::sea_query::Expr::col(reply::Column::ReceiptJson),
+            ))
+            .like(sea_orm::sea_query::LikeExpr::new(format!("%{needle}%")).escape('\\')),
+        );
     }
     let rows = reply::Entity::find()
         .filter(reply::Column::ActorId.eq(actor))

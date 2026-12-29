@@ -76,7 +76,9 @@ pub fn run_if_requested() -> Option<i32> {
     if mode.as_deref() != Some(std::ffi::OsStr::new(MODE)) {
         return None;
     }
-    let pipe = args.next()?.into_string().ok()?;
+    let Some(pipe) = args.next().and_then(|value| value.into_string().ok()) else {
+        return Some(NOT_STARTED);
+    };
     if args.next().is_some() {
         return Some(NOT_STARTED);
     }

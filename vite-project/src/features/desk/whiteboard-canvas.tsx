@@ -75,30 +75,42 @@ export default function WhiteboardCanvas({
     onPointerDown, onPointerMove, onPointerUp, onClick,
 }: WhiteboardCanvasProps) {
     const canvasRef = useRef<HTMLCanvasElement>(null);
+    const elementsRef = useRef<WhiteboardElement[]>(elements);
+    elementsRef.current = elements;
 
-    // Redraw on element changes, on layout changes of either the canvas or the
-    // video, and when the stream's intrinsic size changes (resolution switch) --
-    // all of them move the video content rect the strokes are anchored to.
-    useEffect(() => {
+    const drawCanvas = () => {
         const canvas = canvasRef.current;
         if (!canvas) return;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
 
-        const draw = () => {
-            const ctx = canvas.getContext('2d');
-            if (!ctx) return;
+        // Match canvas internal resolution to its display size
+        const rect = canvas.getBoundingClientRect();
+        const width = Math.round(rect.width);
+        const height = Math.round(rect.height);
+        if (canvas.width !== width || canvas.height !== height) {
+            canvas.width = width;
+            canvas.height = height;
+        }
 
-            // Match canvas internal resolution to its display size
-            const rect = canvas.getBoundingClientRect();
-            const width = Math.round(rect.width);
-            const height = Math.round(rect.height);
-            if (canvas.width !== width || canvas.height !== height) {
-                canvas.width = width;
-                canvas.height = height;
-            }
+        renderElements(ctx, elementsRef.current, canvas.width, canvas.height, videoContentRect(canvas, videoRef.current));
+    };
+    const drawRef = useRef(drawCanvas);
+    drawRef.current = drawCanvas;
 
-            renderElements(ctx, elements, canvas.width, canvas.height, videoContentRect(canvas, videoRef.current));
-        };
+    useEffect(() => {
+        drawRef.current();
+    }, [elements]);
 
+    // Keep ResizeObserver and video listeners stable across stroke updates so
+    // pointer movement does not recreate observers on every frame, while
+    // attaching whenever the canvas transitions from hidden (`null`) to mounted.
+    const mounted = isActive || elements.length > 0;
+    useEffect(() => {
+        if (!mounted) return;
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const draw = () => drawRef.current();
         draw();
 
         const observer = new ResizeObserver(draw);
@@ -118,7 +130,7 @@ export default function WhiteboardCanvas({
                 video.removeEventListener('loadedmetadata', draw);
             }
         };
-    }, [elements, videoRef]);
+    }, [mounted, videoRef]);
 
     const style = useMemo(() => ({
         position: 'absolute' as const,

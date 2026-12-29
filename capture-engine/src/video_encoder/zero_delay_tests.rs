@@ -101,7 +101,8 @@ fn assert_each_output_is_its_input(encoder: &mut dyn VideoEncoder) {
 
 #[test]
 fn openh264_returns_the_picture_it_was_given() {
-    let mut encoder = H264Encoder::new(H264EncoderSettings::default());
+    let mut encoder =
+        H264Encoder::new(H264EncoderSettings::default()).expect("create h264 encoder");
     assert_each_output_is_its_input(&mut encoder);
 }
 

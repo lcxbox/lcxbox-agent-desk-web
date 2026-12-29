@@ -43,6 +43,10 @@ import { AgentDocumentPreviews } from './agent-document-preview';
 import { AgentBackgroundTasks } from './agent-background-tasks';
 import { AgentRunningCommands } from './agent-running-commands';
 import { AgentTaskStatusBar } from './agent-task-status-bar';
+import {
+    stripSecretPlaceholders,
+    type IncomingAgentHandoff,
+} from './desktop-assistance/annotation-state';
 import { AgentSubagentApprovalNotice, AgentSubagents, AgentConversationTabs, type AgentSubagentPanel } from './agent-subagents';
 import { AgentStopConfirmation } from './agent-stop-confirmation';
 import { AgentComposerActions } from './agent-composer-actions';
@@ -287,6 +291,8 @@ export function AiAgentWorkspace({
     agentEnabled,
     backTo,
     terminal,
+    incomingHandoff,
+    onConsumeHandoff,
 }: {
     initialConversationId?: string | null;
     deskId: string;
@@ -303,6 +309,8 @@ export function AiAgentWorkspace({
         toggle: () => void;
         output: () => ObjectRef | undefined;
     };
+    incomingHandoff?: IncomingAgentHandoff | null;
+    onConsumeHandoff?: (handoffId: string) => void;
 }) {
     const { t } = useTranslation();
     const { i18n } = useTranslation();
@@ -662,6 +670,73 @@ export function AiAgentWorkspace({
     const draftGeneration = useMemo(() => ({}), [question, selectedSkills, secretValues, uploads.items, deviceUploads.items, selectedIssues,
         capabilitySelection, deviceSelection, startGoal, previousCompletedGoalId, goalTargetRef, inputMode.binding]);
     const handledInput = useRef<string | null>(null);
+    const consumedHandoffIdsRef = useRef<Set<string>>(new Set());
+    const [pendingHandoffConflict, setPendingHandoffConflict] = useState<{
+        handoff: IncomingAgentHandoff;
+        existingStates: string[];
+    } | null>(null);
+    const [handoffNotice, setHandoffNotice] = useState<string | null>(null);
+
+    useEffect(() => {
+        setPendingHandoffConflict(null);
+        setHandoffNotice(null);
+    }, [draftScope, target?.orgId, stableDeviceId]);
+
+    useEffect(() => {
+        if (!incomingHandoff) return;
+        if (consumedHandoffIdsRef.current.has(incomingHandoff.handoffId)) {
+            onConsumeHandoff?.(incomingHandoff.handoffId);
+            return;
+        }
+        const currentAccount = target?.accountKey ?? '';
+        const currentOrgId = target?.orgId ?? null;
+        if (
+            currentOrgId !== null
+            || incomingHandoff.orgId !== null
+            || incomingHandoff.stableDeviceId !== stableDeviceId
+            || (incomingHandoff.accountKey && incomingHandoff.accountKey !== currentAccount)
+        ) {
+            consumedHandoffIdsRef.current.add(incomingHandoff.handoffId);
+            onConsumeHandoff?.(incomingHandoff.handoffId);
+            return;
+        }
+        const existingStates: string[] = [];
+        if (question.trim().length > 0) existingStates.push(t('pages.desktopAssist.handoffStateDraft'));
+        if (selectedSkills.length > 0) existingStates.push(t('pages.desktopAssist.handoffStateSkills'));
+        if (uploads.items.length > 0) existingStates.push(t('pages.desktopAssist.handoffStateFiles'));
+        if (deviceUploads.items.length > 0) existingStates.push(t('pages.desktopAssist.handoffStateDeviceUploads'));
+        if (selectedIssues.length > 0) existingStates.push(t('pages.desktopAssist.handoffStateIssues'));
+        if (Object.keys(secretValues).length > 0) existingStates.push(t('pages.desktopAssist.handoffStateSecrets'));
+
+        consumedHandoffIdsRef.current.add(incomingHandoff.handoffId);
+        onConsumeHandoff?.(incomingHandoff.handoffId);
+
+        const safeText = stripSecretPlaceholders(incomingHandoff.draftText);
+        if (!safeText) return;
+        if (existingStates.length > 0) {
+            setPendingHandoffConflict({
+                handoff: { ...incomingHandoff, draftText: safeText },
+                existingStates,
+            });
+            return;
+        }
+        setQuestion(safeText);
+        setHandoffNotice(t('pages.desktopAssist.handoffDraftApplied'));
+        goalReplyRef.current?.focus();
+    }, [
+        incomingHandoff,
+        onConsumeHandoff,
+        target?.accountKey,
+        target?.orgId,
+        stableDeviceId,
+        question,
+        selectedSkills.length,
+        uploads.items.length,
+        deviceUploads.items.length,
+        selectedIssues.length,
+        secretValues,
+        t,
+    ]);
     useEffect(() => {
         const accepted = chat.acceptedInput;
         if (!accepted || handledInput.current === accepted.id) return;
@@ -741,6 +816,8 @@ export function AiAgentWorkspace({
         setSlashDismissedFor(null);
         setStartGoal(false);
         setPreviousCompletedGoalId(null);
+        uploads.discardAll();
+        clearDeviceUploads();
     };
 
     const displayNameForTool = useCallback((name: string) => {
@@ -1054,6 +1131,8 @@ export function AiAgentWorkspace({
                                     setSelectedIssues([]);
                                     setStartGoal(false);
                                     setPreviousCompletedGoalId(null);
+                                    uploads.discardAll();
+                                    clearDeviceUploads();
                                     return true;
                                 }} onNew={resetConversation} />
                         </div>
@@ -1257,6 +1336,57 @@ export function AiAgentWorkspace({
                         connected={isConnected} cancelling={chat.taskCancelling} onCancel={chat.cancelTask} />}
                     {!subagents.selected && chat.taskStatusProjection && chat.taskStatusProjection.items.length > 0 && (
                         <AgentTaskStatusBar projection={chat.taskStatusProjection} />
+                    )}
+                    {pendingHandoffConflict && (
+                        <div className="mx-auto w-full max-w-[840px] shrink-0 space-y-2 rounded-lg border border-primary/40 bg-muted/40 p-3 text-xs">
+                            <p className="font-medium">{t('pages.desktopAssist.handoffConflictTitle')}</p>
+                            <p className="text-muted-foreground">
+                                {t('pages.desktopAssist.handoffConflictAttachments', {
+                                    items: pendingHandoffConflict.existingStates.join('、'),
+                                })}
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    onClick={() => {
+                                        setQuestion(stripSecretPlaceholders(pendingHandoffConflict.handoff.draftText));
+                                        setPendingHandoffConflict(null);
+                                        setHandoffNotice(t('pages.desktopAssist.handoffDraftApplied'));
+                                        goalReplyRef.current?.focus();
+                                    }}
+                                >
+                                    {t('pages.desktopAssist.handoffReplace')}
+                                </Button>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => {
+                                        const sanitized = stripSecretPlaceholders(pendingHandoffConflict.handoff.draftText);
+                                        setQuestion(prev => (prev.trim() ? `${prev.trimEnd()}\n\n${sanitized}` : sanitized));
+                                        setPendingHandoffConflict(null);
+                                        setHandoffNotice(t('pages.desktopAssist.handoffDraftApplied'));
+                                        goalReplyRef.current?.focus();
+                                    }}
+                                >
+                                    {t('pages.desktopAssist.handoffAppend')}
+                                </Button>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    onClick={() => setPendingHandoffConflict(null)}
+                                >
+                                    {t('pages.desktopAssist.handoffCancel')}
+                                </Button>
+                            </div>
+                        </div>
+                    )}
+                    {handoffNotice && !pendingHandoffConflict && (
+                        <p role="status" className="mx-auto w-full max-w-[840px] shrink-0 text-xs text-muted-foreground">
+                            {handoffNotice}
+                        </p>
                     )}
                     <form onSubmit={submit} className="agent-composer mx-auto w-full max-w-[840px] shrink-0 space-y-2 rounded-xl border bg-background p-3 shadow-sm transition-colors data-[drag-over=true]:border-primary data-[drag-over=true]:ring-2 data-[drag-over=true]:ring-primary/30"
                         data-drag-over={dragOverFiles || undefined}

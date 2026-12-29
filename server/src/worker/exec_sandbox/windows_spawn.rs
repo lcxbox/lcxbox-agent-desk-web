@@ -18,7 +18,11 @@ use std::os::windows::io::{FromRawHandle, RawHandle};
 use std::os::windows::process::ExitStatusExt;
 use std::path::Path;
 use std::process::ExitStatus;
-use std::sync::{Arc, mpsc};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 use std::time::Duration;
 
 use windows::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
@@ -27,6 +31,7 @@ use windows::Win32::Security::Authorization::{
 };
 use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
+use windows::Win32::System::IO::CancelSynchronousIo;
 use windows::Win32::System::JobObjects::{
     CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_UILIMIT,
     JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -270,11 +275,19 @@ fn launch(
     let kill = |process: &OwnedHandle| unsafe {
         let _ = TerminateProcess(process.raw(), 1);
     };
-    // Connect with a bound: on a timeout the launcher is terminated, which
-    // also releases the waiting connect.
+    // Connect with a bound while keeping the pipe synchronous for `std::fs::File`.
+    // The parent obtains the real thread handle directly from `JoinHandle` via
+    // `AsRawHandle`, issues `CancelSynchronousIo` until the thread exits, and
+    // joins before `pipe` is ever closed (no handle leak, no dangling-handle UAF).
     let raw = pipe.raw().0 as usize;
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let thread_cancelled = Arc::clone(&cancelled);
     let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
+    let connect_join = std::thread::spawn(move || {
+        if thread_cancelled.load(Ordering::SeqCst) {
+            let _ = tx.send(false);
+            return;
+        }
         let ok = match unsafe { ConnectNamedPipe(HANDLE(raw as *mut c_void), None) } {
             Ok(()) => true,
             // ERROR_PIPE_CONNECTED: the client was faster than this call.
@@ -282,10 +295,22 @@ fn launch(
         };
         let _ = tx.send(ok);
     });
-    if !rx.recv_timeout(FRAME_TIMEOUT).unwrap_or(false) {
+    let connected = rx.recv_timeout(FRAME_TIMEOUT).unwrap_or(false);
+    if !connected {
+        use std::os::windows::io::AsRawHandle as _;
+        cancelled.store(true, Ordering::SeqCst);
         kill(&process);
+        let thread_handle = HANDLE(connect_join.as_raw_handle());
+        while !connect_join.is_finished() && rx.try_recv().is_err() {
+            unsafe {
+                let _ = CancelSynchronousIo(thread_handle);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = connect_join.join();
         return Err(io::Error::other("the sandbox launcher did not connect"));
     }
+    let _ = connect_join.join();
     let mut client = 0u32;
     let _ = unsafe { GetNamedPipeClientProcessId(pipe.raw(), &mut client) };
     if client != pi.dwProcessId {

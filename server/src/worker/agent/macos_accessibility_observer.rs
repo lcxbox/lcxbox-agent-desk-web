@@ -1141,18 +1141,16 @@ pub(super) fn apply_action_scoped_with_effect(
     let expected_image_path = expected_image_path.to_owned();
     let target_fingerprint = target_fingerprint.to_owned();
     let action = action.clone();
-    budget
-        .run(move |budget| {
-            apply_action_inner_with_effect(
-                expected_process_id,
-                &expected_image_path,
-                scoped_window_id,
-                &target_fingerprint,
-                &action,
-                budget,
-            )
-        })
-        .map_err(|err| (err, false))?
+    budget.run(move |budget| {
+        apply_action_inner_with_effect(
+            expected_process_id,
+            &expected_image_path,
+            scoped_window_id,
+            &target_fingerprint,
+            &action,
+            budget,
+        )
+    })?
 }
 
 fn apply_action_inner_with_effect(
@@ -3357,13 +3355,20 @@ fn attribute_bool(element: AxUiElementRef, attribute: &str) -> Option<bool> {
 
 fn attribute_point(element: AxUiElementRef, attribute: &str) -> Option<CGPoint> {
     let value = copy_attribute(element, attribute)?;
-    if unsafe { AXValueGetType(value.0) } != AX_VALUE_CGPOINT_TYPE {
+    decode_ax_point(value.0)
+}
+
+fn decode_ax_point(value: CfTypeRef) -> Option<CGPoint> {
+    if value.is_null()
+        || unsafe { CFGetTypeID(value) } != unsafe { AXValueGetTypeID() }
+        || unsafe { AXValueGetType(value) } != AX_VALUE_CGPOINT_TYPE
+    {
         return None;
     }
     let mut point = CGPoint::default();
     unsafe {
         AXValueGetValue(
-            value.0,
+            value,
             AX_VALUE_CGPOINT_TYPE,
             (&mut point as *mut CGPoint).cast(),
         )
@@ -3373,13 +3378,20 @@ fn attribute_point(element: AxUiElementRef, attribute: &str) -> Option<CGPoint> 
 
 fn attribute_size(element: AxUiElementRef, attribute: &str) -> Option<CGSize> {
     let value = copy_attribute(element, attribute)?;
-    if unsafe { AXValueGetType(value.0) } != AX_VALUE_CGSIZE_TYPE {
+    decode_ax_size(value.0)
+}
+
+fn decode_ax_size(value: CfTypeRef) -> Option<CGSize> {
+    if value.is_null()
+        || unsafe { CFGetTypeID(value) } != unsafe { AXValueGetTypeID() }
+        || unsafe { AXValueGetType(value) } != AX_VALUE_CGSIZE_TYPE
+    {
         return None;
     }
     let mut size = CGSize::default();
     unsafe {
         AXValueGetValue(
-            value.0,
+            value,
             AX_VALUE_CGSIZE_TYPE,
             (&mut size as *mut CGSize).cast(),
         )
@@ -5013,5 +5025,28 @@ mod dialog_discovery_and_credential_guard_tests {
         // Null AXUIElementRef triggers kAXErrorInvalidUIElement (-25202) or failure.
         let result = protection_attribute_raw(std::ptr::null(), "AXSubrole", false);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn decode_ax_point_and_size_reject_non_ax_value_cf_types() {
+        assert!(decode_ax_point(std::ptr::null()).is_none());
+        assert!(decode_ax_size(std::ptr::null()).is_none());
+        let boolean = unsafe { kCFBooleanTrue };
+        assert!(decode_ax_point(boolean).is_none());
+        assert!(decode_ax_size(boolean).is_none());
+        let point = CGPoint::new(12.5, 34.5);
+        let size = CGSize::new(100.0, 200.0);
+        let point_val = OwnedCf(unsafe {
+            AXValueCreate(AX_VALUE_CGPOINT_TYPE, (&point as *const CGPoint).cast())
+        });
+        let size_val = OwnedCf(unsafe {
+            AXValueCreate(AX_VALUE_CGSIZE_TYPE, (&size as *const CGSize).cast())
+        });
+        let decoded_point = decode_ax_point(point_val.0).unwrap();
+        assert_eq!((decoded_point.x, decoded_point.y), (12.5, 34.5));
+        let decoded_size = decode_ax_size(size_val.0).unwrap();
+        assert_eq!((decoded_size.width, decoded_size.height), (100.0, 200.0));
+        assert!(decode_ax_point(size_val.0).is_none());
+        assert!(decode_ax_size(point_val.0).is_none());
     }
 }

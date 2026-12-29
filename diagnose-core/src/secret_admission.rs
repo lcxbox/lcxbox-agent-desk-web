@@ -89,18 +89,34 @@ pub fn admit(
 }
 
 /// Admit the raw JSON arguments of a call; unparsable arguments are left to
-/// the normal argument validation.
+/// the normal argument validation unless they appear to contain a secret marker.
 pub fn admit_call(
     call: &crate::chat::ToolCall,
     known: &KnownSecrets,
 ) -> Result<(), SecretAdmissionError> {
-    if !mentions_secret(&call.arguments_json) {
-        return Ok(());
-    }
+    // Parse JSON FIRST so Unicode-escaped markers such as `\u003csecret:REF\u003e`
+    // cannot bypass the raw-text check before deserialization.
     match serde_json::from_str::<Value>(&call.arguments_json) {
-        Ok(arguments) => admit(&call.name, &arguments, known),
-        Err(_) => Err(SecretAdmissionError::NotAllowedHere),
+        Ok(arguments) => {
+            if !value_mentions_secret(&arguments) {
+                return Ok(());
+            }
+            admit(&call.name, &arguments, known)
+        }
+        Err(_) => {
+            if mentions_secret(&call.arguments_json) || raw_may_escape_secret(&call.arguments_json)
+            {
+                Err(SecretAdmissionError::NotAllowedHere)
+            } else {
+                Ok(())
+            }
+        }
     }
+}
+
+fn raw_may_escape_secret(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    lower.contains("\\u003c") && lower.contains("secret")
 }
 
 fn value_mentions_secret(value: &Value) -> bool {
@@ -285,6 +301,11 @@ fn posix_placeholders_quoted(script: &str) -> bool {
                 }
                 b'`' => return false,
                 b'$' if bytes.get(index + 1) == Some(&b'(') => return false,
+                // Fail closed on `$'` because bash treats it as ANSI-C quoting
+                // while POSIX `/bin/sh` (`dash`) does not, creating a parser differential.
+                b'$' if quote == Quote::None && bytes.get(index + 1) == Some(&b'\'') => {
+                    return false;
+                }
                 b'"' => {
                     quote = if quote == Quote::Double {
                         Quote::None
@@ -292,12 +313,23 @@ fn posix_placeholders_quoted(script: &str) -> bool {
                         Quote::Double
                     };
                 }
-                b'\'' if quote == Quote::None => quote = Quote::Single,
+                b'\'' if quote == Quote::None => {
+                    quote = Quote::Single;
+                }
                 b'#' if quote == Quote::None
                     && (index == 0
                         || matches!(
                             bytes[index - 1],
-                            b' ' | b'\t' | b'\n' | b'\r' | b';' | b'&' | b'|' | b'(' | b')'
+                            b' ' | b'\t'
+                                | b'\n'
+                                | b'\r'
+                                | b';'
+                                | b'&'
+                                | b'|'
+                                | b'('
+                                | b')'
+                                | b'<'
+                                | b'>'
                         )) =>
                 {
                     return false;
@@ -313,8 +345,17 @@ fn posix_placeholders_quoted(script: &str) -> bool {
     quote == Quote::None && next.peek().is_none()
 }
 
+fn is_ps_single_quote(ch: char) -> bool {
+    matches!(ch, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}')
+}
+
+fn is_ps_double_quote(ch: char) -> bool {
+    matches!(ch, '"' | '\u{201C}' | '\u{201D}' | '\u{201E}')
+}
+
 /// PowerShell: every placeholder is inside a double-quoted string or forms a
-/// whole bare argument, and no backtick escapes it.
+/// whole bare argument, and no backtick escapes it. Fail closed on comments,
+/// here-strings, Unicode smart quotes, and ambiguous quoting.
 fn powershell_placeholders_quoted(script: &str) -> bool {
     let starts = placeholder_starts(script);
     let bytes = script.as_bytes();
@@ -323,8 +364,8 @@ fn powershell_placeholders_quoted(script: &str) -> bool {
     }
     let mut quote = Quote::None;
     let mut next = starts.iter().peekable();
-    let mut index = 0;
-    while index < bytes.len() {
+    let mut chars = script.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
         if let Some(&&start) = next.peek()
             && start == index
         {
@@ -341,27 +382,57 @@ fn powershell_placeholders_quoted(script: &str) -> bool {
             }
             next.next();
         }
-        let byte = bytes[index];
         match quote {
             Quote::Single => {
-                if byte == b'\'' {
-                    quote = Quote::None;
+                if is_ps_single_quote(ch) {
+                    // Doubled single quote inside single-quoted literal is an escaped quote.
+                    if let Some(&(_, next_ch)) = chars.peek()
+                        && is_ps_single_quote(next_ch)
+                    {
+                        chars.next();
+                    } else {
+                        quote = Quote::None;
+                    }
                 }
             }
-            Quote::None | Quote::Double => match byte {
-                b'`' => index += 1,
-                b'"' => {
-                    quote = if quote == Quote::Double {
-                        Quote::None
-                    } else {
-                        Quote::Double
-                    };
+            Quote::None | Quote::Double => {
+                if quote == Quote::None {
+                    // Fail closed on PowerShell line comments (`#`), block comments (`<#`),
+                    // and here-strings (`@'`, `@"`).
+                    if ch == '#' {
+                        return false;
+                    }
+                    if ch == '<' && chars.peek().is_some_and(|&(_, next_ch)| next_ch == '#') {
+                        return false;
+                    }
+                    if ch == '@'
+                        && chars.peek().is_some_and(|&(_, next_ch)| {
+                            is_ps_single_quote(next_ch) || is_ps_double_quote(next_ch)
+                        })
+                    {
+                        return false;
+                    }
                 }
-                b'\'' if quote == Quote::None => quote = Quote::Single,
-                _ => {}
-            },
+                if ch == '`' {
+                    chars.next();
+                } else if is_ps_double_quote(ch) {
+                    if quote == Quote::Double {
+                        // Doubled double quote inside double-quoted literal is an escaped quote.
+                        if let Some(&(_, next_ch)) = chars.peek()
+                            && is_ps_double_quote(next_ch)
+                        {
+                            chars.next();
+                        } else {
+                            quote = Quote::None;
+                        }
+                    } else {
+                        quote = Quote::Double;
+                    }
+                } else if quote == Quote::None && is_ps_single_quote(ch) {
+                    quote = Quote::Single;
+                }
+            }
         }
-        index += 1;
     }
     quote == Quote::None && next.peek().is_none()
 }

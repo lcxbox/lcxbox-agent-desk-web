@@ -566,24 +566,29 @@ async fn open_exec_ledger(
     // cgroup before settling the ledger row; never mark it abandoned while root
     // descendants could still be running.
     #[cfg(target_os = "linux")]
-    for row in ledger
-        .in_flight()
-        .await
-        .map_err(|error| format!("Failed to inspect in-flight executions: {error}"))?
-    {
-        if let Some(identity) = row.containment_identity.as_deref()
-            && identity.starts_with("systemd-scope:lad-exec-pty-")
+    let reconciled_scopes: std::collections::HashSet<String> = {
+        let mut reconciled = std::collections::HashSet::new();
+        for row in ledger
+            .in_flight()
+            .await
+            .map_err(|error| format!("Failed to inspect in-flight executions: {error}"))?
         {
-            crate::daemon::linux_exec_pty::reconcile_containment_identity(identity)
-                .await
-                .map_err(|error| {
-                    format!(
-                        "Failed to reclaim root PTY execution {} ({identity}): {error}",
-                        row.execution_generation
-                    )
-                })?;
+            if let Some(identity) = row.containment_identity.as_deref()
+                && identity.starts_with("systemd-scope:lad-exec-pty-")
+            {
+                crate::daemon::linux_exec_pty::reconcile_containment_identity(identity)
+                    .await
+                    .map_err(|error| {
+                        format!(
+                            "Failed to reclaim root PTY execution {} ({identity}): {error}",
+                            row.execution_generation
+                        )
+                    })?;
+                reconciled.insert(identity.to_string());
+            }
         }
-    }
+        reconciled
+    };
 
     // Anything still marked in flight is now stopped (or belonged to a process
     // group that vanished with the prior process). Settle it as indeterminate:
@@ -601,6 +606,64 @@ async fn open_exec_ledger(
         }
         Ok(_) => {}
         Err(e) => return Err(format!("Failed to settle abandoned executions: {e}")),
+    }
+
+    // Now that prior-daemon root PTY scopes have been reclaimed, prune
+    // `daemon-root` file-recovery writers whose spawn never started or whose
+    // systemd scope is proven empty (including settled `outcome_unknown` scopes
+    // from an earlier run).
+    #[cfg(target_os = "linux")]
+    {
+        let root = paths.data_root().to_path_buf();
+        let candidates: Vec<String> = {
+            let root_for_scan = root.clone();
+            tokio::task::spawn_blocking(move || {
+                let quota = crate::file_recovery_service::open_device_quota(&root_for_scan)?;
+                let mut locked = quota.lock()?;
+                Ok::<Vec<String>, std::io::Error>(
+                    locked
+                        .writers()
+                        .into_iter()
+                        .filter(|info| info.user == "daemon-root")
+                        .filter_map(|info| info.containment)
+                        .filter(|id| !reconciled_scopes.contains(id))
+                        .collect(),
+                )
+            })
+            .await
+            .unwrap_or(Ok(Vec::new()))
+            .unwrap_or_default()
+        };
+        let mut exited_scopes = reconciled_scopes;
+        for identity in candidates {
+            if crate::daemon::linux_exec_pty::is_containment_exited(&identity).await {
+                exited_scopes.insert(identity);
+            }
+        }
+        let pruned = tokio::task::spawn_blocking(move || {
+            let quota = crate::file_recovery_service::open_device_quota(&root)?;
+            let mut locked = quota.lock()?;
+            locked.prune_writers(|info| {
+                info.user == "daemon-root"
+                    && match info.containment.as_deref() {
+                        None => true,
+                        Some(identity) => exited_scopes.contains(identity),
+                    }
+            })
+        })
+        .await;
+        match pruned {
+            Ok(Ok(count)) if count > 0 => {
+                info!("[file-recovery] pruned {count} settled daemon-root writer(s) on startup");
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
+                warn!("[file-recovery] startup daemon-root writer prune failed: {error}");
+            }
+            Err(error) => {
+                warn!("[file-recovery] startup daemon-root writer prune task failed: {error}");
+            }
+        }
     }
 
     let ledger = Arc::new(ledger);

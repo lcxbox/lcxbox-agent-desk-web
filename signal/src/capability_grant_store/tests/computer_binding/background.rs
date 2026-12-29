@@ -446,6 +446,51 @@ async fn original_publisher_recovers_crash_preserves_receipt_and_consumes_only_a
     );
 }
 
+#[actix_web::test]
+async fn start_completion_publisher_delivers_computer_action_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("loop-publisher.db");
+    let f = Fixture::new(file_db(&path).await).await;
+    f.bind().await;
+    f.accept().await.unwrap();
+    age(&f, 9).await;
+    assert!(promote(&f).await);
+    prepare_delivery(&f).await;
+    f.store
+        .accept_computer_completion(
+            "host-original",
+            "device-1",
+            &f.plan.execution_generation,
+            &completion::verified(&f.plan),
+        )
+        .await
+        .unwrap();
+    let reopened = crate::config::test_support::Database::connect(format!(
+        "sqlite://{}?mode=rw",
+        path.display()
+    ))
+    .await
+    .unwrap();
+    crate::agent_background_task_store::start_completion_publisher(reopened.clone());
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let state = agent_action_item::Entity::find()
+            .one(&reopened)
+            .await
+            .unwrap()
+            .unwrap()
+            .completion_delivery_state;
+        if state == "consumed" {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "start_completion_publisher did not deliver receipt, last state={state}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+}
+
 #[tokio::test]
 async fn pending_receipt_after_a_full_invalid_page_is_not_starved() {
     let dir = tempfile::tempdir().unwrap();

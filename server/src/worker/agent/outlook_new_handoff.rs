@@ -211,24 +211,36 @@ fn launch_mailto(uri: &str) -> Result<(), AgentError> {
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect::<Vec<_>>();
+    struct ComInitGuard(bool);
+    impl Drop for ComInitGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY: balances a successful `CoInitializeEx` on this thread
+                // after all COM interface pointers created in this scope drop.
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+
     // SAFETY: COM receives fixed class/application identities and one bounded,
     // NUL-terminated URI argument. No executable path or shell command is
     // caller-controlled.
     unsafe {
         let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let uninitialize = initialized.is_ok();
         if initialized.is_err() && initialized != RPC_E_CHANGED_MODE {
             return Err(adapter_error(format!(
                 "failed to initialize Windows application activation: {}",
                 initialized.message()
             )));
         }
+        // Keep the guard strictly before `activation` so Rust drops the COM
+        // interface pointer before calling `CoUninitialize` on every exit path.
+        let _com = ComInitGuard(initialized.is_ok());
         let activation: IApplicationActivationManager =
             CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_INPROC_SERVER).map_err(
                 |error| {
-                    if uninitialize {
-                        CoUninitialize();
-                    }
                     adapter_error(format!(
                         "failed to create Windows application activator: {error}"
                     ))
@@ -239,9 +251,6 @@ fn launch_mailto(uri: &str) -> Result<(), AgentError> {
             PCWSTR(uri.as_ptr()),
             AO_NONE,
         );
-        if uninitialize {
-            CoUninitialize();
-        }
         result.map_err(|error| {
             adapter_error(format!(
                 "Windows rejected the Outlook compose activation: {error}"

@@ -198,4 +198,20 @@ describe('host access status controls', () => {
         ));
         expect(screen.queryByRole('button', { name: 'hostAccess.unlock' })).not.toBeInTheDocument();
     });
+
+    it('accepts a control result dispatched synchronously before re-render', async () => {
+        emit.mockImplementationOnce(async (_event, payload) => {
+            window.dispatchEvent(new CustomEvent('lcxbox-host-access-control-result', {
+                detail: {
+                    request_id: (payload as { request_id: string }).request_id,
+                    ok: false,
+                    error: 'sync failure',
+                },
+            }));
+        });
+        render(<HostAccessStatusPage />);
+
+        fireEvent.click(screen.getByRole('button', { name: 'hostAccess.lockAll' }));
+        await waitFor(() => expect(screen.getByText('sync failure')).toBeInTheDocument());
+    });
 });

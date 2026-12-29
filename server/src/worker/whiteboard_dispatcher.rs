@@ -32,7 +32,7 @@
 //! `None`) is awaited **without holding the `inner` mutex** so a slow prompt
 //! cannot block the IPC loop or deadlock other commands.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use desk_input_injection::model::host_control::WhiteboardCommand;
@@ -50,7 +50,11 @@ use crate::worker::connection_ceiling::ConnectionCeilingStore;
 
 struct DispatcherInner {
     sender: std::sync::mpsc::Sender<WhiteboardCommand>,
-    active_connections: HashSet<String>,
+    /// Maps active connection id -> monotonic local session generation so a
+    /// late async approval from an earlier session can never refill cache or
+    /// authorize a reconnected session reusing the same connection id.
+    active_connections: HashMap<String, u64>,
+    next_session_seq: u64,
     /// Per-connection cached `allow_whiteboard` decision (mirrors
     /// `FileTransferDispatcher`'s cache) so the approval prompt fires at most
     /// once per connection, tagged with the policy it was decided under.
@@ -86,7 +90,8 @@ impl WhiteboardDispatcher {
         Self {
             inner: Arc::new(TokioMutex::new(DispatcherInner {
                 sender,
-                active_connections: HashSet::new(),
+                active_connections: HashMap::new(),
+                next_session_seq: 0,
                 permission_cache: HashMap::new(),
             })),
             policy,
@@ -105,7 +110,8 @@ impl WhiteboardDispatcher {
         Self {
             inner: Arc::new(TokioMutex::new(DispatcherInner {
                 sender,
-                active_connections: HashSet::new(),
+                active_connections: HashMap::new(),
+                next_session_seq: 0,
                 permission_cache: HashMap::new(),
             })),
             policy,
@@ -120,15 +126,19 @@ impl WhiteboardDispatcher {
     /// does not hold the `inner` mutex.
     async fn permission_for(&self, connection_id: &str) -> bool {
         let capability = SecurityPermissionType::Whiteboard;
-        {
+        let session_seq = {
             let generation = self.policy.capability(capability).generation;
             let inner = self.inner.lock().await;
+            let Some(&seq) = inner.active_connections.get(connection_id) else {
+                return false;
+            };
             if let Some(cached) = inner.permission_cache.get(connection_id)
                 && cached.is_current(generation)
             {
                 return cached.approved;
             }
-        }
+            seq
+        };
         let ceiling = self.connection_ceilings.get(connection_id).await;
         // Value and stamp together, after the ceiling: deciding from one policy
         // and filing under another is what lets a revoked capability be granted.
@@ -147,21 +157,20 @@ impl WhiteboardDispatcher {
             ceiling.is_some(),
         )
         .await;
+        let mut inner = self.inner.lock().await;
+        // Reject late approvals if the session disconnected or reconnected while
+        // the prompt was in flight.
+        if inner.active_connections.get(connection_id) != Some(&session_seq) {
+            return false;
+        }
         if let Some(decided_at) = resolved.cacheable_at {
-            let mut inner = self.inner.lock().await;
-            // The connection can end while the prompt is up, and its teardown
-            // clears this cache. Writing the answer afterwards would put an
-            // entry back for a connection that no longer exists, ready for
-            // whatever reuses the id.
-            if inner.active_connections.contains(connection_id) {
-                inner.permission_cache.insert(
-                    connection_id.to_string(),
-                    CachedDecision {
-                        approved: resolved.approved,
-                        decided_at,
-                    },
-                );
-            }
+            inner.permission_cache.insert(
+                connection_id.to_string(),
+                CachedDecision {
+                    approved: resolved.approved,
+                    decided_at,
+                },
+            );
         }
         resolved.approved
     }
@@ -170,16 +179,17 @@ impl WhiteboardDispatcher {
     /// commands for it are processed.
     pub async fn start_connection(&self, payload: &StartMediaPayload) {
         let mut inner = self.inner.lock().await;
-        if inner
+        inner.next_session_seq = inner.next_session_seq.wrapping_add(1);
+        let seq = inner.next_session_seq;
+        inner
             .active_connections
-            .insert(payload.connection_id.clone())
-        {
-            info!(
-                "[WhiteboardDispatcher] {}: subscribed (active_count={})",
-                payload.connection_id,
-                inner.active_connections.len()
-            );
-        }
+            .insert(payload.connection_id.clone(), seq);
+        inner.permission_cache.remove(&payload.connection_id);
+        info!(
+            "[WhiteboardDispatcher] {}: subscribed (active_count={})",
+            payload.connection_id,
+            inner.active_connections.len()
+        );
     }
 
     /// Remove a connection. Emits a `WhiteboardCommand::Hide` so the
@@ -188,7 +198,11 @@ impl WhiteboardDispatcher {
     /// internally — we just send Hide and let it decide).
     pub async fn stop_connection(&self, payload: &StopMediaPayload) {
         let mut inner = self.inner.lock().await;
-        let removed = inner.active_connections.remove(&payload.connection_id);
+        inner.permission_cache.remove(&payload.connection_id);
+        let removed = inner
+            .active_connections
+            .remove(&payload.connection_id)
+            .is_some();
         if removed {
             if let Err(e) = inner
                 .sender
@@ -211,12 +225,13 @@ impl WhiteboardDispatcher {
     /// manager can release any per-connection state.
     pub async fn shutdown(&self) {
         let mut inner = self.inner.lock().await;
-        for connection_id in inner.active_connections.iter() {
+        for connection_id in inner.active_connections.keys() {
             let _ = inner
                 .sender
                 .send(WhiteboardCommand::Hide(connection_id.clone()));
         }
         inner.active_connections.clear();
+        inner.permission_cache.clear();
     }
 
     /// Apply an incoming whiteboard command. The bytes are an opaque
@@ -227,7 +242,10 @@ impl WhiteboardDispatcher {
         // slow approval prompt cannot block the IPC loop / deadlock.
         {
             let inner = self.inner.lock().await;
-            if !inner.active_connections.contains(&payload.connection_id) {
+            if !inner
+                .active_connections
+                .contains_key(&payload.connection_id)
+            {
                 debug!(
                     "[WhiteboardDispatcher] {}: command for inactive connection — dropping",
                     payload.connection_id
@@ -259,7 +277,10 @@ impl WhiteboardDispatcher {
         let inner = self.inner.lock().await;
         // Re-check active: the connection could have torn down during the approval
         // await above.
-        if !inner.active_connections.contains(&payload.connection_id) {
+        if !inner
+            .active_connections
+            .contains_key(&payload.connection_id)
+        {
             return;
         }
         // Send Show on every message so the overlay
@@ -518,5 +539,80 @@ mod tests {
         .await;
         let cmds = drain_with_timeout(&rx, Duration::from_millis(50));
         assert!(cmds.is_empty());
+    }
+
+    #[tokio::test]
+    async fn stop_connection_clears_permission_cache() {
+        let (d, _rx) = dispatcher();
+        d.start_connection(&start_payload("c1")).await;
+        assert!(d.permission_for("c1").await);
+        assert!(d.inner.lock().await.permission_cache.contains_key("c1"));
+        d.stop_connection(&StopMediaPayload {
+            connection_id: "c1".into(),
+            connection_epoch: "test-epoch".to_string(),
+        })
+        .await;
+        assert!(!d.inner.lock().await.permission_cache.contains_key("c1"));
+    }
+
+    #[tokio::test]
+    async fn late_async_approval_cannot_refill_cache_after_reconnect() {
+        use crate::host_control::HostControlHub;
+        use crate::host_control::protocol::{ApprovalResponse, HostControlMessage};
+        use desk_signal_facade::model::security_settings::SecuritySettings;
+
+        let (policy, _mirror, _upstream) = PolicyAccess::for_test(SecuritySettings {
+            allow_whiteboard: None,
+            ..SecuritySettings::default()
+        });
+        let hub = Arc::new(HostControlHub::new_local());
+        let mut out_rx = hub.subscribe_outbound();
+        hub.mark_tauri_connected();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let d = WhiteboardDispatcher {
+            inner: Arc::new(TokioMutex::new(DispatcherInner {
+                sender: tx,
+                active_connections: HashMap::new(),
+                next_session_seq: 0,
+                permission_cache: HashMap::new(),
+            })),
+            policy,
+            hub: Arc::clone(&hub),
+            connection_ceilings: ConnectionCeilingStore::new(),
+        };
+        d.start_connection(&start_payload("c1")).await;
+
+        let d_clone = d.clone();
+        let task = tokio::spawn(async move { d_clone.permission_for("c1").await });
+
+        let req_id = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                match out_rx.recv().await {
+                    Ok(HostControlMessage::SecurityApprovalRequest { req_id, .. }) => break req_id,
+                    Ok(_) => continue,
+                    Err(e) => panic!("hub closed before approval request: {e}"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        // Disconnect and reconnect under the same connection_id before replying.
+        d.stop_connection(&StopMediaPayload {
+            connection_id: "c1".into(),
+            connection_epoch: "epoch-1".to_string(),
+        })
+        .await;
+        d.start_connection(&start_payload("c1")).await;
+
+        assert!(hub.submit_approval(
+            &req_id,
+            ApprovalResponse {
+                approved: true,
+                remember: false,
+            },
+        ));
+        assert!(!task.await.unwrap());
+        assert!(!d.inner.lock().await.permission_cache.contains_key("c1"));
     }
 }

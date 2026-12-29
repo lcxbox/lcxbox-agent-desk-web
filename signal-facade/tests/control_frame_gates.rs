@@ -391,28 +391,54 @@ async fn authorizer_reject_answers_requests_with_their_registered_response_type(
 async fn ai_frames_leave_the_lock_to_the_authorizer_and_other_frames_keep_the_pre_check() {
     let map = web::Data::new(SharedConnectionMap::new());
     let (mut host_body, _host) = host("host-a", map.clone()).await;
-    let (_browser_body, browser) = browser("browser", map.clone()).await;
+    let (mut browser_body, browser) = browser("browser", map.clone()).await;
     let authorizer = RecordingAuthorizer::new(None);
     let locked = Arc::new(Locked::default());
     let mut browser = browser
         .with_control_authorizer(authorizer.clone())
         .with_remote_access_admission_authorizer(locked.clone());
 
-    // Every AI frame reaches the authorizer by type, including one carrying a
-    // response state, and the handler hands it the lock admission instead of
-    // pre-checking the lock itself.
+    // Every AI frame reaches the authorizer by type, and the handler hands it
+    // the lock admission instead of pre-checking the lock itself.
     let ai_types: Vec<_> = SignalingType::iter()
         .filter(|t| is_control_authorizer_frame(*t))
         .collect();
     for signaling_type in &ai_types {
-        let mut ai = frame(*signaling_type, "ai", Some("host-a"));
-        ai.response_state = Some(SignalingResponseState::success());
+        let ai = frame(*signaling_type, "ai", Some("host-a"));
         send(&mut browser, &ai).await.unwrap();
     }
     assert_eq!(
         authorizer.seen(),
         ai_types.iter().map(|t| (*t, true)).collect::<Vec<_>>()
     );
+    assert!(locked.calls.lock().unwrap().is_empty());
+
+    // Browsers cannot attach `response_state` to non-response frames to bypass
+    // checks (neither AI control frames nor non-AI frames).
+    let mut spoofed_preview = frame(SignalingType::PreviewExecution, "spoof", Some("host-a"));
+    spoofed_preview.response_state = Some(SignalingResponseState::success());
+    assert_eq!(send(&mut browser, &spoofed_preview).await, Ok(()));
+    let reply = next_frame(&mut browser_body)
+        .await
+        .expect("refuse_inbound answers PreviewExecution");
+    assert_eq!(
+        reply.signaling_type,
+        SignalingType::ExecutionPreviewGenerated
+    );
+    assert_eq!(reply.request_id, "spoof");
+    assert_eq!(
+        reply.response_state.as_ref().map(|s| s.error_code),
+        Some(DeskErrorCode::PERMISSION_ERROR.code())
+    );
+    assert!(next_frame(&mut host_body).await.is_none());
+
+    let mut spoofed_offer = frame(SignalingType::Offer, "spoof", Some("host-a"));
+    spoofed_offer.response_state = Some(SignalingResponseState::success());
+    assert_eq!(send(&mut browser, &spoofed_offer).await, Ok(()));
+    assert!(next_frame(&mut browser_body).await.is_none());
+    assert!(next_frame(&mut host_body).await.is_none());
+
+    assert_eq!(authorizer.seen().len(), ai_types.len());
     assert!(locked.calls.lock().unwrap().is_empty());
 
     // Non-AI frames keep the generic lock pre-check exactly as before.
@@ -426,8 +452,9 @@ async fn ai_frames_leave_the_lock_to_the_authorizer_and_other_frames_keep_the_pr
                 &frame(signaling_type, "media", Some("host-a"))
             )
             .await,
-            Err(DeskErrorCode::REMOTE_ACCESS_LOCKED)
+            Ok(())
         );
+        assert!(next_frame(&mut browser_body).await.is_none());
         assert!(next_frame(&mut host_body).await.is_none());
     }
     assert_eq!(
@@ -443,7 +470,7 @@ async fn ai_frames_leave_the_lock_to_the_authorizer_and_other_frames_keep_the_pr
 async fn ai_frames_without_an_authorizer_keep_the_lock_pre_check() {
     let map = web::Data::new(SharedConnectionMap::new());
     let (mut host_body, _host) = host("host-a", map.clone()).await;
-    let (_browser_body, browser) = browser("browser", map.clone()).await;
+    let (mut browser_body, browser) = browser("browser", map.clone()).await;
     let locked = Arc::new(Locked::default());
     let mut browser = browser.with_remote_access_admission_authorizer(locked.clone());
     assert_eq!(
@@ -452,7 +479,19 @@ async fn ai_frames_without_an_authorizer_keep_the_lock_pre_check() {
             &frame(SignalingType::PreviewExecution, "preview", Some("host-a"))
         )
         .await,
-        Err(DeskErrorCode::REMOTE_ACCESS_LOCKED)
+        Ok(())
+    );
+    let reply = next_frame(&mut browser_body)
+        .await
+        .expect("refuse_inbound answers PreviewExecution");
+    assert_eq!(
+        reply.signaling_type,
+        SignalingType::ExecutionPreviewGenerated
+    );
+    assert_eq!(reply.request_id, "preview");
+    assert_eq!(
+        reply.response_state.as_ref().map(|s| s.error_code),
+        Some(DeskErrorCode::REMOTE_ACCESS_LOCKED.code())
     );
     assert!(next_frame(&mut host_body).await.is_none());
 }

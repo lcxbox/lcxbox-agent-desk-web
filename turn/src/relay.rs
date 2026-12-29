@@ -88,6 +88,12 @@ impl RelayAddressGenerator for FamilyPinnedRelay {
         let bind_ip = self.bind_ip(use_ipv4)?;
 
         if requested_port != 0 {
+            if !(self.min_port..=self.max_port).contains(&requested_port) {
+                return Err(turn::Error::Other(format!(
+                    "requested port {requested_port} is outside configured range {}..={}",
+                    self.min_port, self.max_port
+                )));
+            }
             let conn = self
                 .net
                 .bind(SocketAddr::new(bind_ip, requested_port))
@@ -239,6 +245,13 @@ mod tests {
             assert_eq!(*unique.first().unwrap(), min);
             assert_eq!(*unique.last().unwrap(), max);
         }
+    }
+
+    #[tokio::test]
+    async fn out_of_range_requested_port_is_rejected() {
+        let relay = relay("203.0.113.7", 49100, 49110);
+        assert!(relay.allocate_conn(true, 49099).await.is_err());
+        assert!(relay.allocate_conn(true, 49111).await.is_err());
     }
 
     /// The rotation is the point of the cursor: two consecutive allocations must

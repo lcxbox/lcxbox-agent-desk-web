@@ -1097,6 +1097,9 @@ impl SignalAiAgentTools {
                     now_unix_ms,
                 }
             };
+            let required_grant_id = shared_skill_materialize
+                .as_deref()
+                .map(|preflight| preflight.required_grant_id());
             let store = SignalCapabilityGrantStore::new(self.db.clone());
             let grant_id = if let Some(existing) = desk_diagnose_core::future::boxed(|| async {
                 store.prepared_grant_id(&server_call_id).await
@@ -1110,9 +1113,18 @@ impl SignalAiAgentTools {
                     false,
                 )
             })? {
+                if required_grant_id.is_some_and(|expected| existing != expected) {
+                    return Err(error(
+                        AgentErrorKind::PermissionDenied,
+                        "prepared skill materialization grant does not match the approved confirmation",
+                        false,
+                        true,
+                    ));
+                }
                 existing
-            } else if session.trigger_origin
-                == desk_diagnose_core::session::TriggerOrigin::ScheduledTask
+            } else if required_grant_id.is_none()
+                && session.trigger_origin
+                    == desk_diagnose_core::session::TriggerOrigin::ScheduledTask
             {
                 crate::capability_grant_store::task_grant::identity(&self.run_id, &server_call_id)
             } else {
@@ -1131,10 +1143,11 @@ impl SignalAiAgentTools {
                             false,
                         )
                     })?;
-                    match desk_diagnose_core::capability_grant::select_grant(
+                    match desk_diagnose_core::capability_grant::select_grant_with_required_id(
                         &grants,
                         &call_authority,
                         session.trigger_origin,
+                        required_grant_id,
                     ) {
                         desk_diagnose_core::capability_grant::GrantSelection::Selected(grant) => {
                             grant.grant_id.clone()

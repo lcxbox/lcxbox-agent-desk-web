@@ -112,6 +112,7 @@ fn permission_action(action: &mut Value) {
         };
         let sandbox = json!({
             "mode": command["sandbox"]["mode"],
+            "identity": command["sandbox"]["identity"],
             "attention": command["sandbox"]["attention"],
             "writable_roots": writable_roots,
             "implicit_writable": command["sandbox"]["implicit_writable"],

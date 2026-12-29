@@ -55,6 +55,10 @@ export function useDeskMicrophone({ peerConnection, isConnected }: UseDeskMicrop
     const [micError, setMicError] = useState<DeskMicrophoneError | null>(null);
     const localStreamRef = useRef<MediaStream | null>(null);
     const senderRef = useRef<RTCRtpSender | null>(null);
+    const startSeqRef = useRef(0);
+    const mountedRef = useRef(true);
+    const isConnectedRef = useRef(isConnected);
+    isConnectedRef.current = isConnected;
 
     const attachTrack = useCallback(async (
         pc: RTCPeerConnection,
@@ -93,22 +97,29 @@ export function useDeskMicrophone({ peerConnection, isConnected }: UseDeskMicrop
             return;
         }
 
+        let acquiredStream: MediaStream | null = null;
+        const seq = ++startSeqRef.current;
         try {
             setMicError(null);
             const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-            localStreamRef.current = stream;
+            acquiredStream = stream;
+
+            if (!mountedRef.current || startSeqRef.current !== seq) {
+                stream.getTracks().forEach(track => track.stop());
+                return;
+            }
 
             const audioTrack = stream.getAudioTracks()[0];
             if (!audioTrack) {
+                stream.getTracks().forEach(track => track.stop());
                 console.error('[Mic] No audio track obtained from getUserMedia');
                 setMicError('noAudioDevice');
                 return;
             }
 
             const activePc = peerConnection.current;
-            if (!activePc || !isConnected) {
+            if (!activePc || !isConnectedRef.current) {
                 stream.getTracks().forEach(track => track.stop());
-                localStreamRef.current = null;
                 setMicError('notConnected');
                 return;
             }
@@ -123,17 +134,29 @@ export function useDeskMicrophone({ peerConnection, isConnected }: UseDeskMicrop
                 receiverTrack: t.receiver.track?.kind,
             })));
             await attachTrack(activePc, audioTrack, stream);
+            if (!mountedRef.current || startSeqRef.current !== seq || peerConnection.current !== activePc) {
+                stream.getTracks().forEach(track => track.stop());
+                return;
+            }
+            localStreamRef.current = stream;
+            acquiredStream = null;
 
             setIsMicActive(true);
             setIsMicMuted(false);
             console.log('[Mic] Microphone started successfully');
         } catch (err: unknown) {
-            console.error('[Mic] Failed to start microphone:', err);
-            setMicError(classifyMicrophoneError(err));
+            if (acquiredStream) {
+                acquiredStream.getTracks().forEach(track => track.stop());
+            }
+            if (mountedRef.current && startSeqRef.current === seq) {
+                console.error('[Mic] Failed to start microphone:', err);
+                setMicError(classifyMicrophoneError(err));
+            }
         }
     }, [attachTrack, peerConnection, isConnected]);
 
     const stopMicrophone = useCallback(() => {
+        startSeqRef.current += 1;
         // Stop all tracks in the local stream
         if (localStreamRef.current) {
             localStreamRef.current.getTracks().forEach(track => track.stop());
@@ -207,10 +230,15 @@ export function useDeskMicrophone({ peerConnection, isConnected }: UseDeskMicrop
         };
     }, [attachTrack, isConnected, isMicActive, isMicMuted, peerConnection, stopMicrophone]);
 
-    useEffect(() => () => {
-        localStreamRef.current?.getTracks().forEach(track => track.stop());
-        localStreamRef.current = null;
-        senderRef.current = null;
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+            startSeqRef.current += 1;
+            localStreamRef.current?.getTracks().forEach(track => track.stop());
+            localStreamRef.current = null;
+            senderRef.current = null;
+        };
     }, []);
 
     return {

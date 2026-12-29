@@ -334,7 +334,6 @@ mod tests {
             Succeeded,
             Failed,
             Withdrawn,
-            LegacyClosed,
             OutcomeUnknown,
             Dispatching,
             Open,
@@ -359,7 +358,7 @@ mod tests {
             action_leaves_unknown(OutcomeUnknown, true, false).ok(),
             Some(true)
         );
-        for class in [LegacyClosed, Dispatching, Open] {
+        for class in [Dispatching, Open] {
             assert!(
                 action_leaves_unknown(class, true, false).is_err(),
                 "{class:?}"

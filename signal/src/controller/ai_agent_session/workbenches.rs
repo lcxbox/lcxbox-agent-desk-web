@@ -138,7 +138,7 @@ async fn create(
         workbench::initial_state(actor, &view, &now.to_rfc3339())?;
     let projection = desk_diagnose_core::session::PersistedAgentSession::decode_json(&state_json)
         .map(|session| crate::agent_session_store::AgentSessionProjection::from_session(&session))
-        .unwrap_or_else(|_| crate::agent_session_store::AgentSessionProjection::legacy_default());
+        .map_err(|_| AgentStoreError::Invalid("invalid initial workbench state"))?;
     let mut active = agent_session::ActiveModel {
         conversation_id: Set(view.workbench_id.clone()),
         actor_id: Set(actor.into()),

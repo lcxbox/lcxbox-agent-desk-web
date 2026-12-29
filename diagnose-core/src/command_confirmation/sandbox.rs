@@ -203,17 +203,57 @@ fn is_absolute(path: &str, windows: bool) -> bool {
 }
 
 /// Lexically normalized, case-folded components (Windows and macOS file
-/// systems are case-insensitive by default).
-fn components(path: &str, os: &str) -> Vec<String> {
+/// systems are case-insensitive by default). Returns `(parts, root_prefix_len)`
+/// where `root_prefix_len` is the number of leading components that `..` may not
+/// pop past (1 for POSIX/Windows drive roots, 2 for UNC `\\server\share`).
+/// Returns `None` for Windows device-namespace paths (`\\?\Volume{...}`,
+/// `\\.\pipe\...`) that are always treated as protected.
+fn components_with_root(path: &str, os: &str) -> Option<(Vec<String>, usize)> {
     let windows = os.eq_ignore_ascii_case("windows");
     let fold = windows || os.eq_ignore_ascii_case("macos");
+    let (normalized, root_prefix_len) = if windows {
+        let slash = |c: char| matches!(c, '\\' | '/');
+        let trimmed = path.trim();
+        let bytes = trimmed.as_bytes();
+        let is_drive = |s: &str| {
+            let b = s.as_bytes();
+            b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+        };
+        if bytes.len() >= 4
+            && slash(bytes[0] as char)
+            && slash(bytes[1] as char)
+            && matches!(bytes[2], b'?' | b'.')
+            && slash(bytes[3] as char)
+        {
+            let rest = &trimmed[4..];
+            if rest
+                .as_bytes()
+                .get(..3)
+                .is_some_and(|p| p.eq_ignore_ascii_case(b"unc"))
+                && rest.as_bytes().get(3).is_some_and(|&b| slash(b as char))
+            {
+                (&rest[4..], 2)
+            } else if is_drive(rest) {
+                (rest, 1)
+            } else {
+                // Device namespace such as `\\?\Volume{...}` or `\\.\pipe\...`.
+                return None;
+            }
+        } else if bytes.len() >= 2 && slash(bytes[0] as char) && slash(bytes[1] as char) {
+            (&trimmed[2..], 2)
+        } else {
+            (trimmed, 1)
+        }
+    } else {
+        (path, 0)
+    };
     let mut parts: Vec<String> = Vec::new();
-    for part in path.split(|c| c == '/' || (windows && c == '\\')) {
+    for part in normalized.split(|c| c == '/' || (windows && c == '\\')) {
         match part {
             "" | "." => {}
             ".." => {
                 // A Windows drive or UNC prefix stays put.
-                if parts.len() > usize::from(windows) {
+                if parts.len() > root_prefix_len {
                     parts.pop();
                 }
             }
@@ -221,7 +261,13 @@ fn components(path: &str, os: &str) -> Vec<String> {
             part => parts.push(part.to_owned()),
         }
     }
-    parts
+    Some((parts, root_prefix_len))
+}
+
+fn components(path: &str, os: &str) -> Vec<String> {
+    components_with_root(path, os)
+        .map(|(parts, _)| parts)
+        .unwrap_or_default()
 }
 
 fn within(path: &[String], base: &[String]) -> bool {
@@ -266,9 +312,11 @@ const HOME_PERSISTENCE: &[&str] = &[
 
 pub(super) fn is_protected_write_root(device: &DeviceExecSandbox, path: &str) -> bool {
     let os = device.os.as_str();
-    let parts = components(path, os);
+    let Some((parts, root_prefix_len)) = components_with_root(path, os) else {
+        return true;
+    };
     // A filesystem root, or a Windows drive or share root.
-    if parts.len() <= usize::from(device.is_windows()) {
+    if parts.len() <= root_prefix_len {
         return true;
     }
     if system_directories(os)
@@ -284,7 +332,9 @@ pub(super) fn is_protected_write_root(device: &DeviceExecSandbox, path: &str) ->
     else {
         return false;
     };
-    let home = components(home, os);
+    let Some((home, _)) = components_with_root(home, os) else {
+        return false;
+    };
     within(&home, &parts)
         || HOME_PERSISTENCE.iter().any(|relative| {
             let mut protected = home.clone();

@@ -168,7 +168,7 @@ function ResolvedDeviceTarget({ accountKey, orgId, deviceId, children }: { accou
 function TargetRuntime({ children }: { children: ReactNode }) { return <div className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden">{children}</div>; }
 
 /** Fixed grants never use owner discovery or the owner shell. */
-export function FiniteTargetBoundary({ accountKey, children, redeemPath = '/user/login?tab=device_code' }: { accountKey: string | null; children: ReactNode; redeemPath?: string }) {
+export function FiniteTargetBoundary({ accountKey, children, redeemPath = '/user/login?tab=device_code' }: { accountKey: string | null; children?: ReactNode; redeemPath?: string }) {
     const { connectionId = '' } = useParams<{ connectionId: string }>();
     const grant = readSessionGrant(connectionId);
     const alive = useRef(true);
@@ -179,9 +179,9 @@ export function FiniteTargetBoundary({ accountKey, children, redeemPath = '/user
     }, [accountKey, connectionId]);
     const refresh = useCallback(async () => {}, []);
     if (!grant || grant.principalKey !== accountKey) return <TargetUnavailable finite redeemPath={redeemPath} />;
-    return <DeviceTargetContext.Provider value={{ kind: 'session', path: () => sessionPath(connectionId), connectionId, deviceId: undefined,
+    return <DeviceTargetContext.Provider value={{ kind: 'session', path: (page = '') => sessionPath(connectionId, page), connectionId, deviceId: undefined,
         connection: undefined, basePath: sessionPath(connectionId), exitPath: redeemPath,
         resolution: { status: 'memory-only', connection: undefined, deviceKey: null }, assertCurrent, refresh }}>
-        <TargetRuntime key={`${accountKey}:${connectionId}`}>{children}</TargetRuntime>
+        <TargetRuntime key={`${accountKey}:${connectionId}`}>{children ?? <Outlet />}</TargetRuntime>
     </DeviceTargetContext.Provider>;
 }

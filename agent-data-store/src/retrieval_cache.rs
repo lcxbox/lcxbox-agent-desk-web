@@ -236,6 +236,7 @@ pub async fn collect_expired_on<C: ConnectionTrait>(
     now: u64,
     maximum: u64,
 ) -> Result<RetrievalQueryGc, AgentStoreError> {
+    const MAX_SCAN_BATCHES: usize = 4;
     if maximum == 0 {
         return Ok(RetrievalQueryGc {
             reclaimed: 0,
@@ -244,47 +245,80 @@ pub async fn collect_expired_on<C: ConnectionTrait>(
             invalid: 0,
         });
     }
-    let mut select = query::Entity::find()
-        .filter(query::Column::ActorId.eq(actor))
-        .filter(query::Column::ExpiresAtMs.lte(signed(now)?))
-        .order_by_asc(query::Column::ExpiresAtMs)
-        .order_by_asc(query::Column::Id)
-        .limit(maximum.saturating_add(1));
-    if db.get_database_backend() == DatabaseBackend::Postgres {
-        select = select.lock_exclusive();
-    }
-    let mut rows = select.all(db).await?;
-    let has_more = rows.len() as u64 > maximum;
-    rows.truncate(maximum as usize);
+    let now_i64 = signed(now)?;
     let mut plan = RetrievalQueryGc {
         reclaimed: 0,
         refunded_bytes: 0,
-        has_more,
+        has_more: false,
         invalid: 0,
     };
-    for row in rows {
-        if decode_row(row.clone()).is_err() {
-            plan.invalid += 1;
-            continue;
+    let mut cursor: Option<(i64, i64)> = None;
+    let mut exhausted = false;
+    for _ in 0..MAX_SCAN_BATCHES {
+        if plan.reclaimed >= maximum {
+            plan.has_more = true;
+            break;
         }
-        let bytes = metadata_bytes(&row)?;
-        let removed = query::Entity::delete_many()
-            .filter(query::Column::Id.eq(row.id))
+        let mut select = query::Entity::find()
             .filter(query::Column::ActorId.eq(actor))
-            .filter(query::Column::Revision.eq(row.revision))
-            .filter(query::Column::ProofJson.eq(&row.proof_json))
-            .exec(db)
-            .await?;
-        if removed.rows_affected != 1 {
-            return Err(AgentStoreError::Inaccessible);
+            .filter(query::Column::ExpiresAtMs.lte(now_i64));
+        if let Some((last_exp, last_id)) = cursor {
+            select = select.filter(
+                sea_orm::Condition::any()
+                    .add(query::Column::ExpiresAtMs.gt(last_exp))
+                    .add(
+                        sea_orm::Condition::all()
+                            .add(query::Column::ExpiresAtMs.eq(last_exp))
+                            .add(query::Column::Id.gt(last_id)),
+                    ),
+            );
         }
-        plan.reclaimed += 1;
-        plan.refunded_bytes = plan
-            .refunded_bytes
-            .checked_add(bytes)
-            .ok_or(AgentStoreError::Capacity)?;
+        select = select
+            .order_by_asc(query::Column::ExpiresAtMs)
+            .order_by_asc(query::Column::Id)
+            .limit(maximum.saturating_add(1));
+        if db.get_database_backend() == DatabaseBackend::Postgres {
+            select = select.lock_exclusive();
+        }
+        let mut rows = select.all(db).await?;
+        let batch_has_more = rows.len() as u64 > maximum;
+        rows.truncate(maximum as usize);
+        if rows.is_empty() {
+            exhausted = true;
+            break;
+        }
+        for row in rows {
+            cursor = Some((row.expires_at_ms, row.id));
+            if decode_row(row.clone()).is_err() {
+                plan.invalid += 1;
+                continue;
+            }
+            let bytes = metadata_bytes(&row)?;
+            let removed = query::Entity::delete_many()
+                .filter(query::Column::Id.eq(row.id))
+                .filter(query::Column::ActorId.eq(actor))
+                .filter(query::Column::Revision.eq(row.revision))
+                .filter(query::Column::ProofJson.eq(&row.proof_json))
+                .exec(db)
+                .await?;
+            if removed.rows_affected != 1 {
+                return Err(AgentStoreError::Inaccessible);
+            }
+            plan.reclaimed += 1;
+            plan.refunded_bytes = plan
+                .refunded_bytes
+                .checked_add(bytes)
+                .ok_or(AgentStoreError::Capacity)?;
+            if plan.reclaimed >= maximum {
+                break;
+            }
+        }
+        if !batch_has_more {
+            exhausted = true;
+            break;
+        }
     }
-    plan.has_more &= plan.invalid == 0;
+    plan.has_more = !exhausted && plan.reclaimed > 0;
     Ok(plan)
 }
 

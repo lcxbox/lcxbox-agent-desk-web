@@ -524,7 +524,6 @@ pub fn compare_groups(
         let pair = |value: &desk_diagnose_core::model_observability::aggregate::Contribution| {
             value
                 .rate(rate)
-                .filter(|(numerator, denominator)| *denominator > 0 && numerator <= denominator)
                 .map(|(numerator, denominator)| {
                     (
                         error
@@ -533,6 +532,7 @@ pub fn compare_groups(
                         denominator,
                     )
                 })
+                .filter(|(numerator, denominator)| *denominator > 0 && numerator <= denominator)
         };
         return match (pair(&left), pair(&right)) {
             (Some((a, b)), Some((c, d))) => {
@@ -565,6 +565,7 @@ pub fn summary(totals: &Totals, query: &ResolvedQuery, partial: bool) -> Metrics
         .filter(|(_, count)| **count > 0)
         .collect();
     paths.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+    let schema_paths_limited = totals.schema_errors_other > 0 || paths.len() > 10;
     let other_schema_errors = paths
         .iter()
         .skip(10)
@@ -685,7 +686,7 @@ pub fn summary(totals: &Totals, query: &ResolvedQuery, partial: bool) -> Metrics
             })
             .collect(),
         other_schema_errors: other_schema_errors.map(|value| value.to_string()),
-        schema_paths_limited: totals.schema_errors_other > 0,
+        schema_paths_limited,
         stages: totals
             .stage_counts
             .iter()
@@ -1532,5 +1533,28 @@ mod tests {
                 .any(|entry| entry.kind == "tool_stage_completion"
                     && entry.summary.max_ms == Some(21))
         );
+    }
+
+    #[test]
+    fn summary_marks_schema_paths_limited_when_more_than_ten_paths_exist() {
+        let now = 1_800_000_000_000;
+        let query = ResolvedQuery::resolve(
+            &MetricsQuery {
+                from: Some(timestamp(now - 3_600_000)),
+                to: Some(timestamp(now)),
+                ..Default::default()
+            },
+            now,
+        )
+        .unwrap();
+        let mut totals = Totals::default();
+        for idx in 0..11 {
+            totals.schema_errors.insert(format!("/field_{idx}"), 1);
+        }
+        assert_eq!(totals.schema_errors_other, 0);
+        let result = summary(&totals, &query, false);
+        assert!(result.schema_paths_limited);
+        assert_eq!(result.schema_paths.len(), 10);
+        assert_eq!(result.other_schema_errors.as_deref(), Some("1"));
     }
 }

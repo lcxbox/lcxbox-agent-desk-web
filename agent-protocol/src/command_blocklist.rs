@@ -25,12 +25,8 @@
 use serde::{Deserialize, Serialize};
 
 /// Current `CommandBlocklistSync` payload wire version the manager emits. A
-/// daemon accepts any version in `[MIN_COMMAND_BLOCKLIST_SYNC_VERSION,
-/// COMMAND_BLOCKLIST_SYNC_VERSION]` and ignores anything outside it.
+/// daemon accepts only this version and ignores anything else.
 pub const COMMAND_BLOCKLIST_SYNC_VERSION: u16 = 1;
-
-/// Oldest `CommandBlocklistSync` payload version a current daemon still accepts.
-pub const MIN_COMMAND_BLOCKLIST_SYNC_VERSION: u16 = 1;
 
 /// How a [`BlocklistRule`] decides whether a lowercased command is denied.
 ///
@@ -89,8 +85,8 @@ impl BlocklistRule {
                 })
             }
             BlocklistMatcher::ServiceVerb { services, verbs } => {
-                services.iter().any(|s| lowercased.contains(s.as_str()))
-                    && verbs.iter().any(|v| lowercased.contains(v.as_str()))
+                services.iter().any(|s| contains_word(lowercased, s))
+                    && verbs.iter().any(|v| contains_word(lowercased, v))
             }
         }
     }
@@ -255,5 +251,21 @@ mod tests {
         assert!(!builtin.matches("rm -rfv /tmp/x"));
         assert!(!builtin.matches("stty -a | grep iexten"));
         assert!(builtin.matches("rm -rf /tmp/x"));
+    }
+
+    #[test]
+    fn service_verb_matches_word_boundaries() {
+        let rule = BlocklistRule {
+            rule_id: "builtin.service_verb".into(),
+            category: "disabling security software".into(),
+            matcher: BlocklistMatcher::ServiceVerb {
+                services: vec!["sense".into(), "windefend".into()],
+                verbs: vec!["stop".into(), "stop-service".into(), "sc stop".into()],
+            },
+        };
+        assert!(!rule.matches("echo consensus disabled"));
+        assert!(!rule.matches("echo stopgap windefend"));
+        assert!(rule.matches("sc stop sense"));
+        assert!(rule.matches("stop-service windefend"));
     }
 }

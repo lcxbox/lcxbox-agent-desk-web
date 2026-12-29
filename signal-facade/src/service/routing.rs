@@ -102,12 +102,14 @@ pub fn classify_unmatched_forward(
     model: &SignalingModel,
     ignore_connection_not_found: bool,
 ) -> UnmatchedForward<'_> {
+    let is_response = crate::service::contracts::signaling_role(model.signaling_type)
+        == crate::service::contracts::SignalingRole::Response;
     match model.to_connection_id.as_deref() {
         Some(to) => UnmatchedForward::Deliver {
             to,
-            ignore_not_found: ignore_connection_not_found || model.is_response(),
+            ignore_not_found: ignore_connection_not_found || is_response,
         },
-        None if model.is_response() => UnmatchedForward::Drop,
+        None if is_response => UnmatchedForward::Drop,
         None => UnmatchedForward::MissingTarget,
     }
 }

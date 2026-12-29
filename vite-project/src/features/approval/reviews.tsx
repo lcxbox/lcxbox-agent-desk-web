@@ -90,7 +90,26 @@ export function ApprovalReviews({ session, open, api = approvalApi, includeChild
         queryFn: ({ signal, pageParam }) => api.list({ session: session!, include_children: children, cursor: pageParam, limit: 30 }, signal),
         getNextPageParam: last => last.next_cursor ?? undefined, retry: false, gcTime: 0,
     });
-    const detail = useQuery({ queryKey: [...key, selected], queryFn: ({ signal }) => api.detail({ session: session!, id: selected! }, signal), enabled: allowed && !blocked && open && !!session && !!selected, retry: false, gcTime: 0, refetchInterval: open ? 3000 : false });
+    const detail = useQuery({
+        queryKey: [...key, selected],
+        queryFn: ({ signal }) => api.detail({ session: session!, id: selected! }, signal),
+        enabled: allowed && !blocked && open && !!session && !!selected,
+        retry: false,
+        gcTime: 0,
+        refetchInterval: query => {
+            if (!open) return false;
+            const data = query.state.data;
+            if (!data) return query.state.error ? false : 3000;
+            const activeExecution = data.execution_state != null
+                && !['completed', 'failed', 'cancelled', 'expired', 'denied', 'rejected', 'superseded', 'unknown'].includes(data.execution_state);
+            return data.recording_state === 'collecting'
+                || data.status === 'pending'
+                || data.business_finished_at_ms == null
+                || activeExecution
+                ? 3000
+                : false;
+        },
+    });
     useEffect(() => { setSelected(null); setBlocked(false); setChildren(includeChildren); return () => { void client.cancelQueries({ queryKey: key }); client.removeQueries({ queryKey: key }); }; }, [client, identity, session]);
     useEffect(() => { if (!open) { void client.cancelQueries({ queryKey: key }); client.removeQueries({ queryKey: key }); } }, [client, open, identity, session]);
     const accessFailed = approvalAccessError(list.error) || approvalAccessError(detail.error);

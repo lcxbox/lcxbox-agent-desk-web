@@ -1712,7 +1712,7 @@ async fn directed_goal_reply_proposes_a_revision_and_requires_the_owner_decision
             );
             planning.finish_turn(TurnState::Idle, now.to_rfc3339());
             store.save(&mut planning).await.unwrap();
-            let records = desk_agent_data_store::decision_resume::started_on(&db, 2)
+            let records = desk_agent_data_store::decision_resume::started_on(&db, 0, 2)
                 .await
                 .unwrap();
             assert_eq!(records.len(), 1);

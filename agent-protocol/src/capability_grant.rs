@@ -514,8 +514,7 @@ impl fmt::Display for CapabilityGrantError {
 impl std::error::Error for CapabilityGrantError {}
 
 fn validate_id(field: &'static str, value: &str) -> Result<(), CapabilityGrantError> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() || trimmed.len() > 256 || trimmed.chars().any(char::is_control) {
+    if value.len() > 256 || value.chars().any(char::is_control) || value.trim().is_empty() {
         Err(CapabilityGrantError::InvalidId(field))
     } else {
         Ok(())
@@ -632,6 +631,21 @@ mod task_tests {
         parent = ai_parent();
         parent.model_config_revision = 0;
         assert!(parent.validate().is_err());
+    }
+
+    #[test]
+    fn validate_id_rejects_control_chars_and_oversized_raw_values_before_trim() {
+        assert_eq!(
+            validate_id("grant_id", "\nvalid\n"),
+            Err(CapabilityGrantError::InvalidId("grant_id"))
+        );
+        let padded = format!("  {}  ", "a".repeat(253));
+        assert_eq!(padded.len(), 257);
+        assert_eq!(
+            validate_id("grant_id", &padded),
+            Err(CapabilityGrantError::InvalidId("grant_id"))
+        );
+        assert!(validate_id("grant_id", "valid-id").is_ok());
     }
 
     #[test]

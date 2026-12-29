@@ -161,10 +161,13 @@ fn x264_rebuilt_encoder_emits_keyframe_from_latest_frame() {
 fn openh264_rebuilt_encoder_emits_keyframe_from_latest_frame() {
     assert_rebuilt_encoder_recovers(
         || {
-            Box::new(H264Encoder::new(H264EncoderSettings {
-                gop: 120,
-                ..Default::default()
-            }))
+            Box::new(
+                H264Encoder::new(H264EncoderSettings {
+                    gop: 120,
+                    ..Default::default()
+                })
+                .expect("create h264 encoder"),
+            )
         },
         "openh264",
     );

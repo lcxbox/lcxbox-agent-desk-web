@@ -588,6 +588,17 @@ impl LockedDeviceQuota {
 #[path = "quota_tests.rs"]
 mod tests;
 
+/// Public metadata snapshot of a registered device writer, used by OS-backed
+/// liveness reconciliation to prune entries proven dead.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceWriterInfo {
+    pub id: String,
+    pub user: String,
+    pub restoring: bool,
+    pub boot_id: Option<String>,
+    pub containment: Option<String>,
+}
+
 /// The local vault coordinates writers of the same OS user. This device
 /// ledger covers other users and root PTYs with no user vault.
 #[derive(Clone, Serialize, Deserialize)]
@@ -596,6 +607,10 @@ struct DeviceWriter {
     roots: Vec<(String, Option<Vec<String>>)>,
     restoring: bool,
     overlap: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    boot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    containment: Option<String>,
 }
 
 impl DeviceWriter {
@@ -611,23 +626,43 @@ impl DeviceWriter {
                     })
                 }))
     }
+
+    fn info(&self, id: &str) -> DeviceWriterInfo {
+        DeviceWriterInfo {
+            id: id.to_owned(),
+            user: self.user.clone(),
+            restoring: self.restoring,
+            boot_id: self.boot_id.clone(),
+            containment: self.containment.clone(),
+        }
+    }
 }
 
 impl LockedDeviceQuota {
-    pub fn enter_writer(
+    fn enter_writer_with_boot(
         &mut self,
         user: &str,
         id: &str,
         roots: Vec<(String, Option<Vec<String>>)>,
         restoring: bool,
+        current_boot: Option<String>,
     ) -> io::Result<()> {
         let mut writer = DeviceWriter {
             user: user.to_owned(),
             roots,
             restoring,
             overlap: false,
+            boot_id: current_boot.clone(),
+            containment: None,
         };
         let mut ledger = self.ledger.clone();
+        // A writer stamped with a different OS boot cannot still be running.
+        // Entries without a boot id remain conservative until explicitly proven dead.
+        if let Some(boot) = current_boot.as_deref() {
+            ledger
+                .writers
+                .retain(|_, existing| existing.boot_id.as_deref().is_none_or(|b| b == boot));
+        }
         if ledger.writers.contains_key(id) || ledger.writers.len() >= MAX_ENTRIES {
             return Err(invalid("device writer unavailable"));
         }
@@ -647,6 +682,58 @@ impl LockedDeviceQuota {
         writer.overlap = ledger.writers.values().any(|w| w.intersects(&writer));
         ledger.writers.insert(id.to_owned(), writer);
         self.persist(ledger)
+    }
+
+    pub fn enter_writer(
+        &mut self,
+        user: &str,
+        id: &str,
+        roots: Vec<(String, Option<Vec<String>>)>,
+        restoring: bool,
+    ) -> io::Result<()> {
+        self.enter_writer_with_boot(
+            user,
+            id,
+            roots,
+            restoring,
+            crate::clock_guard::current_boot_id(),
+        )
+    }
+
+    /// Record the OS containment identity (for example a systemd scope name)
+    /// once the writer process has spawned, enabling liveness reconciliation.
+    pub fn set_writer_containment(
+        &mut self,
+        user: &str,
+        id: &str,
+        containment: String,
+    ) -> io::Result<()> {
+        let mut ledger = self.ledger.clone();
+        let writer = ledger
+            .writers
+            .get_mut(id)
+            .filter(|w| w.user == user)
+            .ok_or_else(|| invalid("unknown device writer"))?;
+        writer.containment = Some(containment);
+        self.persist(ledger)
+    }
+
+    /// Remove writers that the caller proves are no longer alive (for example
+    /// after verifying their OS containment scope is empty or from a prior boot).
+    pub fn prune_writers(
+        &mut self,
+        mut is_dead: impl FnMut(&DeviceWriterInfo) -> bool,
+    ) -> io::Result<usize> {
+        let mut ledger = self.ledger.clone();
+        let before = ledger.writers.len();
+        ledger
+            .writers
+            .retain(|id, writer| !is_dead(&writer.info(id)));
+        let removed = before.saturating_sub(ledger.writers.len());
+        if removed > 0 {
+            self.persist(ledger)?;
+        }
+        Ok(removed)
     }
 
     pub fn finish_writer(&mut self, user: &str, id: &str) -> io::Result<bool> {
@@ -680,4 +767,50 @@ fn device_writers_survive_reopen_and_exclude_conflicting_restores() {
     assert!(q.enter_writer("bob", "restore", path("dir"), true).is_err());
     assert!(q.finish_writer("alice", "a").unwrap());
     q.enter_writer("bob", "restore", path("dir"), true).unwrap();
+}
+
+#[test]
+fn stale_boot_writers_are_pruned_while_current_boot_writers_block() {
+    let root = tempfile::tempdir().unwrap();
+    let quota = DeviceQuota::open(root.path()).unwrap();
+    let path = |id: &str| vec![(id.to_owned(), Some(vec!["root".to_owned()]))];
+    let mut q = quota.lock().unwrap();
+    q.enter_writer_with_boot(
+        "alice",
+        "old-boot",
+        path("dir"),
+        false,
+        Some("boot-1".into()),
+    )
+    .unwrap();
+    // Same boot still blocks overlapping restore.
+    assert!(
+        q.enter_writer_with_boot("bob", "restore", path("dir"), true, Some("boot-1".into()))
+            .is_err()
+    );
+    // New boot prunes the prior boot's writer and allows restore.
+    q.enter_writer_with_boot("bob", "restore", path("dir"), true, Some("boot-2".into()))
+        .unwrap();
+    assert!(!q.finish_writer("bob", "restore").unwrap());
+}
+
+#[test]
+fn set_writer_containment_and_prune_writers_remove_only_dead_entries() {
+    let root = tempfile::tempdir().unwrap();
+    let quota = DeviceQuota::open(root.path()).unwrap();
+    let mut q = quota.lock().unwrap();
+    q.enter_writer("daemon-root", "dead-id", vec![], false)
+        .unwrap();
+    q.set_writer_containment("daemon-root", "dead-id", "systemd-scope:dead.scope".into())
+        .unwrap();
+    q.enter_writer("daemon-root", "live-id", vec![], false)
+        .unwrap();
+    q.set_writer_containment("daemon-root", "live-id", "systemd-scope:live.scope".into())
+        .unwrap();
+    let removed = q
+        .prune_writers(|info| info.containment.as_deref() == Some("systemd-scope:dead.scope"))
+        .unwrap();
+    assert_eq!(removed, 1);
+    assert!(q.finish_writer("daemon-root", "dead-id").is_err());
+    assert!(!q.finish_writer("daemon-root", "live-id").unwrap());
 }

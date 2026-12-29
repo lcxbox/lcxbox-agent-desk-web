@@ -1,6 +1,5 @@
 import { createMemoryRouter, RouterProvider } from 'react-router-dom'
 import HostFlags from '../flags/host-flags'
-import { DesktopPreferences, TerminalPreferences } from './host-preferences'
 import { SignalTokenSettings } from './signal-token-settings'
 import { selectOption } from '@/test-utils/select-option'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -346,55 +345,6 @@ it('only requests the local signaling credential after an explicit action and ne
     expect(await screen.findByDisplayValue('single-view-secret')).toHaveAttribute('readonly')
     expect(request).toHaveBeenCalledTimes(1)
     expect(client.getQueryCache().getAll()).toHaveLength(0)
-})
-
-it('offers only compiled video encoders and clears just the selected desktop preference', async () => {
-    const path = url('desktop')
-    saved[path] = {
-        image_captures: ['SCKIT'], audio_captures: ['SCKIT'], video_encoders: ['H264','VP9'], audio_encoders: ['Opus'],
-        video_device_name: 'Display 1', video_encoder: 'VP9', video_fps: 30, video_quality: 22,
-        show_mouse: true, enable_dirty_rect: true, adaptive_bitrate: true, wayland_supported: false,
-    }
-    mount(DesktopPreferences)
-    const encoder = await screen.findByRole('combobox', {name: /Video encoder/})
-    expect(screen.queryByRole('combobox', {name: /Wayland/})).toBeNull()
-    const display = screen.getByDisplayValue('Display 1')
-    fireEvent.change(display, { target: { value: 'Display 2' } })
-    fireEvent.change(display, { target: { value: 'Display 1' } })
-    expect(screen.getByRole('button', {name:'Save'})).toBeDisabled()
-    fireEvent.keyDown(encoder, { key: 'ArrowDown' })
-    expect(await screen.findByRole('option', {name:'OpenH264'})).toBeVisible()
-    expect(screen.queryByRole('option', {name:'AV1'})).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('option', {name:'Default'}))
-    fireEvent.click(screen.getByRole('button', {name:'Save'}))
-    await waitFor(() => expect(writes).toEqual([{url:path, data:{video_encoder:null}}]))
-    expect(saved[path].video_fps).toBe(30)
-})
-
-it('saves and clears a Wayland override only on hosts advertising the capability', async () => {
-    const path = url('desktop')
-    saved[path] = {
-        image_captures: [], audio_captures: [], video_encoders: [], audio_encoders: [],
-        video_device_name: '', video_fps: 30, video_quality: 22, wayland_supported: true,
-        show_mouse: true, enable_dirty_rect: true, adaptive_bitrate: true,
-    }
-    mount(DesktopPreferences)
-    const trigger = await screen.findByRole('combobox', {name: /Wayland/})
-    await selectOption(trigger, 'portal')
-    fireEvent.click(screen.getByRole('button', {name:'Save'}))
-    await waitFor(() => expect(writes[0]?.data).toEqual({wayland_control_mode:'portal'}))
-    await selectOption(trigger, 'Default')
-    fireEvent.click(screen.getByRole('button', {name:'Save'}))
-    await waitFor(() => expect(writes[1]?.data).toEqual({wayland_control_mode:null}))
-})
-
-it('uses the advertised command and arguments when saving a preferred terminal', async () => {
-    const path = url('terminal')
-    saved[path] = { commands:[['/bin/sh'],['pwsh','-NoLogo']], current_terminal:null }
-    mount(TerminalPreferences)
-    await selectOption(await screen.findByRole('combobox'), 'pwsh -NoLogo')
-    fireEvent.click(screen.getByRole('button', {name:'Save'}))
-    await waitFor(() => expect(writes).toEqual([{url:path,data:{current_terminal:['pwsh','-NoLogo']}}]))
 })
 
 it('keeps a return to the original value made before the write completes', async () => {

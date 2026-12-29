@@ -1,7 +1,8 @@
 use std::{
+    collections::HashMap,
     net::SocketAddr,
-    sync::{Arc, RwLock},
-    time::Instant,
+    sync::{Arc, Mutex, RwLock},
+    time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
@@ -26,6 +27,10 @@ use crate::{
 const STUN_HEADER_SIZE: usize = 20;
 #[cfg(test)]
 const STUN_MAGIC_COOKIE: u32 = 0x2112_A442;
+const MAX_PENDING_AUTH: usize = 4_096;
+const MAX_PENDING_AUTH_PER_ADDR: usize = 16;
+const PENDING_AUTH_TTL: Duration = Duration::from_secs(10);
+const MAX_SESSION_ENTRIES: usize = 16_384;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelayDirection {
@@ -36,6 +41,20 @@ pub enum RelayDirection {
 #[async_trait]
 pub trait RelayTrafficGate: Send + Sync {
     async fn allow_relay(&self, peer: SocketAddr, direction: RelayDirection, bytes: usize) -> bool;
+}
+
+/// Callback fired strictly after `turn` accepts an authenticated STUN request
+/// (including nonce check and `MESSAGE-INTEGRITY` verification) and produces a
+/// success response.
+pub trait VerifiedAuthObserver: Send + Sync {
+    fn on_verified_auth(&self, src_addr: SocketAddr, username: &str, realm: &str);
+}
+
+#[derive(Debug, Default)]
+pub struct NoopVerifiedAuthObserver;
+
+impl VerifiedAuthObserver for NoopVerifiedAuthObserver {
+    fn on_verified_auth(&self, _src_addr: SocketAddr, _username: &str, _realm: &str) {}
 }
 
 #[derive(Debug, Default)]
@@ -51,6 +70,92 @@ impl RelayTrafficGate for AllowAllRelayTrafficGate {
     ) -> bool {
         true
     }
+}
+
+struct PendingAuth {
+    username: String,
+    realm: String,
+    recorded_at: Instant,
+}
+
+type PendingAuthKey = (SocketAddr, [u8; 12]);
+
+fn parse_pending_auth(data: &[u8]) -> Option<([u8; 12], PendingAuth)> {
+    let mut message = stun::message::Message::new();
+    message.raw.clear();
+    message.raw.extend_from_slice(data);
+    message.decode().ok()?;
+    if message.typ.class != stun::message::CLASS_REQUEST {
+        return None;
+    }
+    if !matches!(
+        message.typ.method,
+        stun::message::METHOD_ALLOCATE
+            | stun::message::METHOD_REFRESH
+            | stun::message::METHOD_CREATE_PERMISSION
+            | stun::message::METHOD_CHANNEL_BIND
+    ) {
+        return None;
+    }
+    if !message.contains(stun::attributes::ATTR_MESSAGE_INTEGRITY) {
+        return None;
+    }
+    let mut username = stun::textattrs::Username::default();
+    stun::message::Getter::get_from(&mut username, &message).ok()?;
+    let mut realm = stun::textattrs::Realm::default();
+    stun::message::Getter::get_from(&mut realm, &message).ok()?;
+    Some((
+        message.transaction_id.0,
+        PendingAuth {
+            username: username.to_string(),
+            realm: realm.to_string(),
+            recorded_at: Instant::now(),
+        },
+    ))
+}
+
+fn parse_stun_response_outcome(data: &[u8]) -> Option<([u8; 12], bool)> {
+    let mut message = stun::message::Message::new();
+    message.raw.clear();
+    message.raw.extend_from_slice(data);
+    message.decode().ok()?;
+    match message.typ.class {
+        stun::message::CLASS_SUCCESS_RESPONSE => Some((message.transaction_id.0, true)),
+        stun::message::CLASS_ERROR_RESPONSE => Some((message.transaction_id.0, false)),
+        _ => None,
+    }
+}
+
+fn prune_and_insert_pending(
+    pending: &mut HashMap<PendingAuthKey, PendingAuth>,
+    key: PendingAuthKey,
+    entry: PendingAuth,
+) {
+    let now = entry.recorded_at;
+    let addr = key.0;
+    let addr_count = pending.keys().filter(|(a, _)| *a == addr).count();
+    if addr_count >= MAX_PENDING_AUTH_PER_ADDR && !pending.contains_key(&key) {
+        if let Some(oldest_key) = pending
+            .iter()
+            .filter(|((a, _), _)| *a == addr)
+            .min_by_key(|(_, v)| v.recorded_at)
+            .map(|(k, _)| *k)
+        {
+            pending.remove(&oldest_key);
+        }
+    }
+    if pending.len() >= MAX_PENDING_AUTH && !pending.contains_key(&key) {
+        pending.retain(|_, v| now.duration_since(v.recorded_at) <= PENDING_AUTH_TTL);
+        if pending.len() >= MAX_PENDING_AUTH
+            && let Some(oldest_key) = pending
+                .iter()
+                .min_by_key(|(_, v)| v.recorded_at)
+                .map(|(k, _)| *k)
+        {
+            pending.remove(&oldest_key);
+        }
+    }
+    pending.insert(key, entry);
 }
 
 /// Classify a single client-facing TURN datagram (`data == &buf[..n]`).
@@ -83,11 +188,15 @@ pub fn classify(data: &[u8]) -> TurnTrafficClass {
 }
 
 /// A custom `Conn` wrapper that counts incoming and outgoing bytes/packets,
-/// split into relay (billable) and control (observability) traffic classes.
+/// split into relay (billable) and control (observability) traffic classes,
+/// and invokes `observer` only once `turn` emits a STUN success response for a
+/// message-integrity-carrying request.
 struct TrackedUdpConn {
     inner: Arc<UdpSocket>,
     statistics: Arc<RwLock<Statistics>>,
     gate: Arc<dyn RelayTrafficGate>,
+    observer: Arc<dyn VerifiedAuthObserver>,
+    pending_auth: Arc<Mutex<HashMap<PendingAuthKey, PendingAuth>>>,
 }
 
 #[async_trait]
@@ -115,9 +224,20 @@ impl Conn for TrackedUdpConn {
             {
                 continue;
             }
+            if class == TurnTrafficClass::Control
+                && let Some((tx_id, entry)) = parse_pending_auth(&buf[..n])
+                && let Ok(mut pending) = self.pending_auth.lock()
+            {
+                prune_and_insert_pending(&mut pending, (addr, tx_id), entry);
+            }
             if let Ok(mut stats) = self.statistics.write() {
                 stats.global.add_recv(n, class);
-                stats.sessions.entry(addr).or_default().add_recv(n, class);
+                if stats.is_bound(&addr)
+                    && (stats.sessions.contains_key(&addr)
+                        || stats.sessions.len() < MAX_SESSION_ENTRIES)
+                {
+                    stats.sessions.entry(addr).or_default().add_recv(n, class);
+                }
                 stats.record_recv(addr, n, class);
             }
             return Ok((n, addr));
@@ -143,9 +263,30 @@ impl Conn for TrackedUdpConn {
         }
         let n = self.inner.send_to(buf, target).await?;
         log::trace!("TURN UDP send_to: {} bytes to {}", n, target);
+        if class == TurnTrafficClass::Control
+            && let Some((tx_id, succeeded)) = parse_stun_response_outcome(buf)
+        {
+            let matched = self
+                .pending_auth
+                .lock()
+                .ok()
+                .and_then(|mut pending| pending.remove(&(target, tx_id)));
+            if succeeded
+                && let Some(entry) = matched
+                && entry.recorded_at.elapsed() <= PENDING_AUTH_TTL
+            {
+                self.observer
+                    .on_verified_auth(target, &entry.username, &entry.realm);
+            }
+        }
         if let Ok(mut stats) = self.statistics.write() {
             stats.global.add_send(n, class);
-            stats.sessions.entry(target).or_default().add_send(n, class);
+            if stats.is_bound(&target)
+                && (stats.sessions.contains_key(&target)
+                    || stats.sessions.len() < MAX_SESSION_ENTRIES)
+            {
+                stats.sessions.entry(target).or_default().add_send(n, class);
+            }
             stats.record_send(target, n, class);
         }
 
@@ -179,6 +320,28 @@ pub async fn startup_turn_server<A>(
 where
     A: AuthHandler + Send + Sync + 'static,
 {
+    startup_turn_server_with_observer(
+        settings,
+        auth_handler,
+        statistics,
+        traffic_gate,
+        Arc::new(NoopVerifiedAuthObserver),
+    )
+    .await
+}
+
+/// Starts the TURN server and fires `observer` only after `turn` accepts an
+/// authenticated request (post-nonce and post-`MESSAGE-INTEGRITY`).
+pub async fn startup_turn_server_with_observer<A>(
+    settings: TurnSettings,
+    auth_handler: Arc<A>,
+    statistics: Arc<RwLock<Statistics>>,
+    traffic_gate: Arc<dyn RelayTrafficGate>,
+    observer: Arc<dyn VerifiedAuthObserver>,
+) -> Result<Arc<TurnApiState>, DeskTurnError>
+where
+    A: AuthHandler + Send + Sync + 'static,
+{
     log::info!("Starting turn server with realm {:?}", settings.realm);
 
     let plan = plan_turn_interfaces(&settings.interfaces);
@@ -208,6 +371,8 @@ where
             inner: udp_socket,
             statistics: statistics.clone(),
             gate: traffic_gate.clone(),
+            observer: observer.clone(),
+            pending_auth: Arc::new(Mutex::new(HashMap::new())),
         });
 
         conn_configs.push(ConnConfig {
@@ -638,5 +803,110 @@ mod classify_tests {
         assert!(!is_relay(&[0x00]));
         // Send-indication first bytes but shorter than a STUN header.
         assert!(!is_relay(&[0x00, 0x16, 0x00, 0x00, 0x21, 0x12, 0xa4, 0x42]));
+    }
+}
+
+#[cfg(test)]
+mod verified_auth_tests {
+    use super::*;
+    use crate::model::{TurnInterface, TurnTransport};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct StaticCredential;
+    impl AuthHandler for StaticCredential {
+        fn auth_handle(
+            &self,
+            username: &str,
+            realm: &str,
+            _src_addr: SocketAddr,
+        ) -> Result<Vec<u8>, turn::Error> {
+            if username == "alice" {
+                Ok(turn::auth::generate_auth_key(
+                    username,
+                    realm,
+                    "correct-pass",
+                ))
+            } else {
+                Err(turn::Error::ErrFakeErr)
+            }
+        }
+    }
+
+    struct CountingObserver(AtomicUsize);
+    impl VerifiedAuthObserver for CountingObserver {
+        fn on_verified_auth(&self, _src_addr: SocketAddr, _username: &str, _realm: &str) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn bad_message_integrity_does_not_trigger_verified_auth_observer_or_grow_sessions() {
+        let port = {
+            let probe = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            probe.local_addr().unwrap().port()
+        };
+        let server_addr = format!("127.0.0.1:{port}");
+        let settings = TurnSettings {
+            realm: "localhost".to_string(),
+            interfaces: vec![TurnInterface {
+                transport: TurnTransport::UDP,
+                listen: server_addr.clone(),
+                external: server_addr.clone(),
+            }],
+            relay_min_port: 51100,
+            relay_max_port: 51120,
+            ..TurnSettings::default()
+        };
+        let stats = Arc::new(RwLock::new(Statistics::default()));
+        let observer = Arc::new(CountingObserver(AtomicUsize::new(0)));
+        let state = startup_turn_server_with_observer(
+            settings,
+            Arc::new(StaticCredential),
+            stats.clone(),
+            Arc::new(AllowAllRelayTrafficGate),
+            observer.clone(),
+        )
+        .await
+        .expect("IPv4 TURN server must start");
+
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let client_addr = socket.local_addr().unwrap();
+        // Anonymous 1-byte packet must not create an entry in `stats.sessions`.
+        socket.send_to(&[0x00], &server_addr).await.unwrap();
+
+        // Build an AllocateRequest carrying USERNAME, REALM, and a bogus MESSAGE-INTEGRITY.
+        let mut msg = stun::message::Message::new();
+        msg.build(&[
+            Box::new(stun::agent::TransactionId([7u8; 12])),
+            Box::new(stun::message::MessageType::new(
+                stun::message::METHOD_ALLOCATE,
+                stun::message::CLASS_REQUEST,
+            )),
+            Box::new(stun::textattrs::Username::new(
+                stun::attributes::ATTR_USERNAME,
+                "alice".to_string(),
+            )),
+            Box::new(stun::textattrs::Realm::new(
+                stun::attributes::ATTR_REALM,
+                "localhost".to_string(),
+            )),
+            Box::new(stun::integrity::MessageIntegrity::new_long_term_integrity(
+                "alice".to_string(),
+                "localhost".to_string(),
+                "wrong-password".to_string(),
+            )),
+        ])
+        .unwrap();
+        socket.send_to(&msg.raw, &server_addr).await.unwrap();
+
+        let mut buf = [0u8; 1500];
+        let _ = tokio::time::timeout(Duration::from_millis(500), socket.recv_from(&mut buf)).await;
+        assert_eq!(observer.0.load(Ordering::SeqCst), 0);
+        assert!(
+            !stats.read().unwrap().sessions.contains_key(&client_addr),
+            "unauthenticated control/garbage packets must not populate sessions"
+        );
+        assert_eq!(stats.read().unwrap().connection_of(&client_addr), None);
+        let _ = state.server.close().await;
     }
 }

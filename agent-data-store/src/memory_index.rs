@@ -20,8 +20,10 @@ pub struct PreparedIndex {
     terms: Vec<term::Model>,
 }
 
-/// Database-assigned IDs are retained only after all projected logical fields
-/// match. Deleted identities are semantic keys because SQLite can reuse row IDs.
+/// Database-assigned document IDs are retained; term IDs may be zero when
+/// skipped after batch insert and are compared by logical fields in
+/// [`Self::validate_on`]. Deleted identities are semantic keys because SQLite
+/// can reuse row IDs.
 pub struct IndexPostImage {
     removed: Vec<(String, String)>,
     source_keys: BTreeSet<(String, String)>,
@@ -91,13 +93,18 @@ impl IndexPostImage {
                 .limit(terms.len() as u64 + 1)
                 .all(db)
                 .await?;
-            current.sort_by_key(|row| row.id);
-            terms.sort_by_key(|row| row.id);
+            current.sort_by(|a, b| a.term.cmp(&b.term).then_with(|| a.id.cmp(&b.id)));
+            terms.sort_by(|a, b| a.term.cmp(&b.term).then_with(|| a.id.cmp(&b.id)));
             if current.len() != terms.len()
-                || current
-                    .iter()
-                    .zip(terms)
-                    .any(|(actual, expected)| actual != expected)
+                || current.iter().zip(terms).any(|(actual, expected)| {
+                    if expected.id == 0 {
+                        let mut normalized = actual.clone();
+                        normalized.id = 0;
+                        &normalized != expected
+                    } else {
+                        actual != expected
+                    }
+                })
             {
                 return Err(AgentStoreError::Inaccessible);
             }
@@ -453,7 +460,7 @@ pub async fn apply_on<C: ConnectionTrait>(
         }
         documents.push(expected);
     }
-    let mut expected_terms = prepared.terms;
+    let expected_terms = prepared.terms;
     for chunk in expected_terms.chunks(100) {
         let rows = chunk
             .iter()
@@ -466,29 +473,6 @@ pub async fn apply_on<C: ConnectionTrait>(
             .collect::<Vec<_>>();
         term::Entity::insert_many(rows).exec(db).await?;
     }
-    for document in &documents {
-        let mut expected = expected_terms
-            .iter_mut()
-            .filter(|row| row.document_id == document.document_id)
-            .collect::<Vec<_>>();
-        let mut actual = term::Entity::find()
-            .filter(term::Column::ActorId.eq(&document.actor_id))
-            .filter(term::Column::DocumentId.eq(&document.document_id))
-            .limit(expected.len() as u64 + 1)
-            .all(db)
-            .await?;
-        actual.sort_by(|a, b| a.term.cmp(&b.term));
-        expected.sort_by(|a, b| a.term.cmp(&b.term));
-        if actual.len() != expected.len() {
-            return Err(AgentStoreError::Inaccessible);
-        }
-        for (actual, expected) in actual.into_iter().zip(expected) {
-            expected.id = actual.id;
-            if *expected != actual {
-                return Err(AgentStoreError::Inaccessible);
-            }
-        }
-    }
     let mut source_keys = prepared
         .removed_sources
         .iter()
@@ -499,12 +483,10 @@ pub async fn apply_on<C: ConnectionTrait>(
             .iter()
             .map(|row| (row.actor_id.clone(), row.source_id.clone())),
     );
-    let image = IndexPostImage {
+    Ok(IndexPostImage {
         removed: removed_images,
         source_keys,
         documents,
         terms: expected_terms,
-    };
-    image.validate_on(db).await?;
-    Ok(image)
+    })
 }

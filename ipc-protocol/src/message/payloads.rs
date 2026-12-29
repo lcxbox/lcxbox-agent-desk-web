@@ -88,8 +88,6 @@ pub struct WorkerInitPayload {
     /// records live here and are never sent to the model or central server.
     #[serde(default)]
     pub data_dir: Option<String>,
-    /// Signaling server URL to connect to (or proxy through service)
-    pub signaling_url: Option<String>,
     /// Authentication token. In daemon-spawned workers this is the
     /// `tauri_ipc_token` used to authenticate the worker's host-control
     /// upstream ws connection back to the daemon.

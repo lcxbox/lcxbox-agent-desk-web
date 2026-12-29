@@ -417,6 +417,38 @@ impl ExclusiveCoordinator {
         self.commit_tx = Some(commit_tx);
     }
 
+    /// Cancel any in-flight exclusive enter on remote-access lock and restore
+    /// physical displays if an enter already detached them. Does not emit
+    /// media-restart side effects (the session loop suppresses restarts while
+    /// locked).
+    pub fn cancel_for_lock(
+        &mut self,
+        layout: Arc<std::sync::Mutex<Option<ExclusiveLayout>>>,
+        writer_tx: mpsc::UnboundedSender<WorkerToService>,
+    ) {
+        if let Some(tx) = self.cancel.take() {
+            let _ = tx.send(());
+        }
+        let prev = self.runner.take();
+        let topology_lock = self.topology_lock.clone();
+        self.runner = Some(tokio::spawn(async move {
+            if let Some(h) = prev {
+                let _ = h.await;
+            }
+            let _topology_guard = match topology_lock.as_ref() {
+                Some(lock) => Some(lock.lock().await),
+                None => None,
+            };
+            let has_layout = layout
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some();
+            if has_layout {
+                run_leave(0, layout, &writer_tx, None).await;
+            }
+        }));
+    }
+
     /// Replace the in-flight runner with a new one. The previous
     /// runner is cancelled via the oneshot drop; it will return
     /// without emitting a result. The new runner is awaited on top

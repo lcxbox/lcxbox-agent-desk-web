@@ -618,7 +618,9 @@ fn finish(
             &error,
         )
     })?;
-    let command_line = checked_command_line(&target.to_string_lossy(), &request.args)?;
+    let target_display = strip_verbatim_prefix(&target);
+    let cwd_display = strip_verbatim_prefix(&cwd);
+    let command_line = checked_command_line(&target_display, &request.args)?;
     let mut image = std::fs::OpenOptions::new()
         .read(true)
         .share_mode(1)
@@ -665,9 +667,9 @@ fn finish(
         request: request.clone(),
         command_line,
         identity: ResolvedApplicationIdentity {
-            canonical_target: target.to_string_lossy().into_owned(),
+            canonical_target: target_display,
             identity_digest: format!("{:x}", hash.finalize()),
-            resolved_cwd: Some(cwd.to_string_lossy().into_owned()),
+            resolved_cwd: Some(cwd_display),
             user_identity: current_sid,
             session_identity: expected_session_id.to_string(),
         },
@@ -678,6 +680,19 @@ fn finish(
         environment,
         _image: image,
     })
+}
+
+/// Remove Windows verbatim (`\\?\` / `\\?\UNC\`) prefixes returned by
+/// `std::fs::canonicalize` so allowlist checks and child CWDs stay in normal form.
+pub(super) fn strip_verbatim_prefix(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        text.into_owned()
+    }
 }
 
 /// Quote one argv item using the Windows C runtime backslash/quote convention.
@@ -978,5 +993,21 @@ mod tests {
         assert_eq!(quote_argument("a\"b"), "\"a\\\"b\"");
         assert_eq!(quote_argument("a\\"), "\"a\\\\\"");
         assert_eq!(quote_argument("a\\\"b"), "\"a\\\\\\\"b\"");
+    }
+
+    #[test]
+    fn strip_verbatim_prefix_normalizes_disk_and_unc_paths() {
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\C:\Program Files\App\app.exe")),
+            r"C:\Program Files\App\app.exe"
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\UNC\server\share\app.exe")),
+            r"\\server\share\app.exe"
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"C:\Plain\app.exe")),
+            r"C:\Plain\app.exe"
+        );
     }
 }

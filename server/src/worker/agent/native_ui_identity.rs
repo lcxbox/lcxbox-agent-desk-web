@@ -25,6 +25,12 @@ pub(crate) fn run<T: Send + 'static>(
     run_impl(operation, None, Duration::from_secs(10)).map_err(|failure| failure.error)
 }
 
+pub(crate) fn run_classified<T: Send + 'static>(
+    operation: impl FnOnce() -> Result<T, AgentError> + Send + 'static,
+) -> Result<T, NativeExecutionError> {
+    run_impl(operation, None, Duration::from_secs(10))
+}
+
 pub(crate) fn run_guarded<T: Send + 'static>(
     operation: impl FnOnce() -> Result<T, AgentError> + Send + 'static,
     guard: impl Fn() -> Result<(), AgentError> + Send + 'static,

@@ -5,7 +5,11 @@
 //! or mouse event is conservatively external and invalidates observations. The
 //! marker is only a loop-avoidance label and never an authorization primitive.
 
-use std::sync::{Arc, Mutex, Weak, mpsc};
+use std::sync::{
+    Arc, Mutex, Weak,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -28,47 +32,75 @@ static ACTIVE_BROKER: Mutex<Option<Weak<ComputerUseBroker>>> = Mutex::new(None);
 
 pub struct WindowsInputOwnershipMonitor {
     thread_id: u32,
+    stop: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
 }
 
 impl WindowsInputOwnershipMonitor {
     pub fn start(broker: &Arc<ComputerUseBroker>) -> Result<Self, String> {
-        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        // Rendezvous channel (capacity 0): `send` only succeeds if `start()`
+        // actually received `thread_id`. On timeout `ready_rx` is dropped so the
+        // hook thread skips `GetMessageW`, unhooks, and clears `ACTIVE_BROKER`.
+        let (ready_tx, ready_rx) = mpsc::sync_channel(0);
         let broker = Arc::downgrade(broker);
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
         let join = thread::Builder::new()
             .name("computer-use-input-owner".into())
-            .spawn(move || run_hook_loop(broker, ready_tx))
+            .spawn(move || run_hook_loop(broker, thread_stop, ready_tx))
             .map_err(|error| format!("cannot start Windows input ownership thread: {error}"))?;
 
         match ready_rx.recv_timeout(Duration::from_secs(5)) {
             // The control task marks the monitor ready once the start has
-            // succeeded; a hook thread whose start timed out cleans up
-            // without ever being reported ready.
+            // succeeded; a hook thread whose start timed out observes `stop`
+            // and cleans up without ever being reported ready.
             Ok(Ok(thread_id)) => Ok(Self {
                 thread_id,
+                stop,
                 join: Some(join),
             }),
             Ok(Err(error)) => {
                 let _ = join.join();
                 Err(error)
             }
-            Err(error) => Err(format!(
-                "Windows input ownership hook did not initialize in time: {error}"
-            )),
+            Err(error) => {
+                stop.store(true, Ordering::Release);
+                Err(format!(
+                    "Windows input ownership hook did not initialize in time: {error}"
+                ))
+            }
         }
     }
 }
 
 impl Drop for WindowsInputOwnershipMonitor {
     fn drop(&mut self) {
-        let _ = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        self.stop.store(true, Ordering::Release);
+        for _ in 0..50 {
+            if self
+                .join
+                .as_ref()
+                .is_some_and(std::thread::JoinHandle::is_finished)
+            {
+                break;
+            }
+            if unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) }.is_ok()
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
     }
 }
 
-fn run_hook_loop(broker: Weak<ComputerUseBroker>, ready_tx: mpsc::SyncSender<Result<u32, String>>) {
+fn run_hook_loop(
+    broker: Weak<ComputerUseBroker>,
+    stop: Arc<AtomicBool>,
+    ready_tx: mpsc::SyncSender<Result<u32, String>>,
+) {
     {
         let mut active = ACTIVE_BROKER
             .lock()
@@ -155,8 +187,15 @@ fn run_hook_loop(broker: Weak<ComputerUseBroker>, ready_tx: mpsc::SyncSender<Res
     // Force creation of the thread message queue before publishing thread_id,
     // otherwise an immediate Drop could race PostThreadMessageW against it.
     let _ = unsafe { PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE) };
-    if ready_tx.send(Ok(thread_id)).is_ok() {
-        while unsafe { GetMessageW(&mut message, None, 0, 0) }.as_bool() {}
+    if !stop.load(Ordering::Acquire) && ready_tx.send(Ok(thread_id)).is_ok() {
+        while !stop.load(Ordering::Acquire) {
+            // `GetMessageW` returns -1 on error, which `.as_bool()` treats as
+            // true and would spin forever. Exit on both WM_QUIT (0) and error (-1).
+            let ret = unsafe { GetMessageW(&mut message, None, 0, 0) }.0;
+            if ret <= 0 {
+                break;
+            }
+        }
     }
 
     if let Some(broker) = broker.upgrade() {

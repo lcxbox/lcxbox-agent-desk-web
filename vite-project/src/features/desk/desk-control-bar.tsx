@@ -29,6 +29,7 @@ import {
     Settings,
     ShieldCheck,
     ShieldOff,
+    TerminalSquare,
     Volume2,
     VolumeX,
     XSquare,
@@ -77,6 +78,7 @@ type DeskControlBarProps = {
     connectionAvailable?: boolean
     mobileInteraction?: ReturnType<typeof useMobileDeskInteraction>
     onToggleAgent?: () => void
+    onOpenTerminal?: () => void
     agentOpen?: boolean
     audioVolume: number
     clipboardEnabled: boolean
@@ -113,6 +115,7 @@ export function DeskControlBar({
     connectionAvailable = true,
     mobileInteraction,
     onToggleAgent,
+    onOpenTerminal,
     agentOpen,
     audioVolume,
     clipboardEnabled,
@@ -245,6 +248,18 @@ export function DeskControlBar({
                                 </Button>
                             </TooltipTrigger>
                             <TooltipContent side={menuSide}>{t("pages.deskDashboard.aiAgent")}</TooltipContent>
+                        </Tooltip>
+                    )}
+                    {onOpenTerminal && (
+                        <Tooltip>
+                            <TooltipTrigger asChild>
+                                <Button className="controlButton" variant="ghost"
+                                    onClick={onOpenTerminal}
+                                    aria-label={t("pages.deskDashboard.terminal")}>
+                                    <TerminalSquare />
+                                </Button>
+                            </TooltipTrigger>
+                            <TooltipContent side={menuSide}>{t("pages.deskDashboard.terminal")}</TooltipContent>
                         </Tooltip>
                     )}
                     {restricted.isRestricted && (

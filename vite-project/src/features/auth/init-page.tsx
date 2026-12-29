@@ -116,7 +116,7 @@ export default function InitPage() {
     }
 
     return (
-        <div className="relative flex min-h-screen w-full flex-col bg-[url('https://mdn.alipayobjects.com/yuyan_qk0oxh/afts/img/V-_oS6r-i7wAAAAAAAAAAAAAFl94AQBr')] bg-cover bg-center">
+        <div className="relative flex min-h-screen w-full flex-col bg-gradient-to-br from-slate-100 via-background to-slate-200 dark:from-slate-950 dark:via-background dark:to-slate-900">
             <div className="absolute top-4 right-4 flex items-center gap-2">
                 <LanguageToggle />
                 <ModeToggle />

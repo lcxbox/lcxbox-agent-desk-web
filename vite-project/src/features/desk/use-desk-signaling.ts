@@ -244,6 +244,8 @@ export function useDeskSignaling({ usePrepared = false, enabled = true }: { useP
         };
 
         ws.onclose = (event: CloseEvent) => {
+            if (socketRef.current !== ws) return;
+            socketRef.current = null;
             if (!intentionalCloseRef.current && !versionBlockedRef.current) void refreshTarget?.();
             console.log(`Signaling WebSocket closed (code ${event.code})`);
             // Same render batch as `isConnected`, so effects see both.
@@ -264,11 +266,13 @@ export function useDeskSignaling({ usePrepared = false, enabled = true }: { useP
         };
 
         ws.onerror = (error) => {
+            if (socketRef.current !== ws) return;
             if (!versionBlockedRef.current) void refreshTarget?.();
             console.error('Signaling WebSocket error', error);
         };
 
         ws.onmessage = (event) => {
+            if (socketRef.current !== ws) return;
             try {
                 const message = JSON.parse(event.data) as SignalingMessage;
                 const errorCode = message.response_state?.error_code;

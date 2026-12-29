@@ -311,7 +311,8 @@ pub fn find_approved_binding(
                 continue;
             };
             let subject = binding.subject();
-            if item.tool_name != crate::tool_names::APP_LAUNCH
+            if !session.permission_item_approved(request, &item.item_id)
+                || item.tool_name != crate::tool_names::APP_LAUNCH
                 || item.validate().is_err()
                 || binding.target().is_none()
                 || binding.request() != &input

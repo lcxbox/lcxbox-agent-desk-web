@@ -2003,7 +2003,6 @@ impl WorkerManager {
             config_json,
             log_dir: Some(log_dir),
             data_dir: Some(data_dir),
-            signaling_url: None,
             // No upstream WS — the worker shares the daemon's hub via
             // the `shared_hub` parameter to `run_with_transports`.
             auth_token: None,

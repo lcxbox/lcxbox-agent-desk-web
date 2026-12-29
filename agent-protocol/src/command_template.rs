@@ -22,8 +22,7 @@ use crate::RiskLevel;
 use crate::exec::{ExecEffect, RequiredEnforcement};
 
 /// Current `CommandTemplateSync` payload wire version the manager emits. A daemon
-/// accepts any version in `[MIN_COMMAND_TEMPLATE_SYNC_VERSION,
-/// COMMAND_TEMPLATE_SYNC_VERSION]` and ignores anything outside it.
+/// accepts only this version and ignores anything else.
 ///
 /// - v1: `{ version, templates }`.
 /// - v2: adds `command_template_revision` (the shared monotonic revision the
@@ -44,11 +43,6 @@ use crate::exec::{ExecEffect, RequiredEnforcement};
 /// misapplying an unknown shape; an edge exec request it cannot template-match is
 /// then refused by its PEP, never mis-executed.
 pub const COMMAND_TEMPLATE_SYNC_VERSION: u16 = 4;
-
-/// Oldest `CommandTemplateSync` payload version a current daemon still accepts.
-/// A v1 payload (from an old manager during a rolling upgrade) carries no
-/// revision and still replaces the cache.
-pub const MIN_COMMAND_TEMPLATE_SYNC_VERSION: u16 = 1;
 
 /// The wire-semantics generation the current manager stamps on a v3 payload. A
 /// payload with no `epoch` (v1 / v2 from an older manager) is read as epoch 0, so
@@ -288,10 +282,8 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_in_supported_range() {
-        // The emitted version must not be below the minimum supported one.
+    fn current_version_is_v4() {
         assert_eq!(COMMAND_TEMPLATE_SYNC_VERSION, 4);
-        assert_eq!(MIN_COMMAND_TEMPLATE_SYNC_VERSION, 1);
         assert_eq!(COMMAND_TEMPLATE_SYNC_EPOCH, 1);
     }
 }

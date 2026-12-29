@@ -2868,10 +2868,10 @@ describe('useAiAgentChat', () => {
                     items: [{
                         itemId: 'inspect',
                         decision: 'approve',
-                        resource_scope: [],
-                        operation_scope: ['observe'],
-                        export_destinations: [],
-                        max_uses: 1,
+                        resourceScope: [],
+                        operationScope: ['observe'],
+                        exportDestinations: [],
+                        maxUses: 1,
                     }, {
                         itemId: 'inspect-ui',
                         decision: 'deny',
@@ -2911,10 +2911,10 @@ describe('useAiAgentChat', () => {
                 [{
                     itemId: 'inspect',
                     decision: 'approve',
-                    resource_scope: [],
-                    operation_scope: ['observe'],
-                    export_destinations: [],
-                    max_uses: 1,
+                    resourceScope: [],
+                    operationScope: ['observe'],
+                    exportDestinations: [],
+                    maxUses: 1,
                 }, {
                     itemId: 'inspect-ui',
                     decision: 'deny',

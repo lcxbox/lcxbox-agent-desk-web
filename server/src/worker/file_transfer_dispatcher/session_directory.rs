@@ -81,13 +81,15 @@ pub(crate) fn validate_session_key(key: &str) -> io::Result<()> {
 }
 
 /// Validate a single leaf file name carried by upload or resolve requests.
+/// Rejects separators, parent/self references, control characters, and `:`
+/// (blocking Windows drive-relative paths like `D:evil.txt` and NTFS ADS names).
 pub(crate) fn validate_leaf_file_name(name: &str) -> io::Result<()> {
     if name.is_empty()
         || name.len() > 255
         || matches!(name, "." | "..")
         || name
             .chars()
-            .any(|c| c.is_control() || c == '/' || c == '\\')
+            .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

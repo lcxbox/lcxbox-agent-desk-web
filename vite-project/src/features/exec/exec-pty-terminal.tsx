@@ -28,7 +28,9 @@ export function ExecPtyTerminal({ client }: { client: ExecPtyClient }) {
         const fit = new FitAddon();
         terminal.loadAddon(fit);
         terminal.open(container);
+        let disposed = false;
         const safeFit = () => {
+            if (disposed) return;
             if (container.clientWidth > 0 && container.clientHeight > 0) {
                 try {
                     fit.fit();
@@ -41,22 +43,31 @@ export function ExecPtyTerminal({ client }: { client: ExecPtyClient }) {
         safeFit();
         terminal.focus();
 
-        const detachOutput = client.attachOutput((bytes) => terminal.write(bytes));
+        const detachOutput = client.attachOutput((bytes) => {
+            if (disposed) return;
+            terminal.write(bytes);
+        });
         const input = terminal.onData((value) => {
+            if (disposed) return;
             client.sendInput(new TextEncoder().encode(value));
         });
         const binary = terminal.onBinary((value) => {
+            if (disposed) return;
             const bytes = new Uint8Array(value.length);
             for (let index = 0; index < value.length; index += 1) {
                 bytes[index] = value.charCodeAt(index) & 0xff;
             }
             client.sendInput(bytes);
         });
-        const resize = terminal.onResize(({ rows, cols }) => client.resize(rows, cols));
+        const resize = terminal.onResize(({ rows, cols }) => {
+            if (disposed) return;
+            client.resize(rows, cols);
+        });
         const observer = new ResizeObserver(safeFit);
         observer.observe(container);
 
         return () => {
+            disposed = true;
             observer.disconnect();
             resize.dispose();
             binary.dispose();

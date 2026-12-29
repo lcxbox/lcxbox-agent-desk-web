@@ -13,6 +13,9 @@ export interface CapturedJpeg {
     base64: string;
     width: number;
     height: number;
+    rawVideoWidth: number;
+    rawVideoHeight: number;
+    videoTrackId: string;
 }
 
 export class RemoteFrameMonitor {
@@ -70,6 +73,16 @@ export class RemoteFrameMonitor {
         this.onTrackLost = undefined;
     }
 
+    getRawDimensions(): { width: number; height: number } | null {
+        const video = this.video;
+        if (!video || video.videoWidth <= 0 || video.videoHeight <= 0) return null;
+        return { width: video.videoWidth, height: video.videoHeight };
+    }
+
+    getVideoTrackId(): string | null {
+        return this.track?.id ?? null;
+    }
+
     captureJpeg(quality = 0.78): CapturedJpeg | null {
         const video = this.video;
         if (!video || !this.track || this.track.readyState !== 'live' || this.track.muted) {
@@ -95,6 +108,9 @@ export class RemoteFrameMonitor {
             base64: dataUrl.slice(prefix.length),
             width,
             height,
+            rawVideoWidth: srcW,
+            rawVideoHeight: srcH,
+            videoTrackId: this.track.id,
         };
     }
 

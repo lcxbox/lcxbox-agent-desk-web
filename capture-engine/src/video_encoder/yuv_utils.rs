@@ -137,26 +137,105 @@ impl PersistentYuvBuffer {
             if rect.width == 0 || rect.height == 0 {
                 continue;
             }
+            let rw = rect.width as usize;
+            let rh = rect.height as usize;
+            let rx = rect.x as usize;
+            let ry = rect.y as usize;
+            if rect
+                .x
+                .checked_add(rect.width)
+                .is_none_or(|end| end > self.width)
+                || rect
+                    .y
+                    .checked_add(rect.height)
+                    .is_none_or(|end| end > self.height)
+            {
+                return Err(CaptureError::AnyhowError(anyhow::anyhow!(
+                    "dirty rect ({}, {}, {}x{}) exceeds frame bounds ({}x{})",
+                    rect.x,
+                    rect.y,
+                    rect.width,
+                    rect.height,
+                    self.width,
+                    self.height
+                )));
+            }
             let mut temp = YuvPlanarImageMut::<u8>::alloc(
                 rect.width,
                 rect.height,
                 YuvChromaSubsampling::Yuv420,
             );
-            // Offset src to the top-left of the rect; bgra_to_yuv420 uses src_stride for row pitch.
-            let src_start = rect.y as usize * src_stride + rect.x as usize * 4;
+            // Offset src to the top-left of the rect using the real pixel pitch
+            // so 3-bpp RGB frames never read past the end of `src_data`.
+            let bytes_per_pixel = match image_info.get_type() {
+                ImageType::BGRA => 4usize,
+                ImageType::RGB => 3usize,
+            };
+            let row_bytes = rw.checked_mul(bytes_per_pixel).ok_or_else(|| {
+                CaptureError::AnyhowError(anyhow::anyhow!("dirty rect row size overflow"))
+            })?;
+            let src_start = ry
+                .checked_mul(src_stride)
+                .and_then(|row_off| {
+                    rx.checked_mul(bytes_per_pixel)
+                        .and_then(|col_off| row_off.checked_add(col_off))
+                })
+                .filter(|&off| off <= src_data.len())
+                .ok_or_else(|| {
+                    CaptureError::AnyhowError(anyhow::anyhow!(
+                        "dirty rect ({}, {}) exceeds source buffer bounds",
+                        rect.x,
+                        rect.y
+                    ))
+                })?;
+            let min_required = (rh - 1)
+                .checked_mul(src_stride)
+                .and_then(|off| off.checked_add(row_bytes))
+                .and_then(|off| src_start.checked_add(off))
+                .filter(|&end| end <= src_data.len());
+            if min_required.is_none() {
+                return Err(CaptureError::AnyhowError(anyhow::anyhow!(
+                    "dirty rect ({}, {}, {}x{}) exceeds source buffer length",
+                    rect.x,
+                    rect.y,
+                    rect.width,
+                    rect.height
+                )));
+            }
+            // yuv 0.8's Yuv420 loop iterates `rgba.chunks_exact(stride * 2)`, so
+            // a bottom-right dirty rect whose last row lacks trailing stride
+            // padding silently skips its final two rows when height is even.
+            // Tightly pack the rect rows whenever the remaining slice is shorter
+            // than `src_stride * rh`.
+            let needs_pack = src_data.len() - src_start < src_stride.saturating_mul(rh);
+            let packed = if needs_pack {
+                let mut buf = vec![0u8; row_bytes * rh];
+                for row in 0..rh {
+                    let s = src_start + row * src_stride;
+                    let d = row * row_bytes;
+                    buf[d..d + row_bytes].copy_from_slice(&src_data[s..s + row_bytes]);
+                }
+                Some(buf)
+            } else {
+                None
+            };
+            let (conv_src, conv_stride): (&[u8], u32) = match packed.as_deref() {
+                Some(buf) => (buf, row_bytes as u32),
+                None => (&src_data[src_start..], src_stride as u32),
+            };
             match image_info.get_type() {
                 ImageType::BGRA => bgra_to_yuv420(
                     &mut temp,
-                    &src_data[src_start..],
-                    src_stride as u32,
+                    conv_src,
+                    conv_stride,
                     YuvRange::Limited,
                     YuvStandardMatrix::Bt601,
                     YuvConversionMode::Balanced,
                 )?,
                 ImageType::RGB => rgb_to_yuv420(
                     &mut temp,
-                    &src_data[src_start..],
-                    src_stride as u32,
+                    conv_src,
+                    conv_stride,
                     YuvRange::Limited,
                     YuvStandardMatrix::Bt601,
                     YuvConversionMode::Balanced,
@@ -168,10 +247,6 @@ impl PersistentYuvBuffer {
             let temp_y_stride = temp.y_stride as usize;
             let temp_u_stride = temp.u_stride as usize;
             let temp_v_stride = temp.v_stride as usize;
-            let rw = rect.width as usize;
-            let rh = rect.height as usize;
-            let rx = rect.x as usize;
-            let ry = rect.y as usize;
 
             for row in 0..rh {
                 let src_off = row * temp_y_stride;
@@ -513,6 +588,65 @@ mod tests {
         assert!(
             after_outside > prior_outside,
             "outside-rect Y must change when dirty-rect is disabled — full conversion expected"
+        );
+    }
+
+    struct StubRgbImageWithRects {
+        width: u32,
+        height: u32,
+        data: Vec<u8>,
+        rects: Vec<DirtyRect>,
+    }
+
+    impl ImageInfo for StubRgbImageWithRects {
+        fn get_data(&self) -> &[u8] {
+            &self.data
+        }
+        fn get_width(&self) -> u32 {
+            self.width
+        }
+        fn get_height(&self) -> u32 {
+            self.height
+        }
+        fn get_type(&self) -> ImageType {
+            ImageType::RGB
+        }
+        fn get_stride(&self) -> u32 {
+            self.width * 3
+        }
+        fn get_dirty_rects(&self) -> Option<&[DirtyRect]> {
+            Some(&self.rects)
+        }
+    }
+
+    #[test]
+    fn update_partial_rgb_3bpp_uses_3_byte_pitch_without_oob() {
+        let seed = StubRgbImageWithRects {
+            width: 8,
+            height: 8,
+            data: vec![0x20; 8 * 8 * 3],
+            rects: vec![],
+        };
+        let mut buf = PersistentYuvBuffer::new(8, 8);
+        buf.update(&seed, true).unwrap();
+        let before = buf.y_plane()[7 * 8 + 7];
+
+        let patch = StubRgbImageWithRects {
+            width: 8,
+            height: 8,
+            data: vec![0xE0; 8 * 8 * 3],
+            rects: vec![DirtyRect {
+                x: 4,
+                y: 4,
+                width: 4,
+                height: 4,
+            }],
+        };
+        buf.update(&patch, true).unwrap();
+        let after = buf.y_plane()[7 * 8 + 7];
+        assert!(
+            after > before,
+            "expected patched RGB pixel luma to rise: before={before}, after={after}"
         );
     }
 }

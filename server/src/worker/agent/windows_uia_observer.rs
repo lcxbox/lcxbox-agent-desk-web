@@ -602,17 +602,15 @@ pub(super) fn apply_action(
     let expected_image_path = expected_image_path.to_owned();
     let target_fingerprint = target_fingerprint.to_owned();
     let action = action.clone();
-    budget
-        .run(move |budget| {
-            apply_action_inner(
-                expected_process_id,
-                &expected_image_path,
-                &target_fingerprint,
-                &action,
-                budget,
-            )
-        })
-        .map_err(|error| (error, false))?
+    budget.run(move |budget| {
+        apply_action_inner(
+            expected_process_id,
+            &expected_image_path,
+            &target_fingerprint,
+            &action,
+            budget,
+        )
+    })?
 }
 
 fn apply_action_inner(

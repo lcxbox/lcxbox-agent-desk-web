@@ -84,7 +84,11 @@ impl FetchConnectionsResolver for SignalFetchConnectionsResolver {
                 };
                 return Ok(snapshots
                     .into_iter()
-                    .map(|model| model.as_ref().clone())
+                    .map(|model| {
+                        let mut served = model.as_ref().clone();
+                        served.requester_is_owner = true;
+                        served
+                    })
                     .collect());
             }
             let cookie = self.code_session.as_ref().ok_or_else(denied)?;

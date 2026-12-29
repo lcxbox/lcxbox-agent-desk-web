@@ -50,6 +50,49 @@ unsafe impl Encode for CgSize {
         &[<f64 as Encode>::ENCODING, <f64 as Encode>::ENCODING],
     );
 }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CgRect {
+    origin: CgPoint,
+    size: CgSize,
+}
+
+fn rect_from_cg_bounds(bounds: CgRect, fallback_width: u32, fallback_height: u32) -> DisplayRect {
+    if bounds.size.width.is_finite()
+        && bounds.size.height.is_finite()
+        && bounds.size.width > 0.0
+        && bounds.size.height > 0.0
+        && bounds.origin.x.is_finite()
+        && bounds.origin.y.is_finite()
+    {
+        let left = bounds.origin.x.round() as i32;
+        let top = bounds.origin.y.round() as i32;
+        let width = bounds.size.width.round() as i32;
+        let height = bounds.size.height.round() as i32;
+        DisplayRect {
+            left,
+            top,
+            right: left.saturating_add(width),
+            bottom: top.saturating_add(height),
+        }
+    } else {
+        DisplayRect {
+            left: 0,
+            top: 0,
+            right: fallback_width as i32,
+            bottom: fallback_height as i32,
+        }
+    }
+}
+
+fn display_desktop_rect(display_id: u32, fallback_width: u32, fallback_height: u32) -> DisplayRect {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGDisplayBounds(display: u32) -> CgRect;
+    }
+    let bounds = unsafe { CGDisplayBounds(display_id) };
+    rect_from_cg_bounds(bounds, fallback_width, fallback_height)
+}
 
 /// Backing scale factor (Retina multiplier) of the given display, derived from
 /// its current mode's pixel width vs point width. Public CoreGraphics; takes a
@@ -488,12 +531,7 @@ impl MacScreencaptureKitImageCapture {
         let display_info = DisplayInfo {
             device_name: display.display_id().to_string(),
             display_device_name: Some(format!("Display {}", display.display_id())),
-            desktop_coordinates: DisplayRect {
-                left: 0,
-                top: 0,
-                right: width as i32,
-                bottom: height as i32,
-            },
+            desktop_coordinates: display_desktop_rect(display.display_id(), width, height),
             resolutions: vec![Resolution::new(width, height)],
             attached_to_desktop: true,
             rotation: 0,
@@ -718,6 +756,14 @@ impl MacScreencaptureKitImageCapture {
     }
 }
 
+impl Drop for MacScreencaptureKitImageCapture {
+    fn drop(&mut self) {
+        if let Some(stream) = self.stream.take() {
+            let _ = stream.stop_capture();
+        }
+    }
+}
+
 impl ImageCapture for MacScreencaptureKitImageCapture {
     fn capture(&mut self, request: CaptureRequest) -> Result<CaptureResult, CaptureError> {
         self.update_if_display_mode_changed()?;
@@ -845,12 +891,7 @@ impl ImageOutputEnumerator for MacScreencaptureKitImageOutputEnumerator {
             display_infos.push(DisplayInfo {
                 device_name: display.display_id().to_string(),
                 display_device_name: Some(format!("Display {}", display.display_id())),
-                desktop_coordinates: DisplayRect {
-                    left: 0,
-                    top: 0,
-                    right: width as i32,
-                    bottom: height as i32,
-                },
+                desktop_coordinates: display_desktop_rect(display.display_id(), width, height),
                 resolutions: vec![Resolution::new(width, height)],
                 attached_to_desktop: true,
                 rotation: 0,
@@ -887,6 +928,43 @@ mod tests {
     fn select_display_index_returns_none_when_absent() {
         let displays = [FakeDisplay(10), FakeDisplay(20)];
         assert_eq!(select_display_index(&displays, 99), None);
+    }
+
+    #[test]
+    fn rect_from_cg_bounds_preserves_secondary_monitor_origins_and_falls_back() {
+        let right = rect_from_cg_bounds(
+            CgRect {
+                origin: CgPoint {
+                    x: 1920.0,
+                    y: -120.0,
+                },
+                size: CgSize {
+                    width: 1280.0,
+                    height: 720.0,
+                },
+            },
+            100,
+            100,
+        );
+        assert_eq!(right.left, 1920);
+        assert_eq!(right.top, -120);
+        assert_eq!(right.right, 3200);
+        assert_eq!(right.bottom, 600);
+
+        let fallback = rect_from_cg_bounds(
+            CgRect {
+                origin: CgPoint { x: 0.0, y: 0.0 },
+                size: CgSize {
+                    width: 0.0,
+                    height: 0.0,
+                },
+            },
+            800,
+            600,
+        );
+        assert_eq!(fallback.left, 0);
+        assert_eq!(fallback.right, 800);
+        assert_eq!(fallback.bottom, 600);
     }
 
     #[test]

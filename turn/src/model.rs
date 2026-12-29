@@ -38,12 +38,17 @@ pub struct Statistics {
 }
 
 impl Statistics {
-    /// Bind a TURN client's `src_addr` to its `connection_id` (called at auth
-    /// time). Last-writer-wins so that NAT rebinding / address reuse rebinds the
-    /// address to whichever connection most recently authenticated from it.
+    /// Bind a TURN client's `src_addr` to its `connection_id` (called after
+    /// TURN completes full auth including message integrity). Last-writer-wins
+    /// so that NAT rebinding / address reuse rebinds the address to whichever
+    /// connection most recently authenticated from it.
     pub fn record_binding(&mut self, src_addr: std::net::SocketAddr, connection_id: &str) {
         self.addr_to_conn
             .insert(src_addr, connection_id.to_string());
+    }
+
+    pub fn is_bound(&self, src_addr: &std::net::SocketAddr) -> bool {
+        self.addr_to_conn.contains_key(src_addr)
     }
 
     /// Independent-clone snapshot of the per-connection cumulative counters, for

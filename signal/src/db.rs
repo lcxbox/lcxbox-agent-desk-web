@@ -492,6 +492,11 @@ async fn create_latest_schema<C: ConnectionTrait + crate::config::ConfigConnecti
     )
     .await?;
     db.execute_unprepared(
+        "CREATE INDEX IF NOT EXISTS idx_agent_goal_run_status_deadline \
+         ON agent_goal_run (status, absolute_deadline, id)",
+    )
+    .await?;
+    db.execute_unprepared(
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_goal_open_request_pending \
          ON agent_goal_open_request (conversation_id) WHERE status = 'pending'",
     )
@@ -962,6 +967,7 @@ mod tests {
             "uq_agent_goal_run_running_owner",
             "uq_agent_goal_run_running_device",
             "idx_agent_goal_run_queue",
+            "idx_agent_goal_run_status_deadline",
             "uq_agent_goal_open_request_pending",
             "uq_agent_approval_delegation_active",
             "idx_agent_approval_review_claim",
@@ -1019,6 +1025,26 @@ mod tests {
                 "missing schema object {required}"
             );
         }
+        let explain = db
+            .query_all_raw(Statement::from_string(
+                db.get_database_backend(),
+                "EXPLAIN QUERY PLAN SELECT id FROM agent_goal_run \
+                 WHERE status = 'waiting_device' ORDER BY absolute_deadline ASC LIMIT 128"
+                    .to_string(),
+            ))
+            .await
+            .unwrap();
+        let details: Vec<String> = explain
+            .iter()
+            .map(|row| row.try_get::<String>("", "detail").unwrap_or_default())
+            .collect();
+        assert!(
+            details
+                .iter()
+                .any(|d| d.contains("idx_agent_goal_run_status_deadline")),
+            "expected idx_agent_goal_run_status_deadline in EXPLAIN QUERY PLAN: {details:?}"
+        );
+
         for removed in [
             "model_provider",
             "approval_model_provider",

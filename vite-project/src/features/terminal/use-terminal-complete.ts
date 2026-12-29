@@ -167,9 +167,9 @@ export function useTerminalComplete({
         if (timerRef.current !== undefined) window.clearTimeout(timerRef.current);
         timerRef.current = undefined;
         activeRequestRef.current = null;
-        setCompletions([]);
-        setCompletionPrefix('');
-        setProvenance(null);
+        setCompletions(prev => (prev.length === 0 ? prev : []));
+        setCompletionPrefix(prev => (prev === '' ? prev : ''));
+        setProvenance(prev => (prev === null ? prev : null));
     }, []);
 
     const requestCompletion = useCallback(

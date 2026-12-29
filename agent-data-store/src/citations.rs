@@ -181,47 +181,79 @@ pub async fn collect_expired_on<C: ConnectionTrait>(
     now: i64,
     maximum: u64,
 ) -> Result<CitationGc, AgentStoreError> {
-    let rows = citation::Entity::find()
-        .filter(citation::Column::ActorId.eq(actor))
-        .filter(citation::Column::ExpiresAtMs.lte(now))
-        .order_by_asc(citation::Column::Id)
-        .limit(maximum)
-        .all(db)
-        .await?;
+    const MAX_SCAN_BATCHES: usize = 4;
+    if maximum == 0 {
+        return Ok(CitationGc {
+            refunded_bytes: 0,
+            has_more: false,
+            invalid: 0,
+        });
+    }
     let mut plan = CitationGc {
         refunded_bytes: 0,
-        has_more: rows.len() as u64 == maximum,
+        has_more: false,
         invalid: 0,
     };
-    for row in rows {
-        if validate(&row).is_err() {
-            plan.invalid += 1;
-            continue;
+    let mut after_id = 0_i64;
+    let mut reclaimed = 0_u64;
+    let mut exhausted = false;
+    for _ in 0..MAX_SCAN_BATCHES {
+        if reclaimed >= maximum {
+            break;
         }
-        let bytes = charge(&row)?;
-        let deleted = citation::Entity::delete_many()
-            .filter(citation::Column::Id.eq(row.id))
+        let mut rows = citation::Entity::find()
             .filter(citation::Column::ActorId.eq(actor))
-            .filter(citation::Column::AnswerConversationId.eq(&row.answer_conversation_id))
-            .filter(citation::Column::AnswerMessageId.eq(&row.answer_message_id))
-            .filter(citation::Column::AnswerRevision.eq(row.answer_revision))
-            .filter(citation::Column::OutputEnvelopeId.eq(&row.output_envelope_id))
-            .filter(citation::Column::CitationsJson.eq(&row.citations_json))
-            .filter(citation::Column::Incomplete.eq(row.incomplete))
-            .filter(citation::Column::CreatedAtMs.eq(row.created_at_ms))
-            .filter(citation::Column::ExpiresAtMs.eq(row.expires_at_ms))
-            .exec(db)
+            .filter(citation::Column::ExpiresAtMs.lte(now))
+            .filter(citation::Column::Id.gt(after_id))
+            .order_by_asc(citation::Column::Id)
+            .limit(maximum.saturating_add(1))
+            .all(db)
             .await?;
-        if deleted.rows_affected != 1 {
-            return Err(AgentStoreError::Inaccessible);
+        let batch_has_more = rows.len() as u64 > maximum;
+        rows.truncate(maximum as usize);
+        if rows.is_empty() {
+            exhausted = true;
+            break;
         }
-        plan.refunded_bytes = plan
-            .refunded_bytes
-            .checked_add(bytes)
-            .ok_or(AgentStoreError::Capacity)?;
+        for row in rows {
+            after_id = row.id;
+            if validate(&row).is_err() {
+                plan.invalid += 1;
+                continue;
+            }
+            let bytes = charge(&row)?;
+            let deleted = citation::Entity::delete_many()
+                .filter(citation::Column::Id.eq(row.id))
+                .filter(citation::Column::ActorId.eq(actor))
+                .filter(citation::Column::AnswerConversationId.eq(&row.answer_conversation_id))
+                .filter(citation::Column::AnswerMessageId.eq(&row.answer_message_id))
+                .filter(citation::Column::AnswerRevision.eq(row.answer_revision))
+                .filter(citation::Column::OutputEnvelopeId.eq(&row.output_envelope_id))
+                .filter(citation::Column::CitationsJson.eq(&row.citations_json))
+                .filter(citation::Column::Incomplete.eq(row.incomplete))
+                .filter(citation::Column::CreatedAtMs.eq(row.created_at_ms))
+                .filter(citation::Column::ExpiresAtMs.eq(row.expires_at_ms))
+                .exec(db)
+                .await?;
+            if deleted.rows_affected != 1 {
+                return Err(AgentStoreError::Inaccessible);
+            }
+            reclaimed += 1;
+            plan.refunded_bytes = plan
+                .refunded_bytes
+                .checked_add(bytes)
+                .ok_or(AgentStoreError::Capacity)?;
+            if reclaimed >= maximum {
+                break;
+            }
+        }
+        if !batch_has_more {
+            exhausted = true;
+            break;
+        }
     }
     // Corrupt optional metadata remains held and observable without an
     // immediate rescan loop. It never enables a citation or earns a refund.
-    plan.has_more &= plan.invalid == 0;
+    plan.has_more = !exhausted && reclaimed > 0;
     Ok(plan)
 }

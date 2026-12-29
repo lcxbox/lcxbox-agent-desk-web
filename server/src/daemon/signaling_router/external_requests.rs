@@ -269,7 +269,6 @@ pub(super) fn handle_command_template_sync_inbound(
 ) -> Result<(), RouterError> {
     use desk_agent_protocol::command_template::{
         COMMAND_TEMPLATE_SYNC_VERSION, CommandTemplateSyncPayload,
-        MIN_COMMAND_TEMPLATE_SYNC_VERSION,
     };
     let payload = match model.get_data::<CommandTemplateSyncPayload>() {
         Ok(p) => p,
@@ -278,15 +277,7 @@ pub(super) fn handle_command_template_sync_inbound(
             return Ok(());
         }
     };
-    // Accept any version in the supported range; a version outside it (e.g. a
-    // future version reaching an older daemon) is safely ignored. The set-narrowing
-    // wire epoch — not the payload version — is what guards against a stale
-    // pre-narrowing sender: `replace` rejects any frame below the current epoch
-    // floor, so a payload that predates set narrowing (epoch 0) never widens the
-    // cache regardless of its version.
-    if !(MIN_COMMAND_TEMPLATE_SYNC_VERSION..=COMMAND_TEMPLATE_SYNC_VERSION)
-        .contains(&payload.version)
-    {
+    if payload.version != COMMAND_TEMPLATE_SYNC_VERSION {
         log::warn!(
             "[router] ignoring CommandTemplateSync with unsupported version {}",
             payload.version
@@ -436,7 +427,6 @@ pub(super) fn handle_command_blocklist_sync_inbound(
 ) -> Result<(), RouterError> {
     use desk_agent_protocol::command_blocklist::{
         COMMAND_BLOCKLIST_SYNC_VERSION, CommandBlocklistSyncPayload,
-        MIN_COMMAND_BLOCKLIST_SYNC_VERSION,
     };
     let payload = match model.get_data::<CommandBlocklistSyncPayload>() {
         Ok(p) => p,
@@ -445,9 +435,7 @@ pub(super) fn handle_command_blocklist_sync_inbound(
             return Ok(());
         }
     };
-    if !(MIN_COMMAND_BLOCKLIST_SYNC_VERSION..=COMMAND_BLOCKLIST_SYNC_VERSION)
-        .contains(&payload.version)
-    {
+    if payload.version != COMMAND_BLOCKLIST_SYNC_VERSION {
         log::warn!(
             "[router] ignoring CommandBlocklistSync with unsupported version {}",
             payload.version

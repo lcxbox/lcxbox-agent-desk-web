@@ -141,7 +141,6 @@ pub(super) async fn run_pipe_server(
             // directory.
             log_dir: Some(log_dir),
             data_dir: (!restricted).then_some(data_dir),
-            signaling_url: None,
             auth_token: (!restricted).then_some(ipc_token).flatten(),
             host_upstream_url: (!restricted).then_some(host_upstream_url),
             media_pipe_name: Some(media_pipe_name.clone()),

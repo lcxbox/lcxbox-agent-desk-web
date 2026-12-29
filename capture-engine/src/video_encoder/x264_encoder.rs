@@ -94,15 +94,15 @@ impl X264Encoder {
 
         let planes = [
             Plane {
-                stride: width,
+                stride: yuv.y_stride as i32,
                 data: yuv.y_plane(),
             },
             Plane {
-                stride: width / 2,
+                stride: yuv.u_stride as i32,
                 data: yuv.u_plane(),
             },
             Plane {
-                stride: width / 2,
+                stride: yuv.v_stride as i32,
                 data: yuv.v_plane(),
             },
         ];

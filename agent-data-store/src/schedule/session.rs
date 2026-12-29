@@ -494,9 +494,6 @@ pub enum ActionClass {
     /// Superseded or revoked before intent (OSS); rejected, expired or
     /// cancelled (Manager).
     Withdrawn,
-    /// OSS rows from the earlier action vocabulary: done, rejected, expired,
-    /// cancelled. Finished for continuation results only.
-    LegacyClosed,
     OutcomeUnknown,
     Dispatching,
     Open,

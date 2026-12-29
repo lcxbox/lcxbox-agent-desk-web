@@ -51,7 +51,7 @@ impl ScheduleStore {
         prompt: &str,
     ) -> Result<entity::Model, ScheduleStoreError> {
         if prompt.trim().is_empty()
-            || prompt.len() > desk_diagnose_core::schedule::MAX_SCHEDULE_PROMPT_CHARS
+            || prompt.chars().count() > desk_diagnose_core::schedule::MAX_SCHEDULE_PROMPT_CHARS
         {
             return Err(ScheduleStoreError::Invalid);
         }

@@ -178,7 +178,11 @@ export default function LoginPage() {
             })
             await fetchUserInfo()
 
-            const redirect = searchParams.get("redirect") || "/"
+            const rawRedirect = searchParams.get("redirect")
+            const redirect =
+                rawRedirect && rawRedirect.startsWith("/") && !rawRedirect.startsWith("//") && !rawRedirect.startsWith("/\\")
+                    ? rawRedirect
+                    : "/"
             navigate(redirect)
         } catch (error: unknown) {
             const code = errorCodeOf(error)
@@ -206,7 +210,7 @@ export default function LoginPage() {
     }
 
     return (
-        <div className="flex h-screen w-full items-center justify-center bg-[url('https://mdn.alipayobjects.com/yuyan_qk0oxh/afts/img/V-_oS6r-i7wAAAAAAAAAAAAAFl94AQBr')] bg-cover bg-center">
+        <div className="flex h-screen w-full items-center justify-center bg-gradient-to-br from-slate-100 via-background to-slate-200 dark:from-slate-950 dark:via-background dark:to-slate-900">
             <div className="absolute top-4 right-4 flex items-center gap-2">
                 <LanguageToggle />
                 <ModeToggle />

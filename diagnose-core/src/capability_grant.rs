@@ -278,12 +278,26 @@ pub fn select_grant<'a>(
     call: &CapabilityGrantCall<'_>,
     origin: crate::session::TriggerOrigin,
 ) -> GrantSelection<'a> {
-    match grants
-        .iter()
-        .find(|grant| is_capability_grant_candidate(grant, call))
-    {
+    select_grant_with_required_id(grants, call, origin, None)
+}
+
+/// Like [`select_grant`], optionally requiring the selected grant to match
+/// the exact `grant_id` derived from the approved confirmation item.
+pub fn select_grant_with_required_id<'a>(
+    grants: &'a [CapabilityGrant],
+    call: &CapabilityGrantCall<'_>,
+    origin: crate::session::TriggerOrigin,
+    required_grant_id: Option<&str>,
+) -> GrantSelection<'a> {
+    match grants.iter().find(|grant| {
+        required_grant_id.is_none_or(|expected| grant.grant_id == expected)
+            && is_capability_grant_candidate(grant, call)
+    }) {
         Some(grant) => GrantSelection::Selected(grant),
-        None => match on_no_grant(origin, differs_only_in_input(grants, call)) {
+        None => match on_no_grant(
+            origin,
+            required_grant_id.is_none() && differs_only_in_input(grants, call),
+        ) {
             NoGrant::Required { input_mismatch } => GrantSelection::Required { input_mismatch },
             NoGrant::Unavailable => GrantSelection::Unavailable,
         },
@@ -459,8 +473,13 @@ fn match_capability_grant_inner(
                 return Err(GrantMismatch::ApprovalExemption);
             }
         }
-        CapabilityGrantIssuer::ScheduledRun { task, .. } => {
+        CapabilityGrantIssuer::ScheduledRun { task, exception } => {
             if current_task != Some(task) || current_approval.is_some() {
+                return Err(GrantMismatch::TaskAuthorization);
+            }
+            if let Some(binding) = exception
+                && call.now_unix_ms >= binding.valid_until_unix_ms
+            {
                 return Err(GrantMismatch::TaskAuthorization);
             }
         }

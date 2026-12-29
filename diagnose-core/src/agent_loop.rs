@@ -1648,7 +1648,8 @@ async fn append_reviewed_tool_result_inner(
             Ok(None)
         }
         Ok(decision) => {
-            session.conversation.push(ChatMessage::tool_result(
+            session.conversation.push(labelled_safety_omission(
+                session,
                 message_id,
                 call_id,
                 "[image and tool result omitted by content safety policy]",
@@ -1656,7 +1657,8 @@ async fn append_reviewed_tool_result_inner(
             Ok(Some(ToolOutputSafetyFailure::Rejected(decision)))
         }
         Err(error) => {
-            session.conversation.push(ChatMessage::tool_result(
+            session.conversation.push(labelled_safety_omission(
+                session,
                 message_id,
                 call_id,
                 "[image and tool result omitted because content safety review was unavailable]",
@@ -1664,6 +1666,39 @@ async fn append_reviewed_tool_result_inner(
             Ok(Some(ToolOutputSafetyFailure::Unavailable(error)))
         }
     }
+}
+
+fn labelled_safety_omission(
+    session: &crate::session::PersistedAgentSession,
+    message_id: String,
+    call_id: &str,
+    text: &'static str,
+) -> ChatMessage {
+    let message = ChatMessage::tool_result(message_id, call_id, text);
+    let Some(issuing) = session
+        .conversation
+        .iter()
+        .rev()
+        .find(|m| {
+            m.role == crate::chat::ChatRole::Assistant
+                && m.tool_calls.iter().any(|call| call.id == call_id)
+        })
+        .and_then(|m| m.data_envelope.as_ref())
+    else {
+        return message;
+    };
+    message
+        .clone()
+        .with_content(
+            &crate::model_content::ModelContent::constant(text),
+            crate::model_content::Labelling {
+                issuing: Some(issuing),
+                call_id,
+                source: crate::model_message_labels::ServerResultSource::ContentSafetyOmission,
+                request_only: false,
+            },
+        )
+        .unwrap_or(message)
 }
 
 const fn retraction_reason(decision: ContentSafetyDecision) -> StreamRetractionReason {
@@ -1708,9 +1743,12 @@ async fn finish_tool_output_safety_failure<F: FnMut() -> String>(
         }
     };
     for skipped in remaining_calls {
-        session
-            .conversation
-            .push(ChatMessage::tool_result(mint(), &skipped.id, skipped_text));
+        session.conversation.push(labelled_safety_omission(
+            session,
+            mint(),
+            &skipped.id,
+            skipped_text,
+        ));
     }
     if let ToolOutputSafetyFailure::Rejected(decision) = &failure {
         append_refusal_placeholder(session, mint, *decision);
@@ -4993,6 +5031,7 @@ async fn run_wait<F: FnMut() -> String>(
                 ),
                 ServerResultSource::ToolCallError,
             )?;
+            finish_tool(session, &call.id, false, sink);
             return Ok(None);
         }
     };
@@ -5017,6 +5056,7 @@ async fn run_wait<F: FnMut() -> String>(
             ),
             ServerResultSource::ExecutionPlaceholder,
         )?;
+        finish_tool(session, &call.id, false, sink);
         return Ok(None);
     }
     // Only the session's own in-flight task may be waited on, matched by its stable
@@ -5038,6 +5078,7 @@ async fn run_wait<F: FnMut() -> String>(
             ),
             ServerResultSource::ExecutionPlaceholder,
         )?;
+        finish_tool(session, &call.id, false, sink);
         return Ok(None);
     };
     if task_id != action.action_request_id {
@@ -5057,6 +5098,7 @@ async fn run_wait<F: FnMut() -> String>(
             ),
             ServerResultSource::ExecutionPlaceholder,
         )?;
+        finish_tool(session, &call.id, false, sink);
         return Ok(None);
     }
 

@@ -256,9 +256,11 @@ impl MeteredModel {
                         node: &task.node_id,
                         lease_epoch: task.run_epoch,
                         kind: TaskBudgetKind::ModelTokens,
-                        logical_key: &ScheduleStore::model_dispatch_budget_key(
+                        logical_key: &ScheduleStore::model_dispatch_budget_key_for_turn(
                             ordinal,
                             authorized.request.compression_identity.as_deref(),
+                            &task.run_id,
+                            held.current_turn_id.as_deref(),
                         ),
                         input_sha256: &digest,
                         units,

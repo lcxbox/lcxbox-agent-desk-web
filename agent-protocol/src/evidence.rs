@@ -21,10 +21,6 @@ use crate::{AgentOutcome, Capability};
 /// to the evidence schema that produced it.
 pub const EVIDENCE_SCHEMA_VERSION: &str = "evidence-v1";
 
-fn default_evidence_schema_version() -> String {
-    EVIDENCE_SCHEMA_VERSION.to_string()
-}
-
 /// One captured read context within a snapshot.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EvidenceEntry {
@@ -59,10 +55,7 @@ pub struct EvidenceSnapshot {
     /// RFC3339 capture time. Fixed in committed fixtures so replay is
     /// deterministic.
     pub recorded_at: String,
-    /// Schema version of this snapshot, defaulting to the current
-    /// [`EVIDENCE_SCHEMA_VERSION`] for snapshots recorded before the field
-    /// existed (`#[serde(default)]` keeps older fixtures replayable).
-    #[serde(default = "default_evidence_schema_version")]
+    /// Schema version of this snapshot.
     pub schema_version: String,
     pub contexts: Vec<EvidenceEntry>,
 }
@@ -190,10 +183,9 @@ mod tests {
     }
 
     #[test]
-    fn legacy_snapshot_without_schema_version_defaults() {
+    fn snapshot_without_schema_version_is_rejected() {
         let json = r#"{"scenario":"x","description":"d","recorded_at":"t","contexts":[]}"#;
-        let loaded = EvidenceSnapshot::from_json(json).expect("legacy snapshot must parse");
-        assert_eq!(loaded.schema_version, EVIDENCE_SCHEMA_VERSION);
+        assert!(EvidenceSnapshot::from_json(json).is_err());
     }
 
     #[test]

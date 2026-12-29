@@ -122,13 +122,16 @@ pub async fn pending_on<C: ConnectionTrait>(
         .await?)
 }
 
-/// Started records, for settling those whose resumed turn ended or was lost.
+/// Started records after `after_id`, oldest first, for settling those whose
+/// resumed turn ended or was lost.
 pub async fn started_on<C: ConnectionTrait>(
     db: &C,
+    after_id: i64,
     limit: u64,
 ) -> Result<Vec<resume::Model>, ScheduleStoreError> {
     Ok(resume::Entity::find()
         .filter(resume::Column::State.eq(STARTED))
+        .filter(resume::Column::Id.gt(after_id))
         .order_by_asc(resume::Column::Id)
         .limit(limit)
         .all(db)

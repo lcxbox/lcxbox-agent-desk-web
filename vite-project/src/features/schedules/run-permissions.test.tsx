@@ -32,8 +32,8 @@ describe('scheduled run permission submission', () => {
         expect(url).toBe('/api/my/ai-agent-session/permission-decision');
         expect(options.credentials).toBe('include');
         expect(JSON.parse(options.body)).toEqual({ connection: 'current-connection', session: 'original-session', requestId: 'permission-1',
-            expectedRunRequestId: 'run-1', items: [{ itemId: 'read', decision: 'approve', resource_scope: ['target:device-1'],
-                operation_scope: ['observe'], export_destinations: [], max_uses: 1 }] });
+            expectedRunRequestId: 'run-1', items: [{ itemId: 'read', decision: 'approve', resourceScope: ['target:device-1'],
+                operationScope: ['observe'], exportDestinations: [], maxUses: 1 }] });
         expect(await screen.findByText('Decision recorded. The conversation has been refreshed to check execution progress.')).toBeInTheDocument();
     });
     it.each(['committing', 'other-run', 'other-input', 'offline', 'wrong-device', 'other-active-run', 'deleted', 'wrong-task', 'metadata-failed', 'prototype-name'])(

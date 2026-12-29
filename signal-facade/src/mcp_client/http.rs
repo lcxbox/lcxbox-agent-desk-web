@@ -41,7 +41,7 @@ impl BoundedHttp {
             .send()
             .await
             .map_err(|_| McpClientError::Unavailable)?;
-        if !response.status().is_success() || content_type(&response) != Some(JSON) {
+        if !response.status().is_success() || !is_content_type(&response, JSON) {
             return Err(McpClientError::Unavailable);
         }
         read_json(response)
@@ -129,11 +129,11 @@ impl StreamableHttpClient for BoundedHttp {
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
         match content_type(&response) {
-            Some(SSE) => Ok(StreamableHttpPostResponse::Sse(
+            Some(ct) if ct.eq_ignore_ascii_case(SSE) => Ok(StreamableHttpPostResponse::Sse(
                 event_stream(response),
                 session,
             )),
-            Some(JSON) => Ok(StreamableHttpPostResponse::Json(
+            Some(ct) if ct.eq_ignore_ascii_case(JSON) => Ok(StreamableHttpPostResponse::Json(
                 read_json(response).await?,
                 session,
             )),
@@ -162,7 +162,7 @@ impl StreamableHttpClient for BoundedHttp {
         if response.status() == StatusCode::METHOD_NOT_ALLOWED {
             return Err(HttpError::ServerDoesNotSupportSse);
         }
-        if response.status().is_success() && content_type(&response) == Some(SSE) {
+        if response.status().is_success() && is_content_type(&response, SSE) {
             return Ok(event_stream(response));
         }
         Err(HttpError::UnexpectedServerResponse(
@@ -200,13 +200,15 @@ fn request(
 }
 
 fn content_type(response: &Response) -> Option<&str> {
-    response
-        .headers()
-        .get(CONTENT_TYPE)?
-        .to_str()
-        .ok()?
-        .split(';')
-        .next()
+    parse_content_type(response.headers().get(CONTENT_TYPE)?.to_str().ok()?)
+}
+
+fn parse_content_type(header: &str) -> Option<&str> {
+    header.split(';').next().map(str::trim)
+}
+
+fn is_content_type(response: &Response, expected: &str) -> bool {
+    content_type(response).is_some_and(|ct| ct.eq_ignore_ascii_case(expected))
 }
 
 fn bounded_bytes(response: Response) -> impl futures_util::Stream<Item = io::Result<bytes::Bytes>> {
@@ -233,4 +235,25 @@ async fn read_json<T: serde::de::DeserializeOwned>(response: Response) -> Result
 
 fn event_stream(response: Response) -> EventStream {
     SseStream::from_bytes_stream(bounded_bytes(response)).boxed()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_content_type_trims_and_matches_ascii_case_insensitively() {
+        assert!(
+            parse_content_type("Application/JSON; charset=utf-8")
+                .is_some_and(|ct| ct.eq_ignore_ascii_case(JSON))
+        );
+        assert!(
+            parse_content_type(" text/event-stream ; charset=utf-8 ")
+                .is_some_and(|ct| ct.eq_ignore_ascii_case(SSE))
+        );
+        assert!(
+            !parse_content_type("text/plain; charset=utf-8")
+                .is_some_and(|ct| ct.eq_ignore_ascii_case(JSON))
+        );
+    }
 }

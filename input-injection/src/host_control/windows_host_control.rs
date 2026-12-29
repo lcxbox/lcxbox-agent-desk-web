@@ -1,24 +1,10 @@
 use arboard::Clipboard;
 use desk_signal_facade::model::desk_settings::DeskSettings;
-use windows::Win32::{
-    Foundation::{LPARAM, WPARAM},
-    Graphics::Gdi::{
-        CDS_TYPE, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE_SUCCESSFUL, DM_PELSHEIGHT,
-        DM_PELSWIDTH,
-    },
-    UI::{
-        Input::KeyboardAndMouse::BlockInput,
-        WindowsAndMessaging::{HWND_BROADCAST, SC_MONITORPOWER, SendMessageW, WM_SYSCOMMAND},
-    },
-};
-use windows_core::HSTRING;
 
 use crate::{
     error::InputError,
     host_control::send_private_screen_command,
-    model::host_control::{
-        ClipboardImage, DisplaySettings, HostControlHelper, PrivateScreenCommand,
-    },
+    model::host_control::{ClipboardImage, HostControlHelper, PrivateScreenCommand},
 };
 
 pub struct WindowsHostControlHelper {
@@ -31,7 +17,7 @@ impl WindowsHostControlHelper {
         _desk_setting: &DeskSettings,
         cmd_sender: Option<std::sync::mpsc::Sender<PrivateScreenCommand>>,
     ) -> Result<Self, InputError> {
-        let clipboard = Clipboard::new().unwrap();
+        let clipboard = Clipboard::new()?;
         Ok(Self {
             clipboard,
             cmd_sender,
@@ -40,50 +26,6 @@ impl WindowsHostControlHelper {
 }
 
 impl HostControlHelper for WindowsHostControlHelper {
-    fn change_display_settings(
-        &self,
-        display_settings: &DisplaySettings,
-    ) -> Result<(), InputError> {
-        let devmode = DEVMODEW {
-            dmSize: std::mem::size_of::<DEVMODEW>() as u16,
-            dmPelsWidth: display_settings.width.unwrap_or(1920),
-            dmPelsHeight: display_settings.height.unwrap_or(1080),
-            dmFields: DM_PELSWIDTH | DM_PELSHEIGHT,
-            ..Default::default()
-        };
-
-        let result = unsafe {
-            ChangeDisplaySettingsExW(
-                &HSTRING::from(display_settings.device_name.clone()),
-                Some(&devmode),
-                None,
-                CDS_TYPE(0),
-                None,
-            )
-        };
-
-        if result == DISP_CHANGE_SUCCESSFUL {
-            Ok(())
-        } else {
-            Err(InputError::WindowsResultError(
-                std::backtrace::Backtrace::capture(),
-                windows::core::Error::from_win32(),
-            ))
-        }
-    }
-
-    fn block_input(&self, block: bool) -> Result<(), InputError> {
-        unsafe {
-            let result = BlockInput(block);
-
-            if let Err(err) = result {
-                log::warn!("Failed to block input: {}", err);
-                return Err(InputError::from(err));
-            }
-        }
-        Ok(())
-    }
-
     fn enable_private_screen(
         &self,
         from_connection_id: &str,
@@ -96,19 +38,6 @@ impl HostControlHelper for WindowsHostControlHelper {
             request_id,
             enable,
         );
-        Ok(())
-    }
-
-    fn control_monitor_power(&self, turn_off: bool) -> Result<(), InputError> {
-        let monitor_state = if turn_off { 2isize } else { -1isize };
-        unsafe {
-            SendMessageW(
-                HWND_BROADCAST,
-                WM_SYSCOMMAND,
-                Some(WPARAM(SC_MONITORPOWER as usize)),
-                Some(LPARAM(monitor_state)),
-            );
-        }
         Ok(())
     }
 

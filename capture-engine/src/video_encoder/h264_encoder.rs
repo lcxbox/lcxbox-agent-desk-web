@@ -102,17 +102,17 @@ pub static ENCODE_TO_H264_HISTOGRAM: LazyLock<HistogramVec> = LazyLock::new(|| {
 });
 
 impl H264Encoder {
-    pub fn new(setting: H264EncoderSettings) -> Self {
+    pub fn new(setting: H264EncoderSettings) -> Result<Self, CaptureError> {
         let config = openh264::encoder::EncoderConfig::new()
             .intra_frame_period(IntraFramePeriod::from_num_frames(setting.gop))
             .bitrate(BitRate::from_bps(setting.bps));
         let api = OpenH264API::from_source();
-        let encoder = openh264::encoder::Encoder::with_api_config(api, config).unwrap();
-        Self {
+        let encoder = openh264::encoder::Encoder::with_api_config(api, config)?;
+        Ok(Self {
             encoder,
             initial_bps: setting.bps,
             yuv_buffer: None,
-        }
+        })
     }
 }
 

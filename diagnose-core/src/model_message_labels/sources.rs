@@ -36,6 +36,7 @@ macro_rules! server_result_sources {
 server_result_sources! {
     // Agent loop notices for one tool call.
     ApprovedInputMismatch => "approved_input_mismatch",
+    ContentSafetyOmission => "content_safety_omission",
     DirectoryPauseToolCall => "directory_pause_tool_call",
     DirectoryProposalFailed => "directory_proposal_failed",
     DirectoryProposalPending => "directory_proposal_pending",

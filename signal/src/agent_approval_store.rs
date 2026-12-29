@@ -1387,16 +1387,35 @@ pub async fn expire_review_leases(
         {
             continue;
         }
-        let stored = delegation_row::Entity::find()
+        let Some(stored) = delegation_row::Entity::find()
             .filter(delegation_row::Column::DelegationId.eq(&row.delegation_id))
             .filter(delegation_row::Column::ActorId.eq(&row.actor_id))
-            .filter(delegation_row::Column::DeviceId.eq(&row.device_id))
             .one(&txn)
             .await?
-            .ok_or_else(|| invalid())?;
-        let mut delegation = decode(&stored)?;
+            .filter(|stored| stored.device_id.is_empty() || stored.device_id == row.device_id)
+        else {
+            log::warn!(
+                "[approval] skipping expired review lease {} with missing/mismatched delegation {}",
+                row.id,
+                row.delegation_id
+            );
+            continue;
+        };
+        let Ok(mut delegation) = decode(&stored) else {
+            log::warn!(
+                "[approval] skipping expired review lease {} with undecodable delegation {}",
+                row.id,
+                row.delegation_id
+            );
+            continue;
+        };
         if row.reserved_tokens <= 0 {
-            return Err(invalid());
+            log::warn!(
+                "[approval] skipping expired review lease {} with non-positive reserved_tokens {}",
+                row.id,
+                row.reserved_tokens
+            );
+            continue;
         }
         let physical =
             crate::agent_subagent_store::settle_review_call_on(&txn, &row, None, now).await?;

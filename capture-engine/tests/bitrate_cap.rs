@@ -199,7 +199,8 @@ fn openh264_cap_cycle() {
     let mut encoder = H264Encoder::new(H264EncoderSettings {
         gop: 120,
         ..Default::default()
-    });
+    })
+    .expect("create h264 encoder");
     assert_cap_cycle(&mut encoder, "openh264");
 }
 

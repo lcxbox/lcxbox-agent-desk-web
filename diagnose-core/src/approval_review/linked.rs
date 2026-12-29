@@ -172,9 +172,6 @@ impl LinkedEvidence {
         candidate: &ApprovalReviewCandidate,
         session: &PersistedAgentSession,
     ) -> bool {
-        if self.facts.is_empty() {
-            return true;
-        }
         let context = &candidate.context;
         if context.validate().is_err() {
             return false;

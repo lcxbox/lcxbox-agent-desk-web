@@ -142,6 +142,7 @@ mod tests {
             Ok(Vec::new()),
             Err(Error::from_raw_os_error(libc::EIO)),
             Err(Error::from(ErrorKind::Interrupted)),
+            Err(Error::from(ErrorKind::WouldBlock)),
         ] {
             let kind = end.as_ref().err().map(Error::kind);
             let steps = script(vec![Ok(b"tail".to_vec()), end]);

@@ -42,10 +42,11 @@ export function SupportCodeCard() {
     const code = status?.code ?? null
     const expiresAt = status?.expires_at ?? null
 
-    // Live countdown: tick once a second while a code with an expiry is showing.
+    // Live countdown: refresh baseline immediately and tick once a second while a code with an expiry is showing.
     const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
     useEffect(() => {
         if (!active || !expiresAt) return
+        setNow(Math.floor(Date.now() / 1000))
         const id = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000)
         return () => clearInterval(id)
     }, [active, expiresAt])

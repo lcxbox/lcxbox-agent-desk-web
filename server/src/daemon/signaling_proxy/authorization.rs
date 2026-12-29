@@ -31,6 +31,9 @@ pub(super) fn is_ai_control_frame(t: SignalingType) -> bool {
             | SignalingType::StageComputerActionPayload
             | SignalingType::CancelComputerAction
             | SignalingType::QueryComputerActionState
+            | SignalingType::PrepareInputSnapshot
+            | SignalingType::SealInputSnapshot
+            | SignalingType::QueryInputSnapshot
             | SignalingType::ManageFileRecovery
     )
 }
@@ -185,4 +188,128 @@ pub(super) fn gate_start_terminal_frame(
         now_rfc3339,
         |raw| serde_json::from_value::<AuthorizedTerminalStart>(raw).map(|w| (w.inner, w.authz)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use desk_agent_protocol::authz::{
+        AUTHORIZATION_BLOCK_VERSION, AuthorizationBlock, AuthzActor, AuthzDevice,
+        ExecAdmissionPolicy,
+    };
+    use desk_agent_protocol::{AgentScope, RiskLevel};
+    use desk_signal_facade::model::signal::SignalingModel;
+
+    fn snapshot_block(request_id: &str, audience: &str, expires_at: &str) -> AuthorizationBlock {
+        AuthorizationBlock {
+            version: AUTHORIZATION_BLOCK_VERSION,
+            scope: AgentScope {
+                granted: Vec::new(),
+                expires_at: None,
+                policy_name: None,
+            },
+            orchestrator_grants: Vec::new(),
+            max_risk: RiskLevel::Low,
+            exec_admission_policy: ExecAdmissionPolicy::default(),
+            actor: AuthzActor { user_id: Some(1) },
+            device: AuthzDevice { device_id: Some(1) },
+            request_id: request_id.to_string(),
+            session_id: None,
+            snapshot_input: None,
+            file_recovery_registration: None,
+            expires_at: Some(expires_at.to_string()),
+            issuer: "manager-1".to_string(),
+            audience: audience.to_string(),
+            signature: None,
+        }
+    }
+
+    #[test]
+    fn input_snapshot_frames_require_and_unwrap_valid_authz() {
+        let now = "2026-12-29T00:00:00Z";
+        let future = "2026-12-29T00:05:00Z";
+        let past = "2026-12-28T23:55:00Z";
+        for ty in [
+            SignalingType::PrepareInputSnapshot,
+            SignalingType::SealInputSnapshot,
+            SignalingType::QueryInputSnapshot,
+        ] {
+            assert!(
+                is_ai_control_frame(ty),
+                "{ty:?} must be an AI control frame"
+            );
+            let bare = SignalingModel::new(
+                "req-snap",
+                ty,
+                None,
+                None,
+                Some(serde_json::json!({"ok": true})),
+                None,
+            );
+            assert!(matches!(
+                gate_authz_frame(bare, "dev-1", now),
+                AuthzGateOutcome::Drop(_)
+            ));
+
+            let valid = SignalingModel::new(
+                "req-snap",
+                ty,
+                None,
+                None,
+                Some(
+                    serde_json::to_value(AuthorizedControlPayload {
+                        authz: snapshot_block("req-snap", "dev-1", future),
+                        inner: serde_json::json!({"snapshot": 1}),
+                    })
+                    .unwrap(),
+                ),
+                None,
+            );
+            match gate_authz_frame(valid, "dev-1", now) {
+                AuthzGateOutcome::Pass(unwrapped, Some(authz)) => {
+                    assert_eq!(authz.audience, "dev-1");
+                    assert_eq!(unwrapped.get_raw_data().as_ref().unwrap()["snapshot"], 1);
+                }
+                _ => panic!("{ty:?} valid wrapper must pass"),
+            }
+
+            let wrong_aud = SignalingModel::new(
+                "req-snap",
+                ty,
+                None,
+                None,
+                Some(
+                    serde_json::to_value(AuthorizedControlPayload {
+                        authz: snapshot_block("req-snap", "dev-other", future),
+                        inner: serde_json::json!({}),
+                    })
+                    .unwrap(),
+                ),
+                None,
+            );
+            assert!(matches!(
+                gate_authz_frame(wrong_aud, "dev-1", now),
+                AuthzGateOutcome::Drop(_)
+            ));
+
+            let expired = SignalingModel::new(
+                "req-snap",
+                ty,
+                None,
+                None,
+                Some(
+                    serde_json::to_value(AuthorizedControlPayload {
+                        authz: snapshot_block("req-snap", "dev-1", past),
+                        inner: serde_json::json!({}),
+                    })
+                    .unwrap(),
+                ),
+                None,
+            );
+            assert!(matches!(
+                gate_authz_frame(expired, "dev-1", now),
+                AuthzGateOutcome::Drop(_)
+            ));
+        }
+    }
 }

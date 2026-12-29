@@ -432,6 +432,12 @@ fn apply_text(inner: &mut ClipboardInner, connection_id: &str, content: Option<S
     );
 }
 
+/// Upper bound on base64-encoded clipboard image bytes accumulated across chunks.
+const MAX_IMAGE_BASE64_SIZE: usize = MAX_IMAGE_SIZE.div_ceil(3) * 4 + 4096;
+
+/// Upper bound on decoded PNG pixel buffer bytes (prevents PNG bomb OOM).
+const MAX_DECODED_IMAGE_BYTES: usize = 128 * 1024 * 1024;
+
 fn apply_image_start(inner: &mut ClipboardInner, connection_id: &str, event: &ClipboardEventData) {
     let total = event.total_bytes.unwrap_or(0);
     if total > MAX_IMAGE_SIZE as u64 {
@@ -448,7 +454,7 @@ fn apply_image_start(inner: &mut ClipboardInner, connection_id: &str, event: &Cl
         ImageTransferState {
             total_chunks,
             chunks_received: 0,
-            data: Vec::with_capacity(total as usize),
+            data: Vec::with_capacity((total as usize).min(256 * 1024)),
         },
     );
     debug!(
@@ -461,11 +467,21 @@ fn apply_image_chunk(inner: &mut ClipboardInner, connection_id: &str, content: O
         Some(c) => c,
         None => return,
     };
-    if let Some(state) = inner.image_states.get_mut(connection_id) {
-        state.data.extend_from_slice(chunk.as_bytes());
-        state.chunks_received += 1;
+    let overflowed = if let Some(state) = inner.image_states.get_mut(connection_id) {
+        if state.data.len().saturating_add(chunk.len()) > MAX_IMAGE_BASE64_SIZE {
+            true
+        } else {
+            state.data.extend_from_slice(chunk.as_bytes());
+            state.chunks_received = state.chunks_received.saturating_add(1);
+            false
+        }
     } else {
         debug!("[ClipboardDispatcher] {connection_id}: image_chunk before image_start; dropping");
+        return;
+    };
+    if overflowed {
+        warn!("[ClipboardDispatcher] {connection_id}: incoming image chunks exceed cap; dropping");
+        inner.image_states.remove(connection_id);
     }
 }
 
@@ -492,6 +508,13 @@ fn apply_image_end(inner: &mut ClipboardInner, connection_id: &str) {
             return;
         }
     };
+    if png_bytes.len() > MAX_IMAGE_SIZE {
+        warn!(
+            "[ClipboardDispatcher] {connection_id}: decoded PNG exceeds 25MB ({} bytes); dropping",
+            png_bytes.len()
+        );
+        return;
+    }
     let cursor = std::io::Cursor::new(png_bytes);
     let decoder = png::Decoder::new(cursor);
     let mut reader = match decoder.read_info() {
@@ -501,7 +524,26 @@ fn apply_image_end(inner: &mut ClipboardInner, connection_id: &str) {
             return;
         }
     };
-    let mut buf = vec![0; reader.output_buffer_size()];
+    let header = reader.info();
+    let bpp = header.bytes_per_pixel();
+    let estimated_bytes = (header.width as usize)
+        .checked_mul(header.height as usize)
+        .and_then(|pixels| pixels.checked_mul(bpp));
+    if estimated_bytes.is_none_or(|n| n > MAX_DECODED_IMAGE_BYTES) {
+        warn!(
+            "[ClipboardDispatcher] {connection_id}: PNG dimensions {}x{} ({} bpp) exceed limit; dropping",
+            header.width, header.height, bpp
+        );
+        return;
+    }
+    let output_size = reader.output_buffer_size();
+    if output_size > MAX_DECODED_IMAGE_BYTES {
+        warn!(
+            "[ClipboardDispatcher] {connection_id}: PNG decoded size exceeds limit ({output_size} bytes); dropping"
+        );
+        return;
+    }
+    let mut buf = vec![0; output_size];
     let info = match reader.next_frame(&mut buf) {
         Ok(i) => i,
         Err(e) => {
@@ -509,10 +551,11 @@ fn apply_image_end(inner: &mut ClipboardInner, connection_id: &str) {
             return;
         }
     };
+    buf.truncate(info.buffer_size());
     let img = ClipboardImage {
         width: info.width as usize,
         height: info.height as usize,
-        bytes: std::borrow::Cow::Owned(buf[..info.buffer_size()].to_vec()),
+        bytes: std::borrow::Cow::Owned(buf),
     };
     if let Err(e) = inner.helper.set_image_to_clipboard(&img) {
         error!("[ClipboardDispatcher] {connection_id}: set_image_to_clipboard failed: {e}");
@@ -632,7 +675,6 @@ fn encode_image_messages(png_data: &[u8], width: usize, height: usize) -> Vec<Ve
 mod tests {
     use super::*;
     use desk_input_injection::error::InputError;
-    use desk_input_injection::model::host_control::DisplaySettings;
     use std::sync::Mutex as StdMutex;
 
     /// In-memory mock helper: lets tests inject clipboard reads and
@@ -675,16 +717,7 @@ mod tests {
     }
 
     impl HostControlHelper for MockHelper {
-        fn change_display_settings(&self, _: &DisplaySettings) -> Result<(), InputError> {
-            unimplemented!()
-        }
-        fn block_input(&self, _: bool) -> Result<(), InputError> {
-            unimplemented!()
-        }
         fn enable_private_screen(&self, _: &str, _: &str, _: bool) -> Result<(), InputError> {
-            unimplemented!()
-        }
-        fn control_monitor_power(&self, _: bool) -> Result<(), InputError> {
             unimplemented!()
         }
         fn set_text_to_clipboard(&mut self, text: &str) -> Result<(), InputError> {

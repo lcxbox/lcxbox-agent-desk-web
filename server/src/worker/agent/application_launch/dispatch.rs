@@ -58,16 +58,17 @@ fn journal_error(
 
 /// The caller supplies current worker authorization checks, never model verdicts.
 /// Preparation resolves the target independently and cannot launch an application.
-pub(crate) async fn dispatch<P, Prepare, Invoke>(
+pub(crate) async fn dispatch<P, AuthFut, Prepare, Invoke>(
     journal: &LaunchJournal,
     dispatch_id: &str,
     binding: &LaunchApprovalBinding,
     subject: &LaunchApprovalSubject,
-    mut check_authority: impl FnMut() -> Result<(), LaunchFailureReason>,
+    mut check_authority: impl FnMut() -> AuthFut,
     prepare: impl FnOnce() -> Prepare,
     invoke: impl FnOnce(P, String) -> Invoke,
 ) -> LaunchApplicationResult
 where
+    AuthFut: Future<Output = Result<(), LaunchFailureReason>>,
     Prepare: Future<Output = Result<(P, ResolvedApplicationIdentity), LaunchError>>,
     Invoke: Future<Output = LaunchApplicationResult>,
 {
@@ -105,7 +106,7 @@ where
         }
         _ => return receipt(binding, dispatch_id, LaunchOutcome::OutcomeUnknown, None),
     }
-    if let Err(reason) = check_authority() {
+    if let Err(reason) = check_authority().await {
         return match journal.cancel(dispatch_id, binding.digest()) {
             Ok(InvocationClaim::Cancelled) => receipt(
                 binding,
@@ -157,7 +158,7 @@ where
         }
         Ok(InvocationClaim::Invoke) => {}
     }
-    let result = match check_authority() {
+    let result = match check_authority().await {
         Ok(()) => invoke(prepared, dispatch_id.into()).await,
         Err(reason) => receipt(
             binding,
@@ -242,7 +243,7 @@ mod tests {
                 "dispatch",
                 &binding,
                 binding.subject(),
-                || Ok(()),
+                || async { Ok(()) },
                 || async { Ok(((), binding.identity().clone())) },
                 |(), id| {
                     calls.set(calls.get() + 1);
@@ -278,7 +279,7 @@ mod tests {
                 "dispatch",
                 &binding,
                 binding.subject(),
-                || {
+                || async {
                     if permitted {
                         Ok(())
                     } else {
@@ -315,10 +316,13 @@ mod tests {
             binding.subject(),
             || {
                 checks.set(checks.get() + 1);
-                if checks.get() == 1 {
-                    Ok(())
-                } else {
-                    Err(LaunchFailureReason::PermissionDenied)
+                let allowed = checks.get() == 1;
+                async move {
+                    if allowed {
+                        Ok(())
+                    } else {
+                        Err(LaunchFailureReason::PermissionDenied)
+                    }
                 }
             },
             || async { Ok(((), binding.identity().clone())) },

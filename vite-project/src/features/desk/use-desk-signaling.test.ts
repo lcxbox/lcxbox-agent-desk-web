@@ -628,4 +628,37 @@ describe("useDeskSignaling close code", () => {
         expect(close).toHaveBeenCalledTimes(1);
         expect(result.current.isConnected).toBe(false);
     });
+
+    it("ignores late onclose and onmessage events from a superseded socket", async () => {
+        const { result, rerender } = renderHook(
+            ({ enabled }: { enabled: boolean }) => useDeskSignaling({ enabled }),
+            { initialProps: { enabled: true } },
+        );
+        await act(async () => {
+            await new Promise((r) => setTimeout(r, 1));
+        });
+        const oldWs = StubWebSocket.instances[0];
+        const received: number[] = [];
+        act(() => {
+            result.current.subscribe((msg) => received.push(msg.signaling_type));
+        });
+
+        rerender({ enabled: false });
+        rerender({ enabled: true });
+        await act(async () => {
+            await new Promise((r) => setTimeout(r, 1));
+        });
+        const currentWs = StubWebSocket.instances[1];
+        expect(currentWs).toBeDefined();
+        expect(result.current.isConnected).toBe(true);
+
+        act(() => {
+            oldWs.onmessage?.({
+                data: JSON.stringify({ signaling_type: 777, signaling_data: null }),
+            } as any);
+            oldWs.onclose?.({ code: 1006 } as CloseEvent);
+        });
+        expect(received).toEqual([]);
+        expect(result.current.isConnected).toBe(true);
+    });
 });

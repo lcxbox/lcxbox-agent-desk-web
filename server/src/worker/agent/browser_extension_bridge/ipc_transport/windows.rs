@@ -125,7 +125,7 @@ fn create_pipe_instance(
 pub fn bind_default() -> std::io::Result<IpcListener> {
     let (endpoint, sid) = default_pipe_name_and_sid()?;
     let sddl = build_browser_pipe_sddl(&sid);
-    let current = create_pipe_instance(&endpoint, &sddl, false)?;
+    let current = create_pipe_instance(&endpoint, &sddl, true)?;
     Ok(IpcListener {
         endpoint,
         sddl,
@@ -136,7 +136,7 @@ pub fn bind_default() -> std::io::Result<IpcListener> {
 pub fn bind_endpoint(endpoint: &str) -> std::io::Result<IpcListener> {
     let (_, sid) = default_pipe_name_and_sid()?;
     let sddl = build_browser_pipe_sddl(&sid);
-    let current = create_pipe_instance(endpoint, &sddl, false)?;
+    let current = create_pipe_instance(endpoint, &sddl, true)?;
     Ok(IpcListener {
         endpoint: endpoint.to_owned(),
         sddl,
@@ -149,11 +149,61 @@ pub async fn connect_default() -> std::io::Result<IpcStream> {
     connect_endpoint(&endpoint).await
 }
 
+fn verify_server_identity(client: &NamedPipeClient) -> std::io::Result<()> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    let expected_sid = crate::daemon::pipe_security::query_current_process_user_sid()?;
+    let mut pid = 0u32;
+    unsafe { GetNamedPipeServerProcessId(HANDLE(client.as_raw_handle()), &mut pid) }.map_err(
+        |error| {
+            Error::new(
+                ErrorKind::PermissionDenied,
+                format!("pipe server pid: {error}"),
+            )
+        },
+    )?;
+    let handle =
+        unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.map_err(|error| {
+            Error::new(
+                ErrorKind::PermissionDenied,
+                format!("pipe server open: {error}"),
+            )
+        })?;
+    let _owned = unsafe { OwnedHandle::from_raw_handle(handle.0) };
+    let (sid, elevated) = crate::daemon::local_access_control_transport::windows_token_identity(
+        handle,
+    )
+    .map_err(|error| {
+        Error::new(
+            ErrorKind::PermissionDenied,
+            format!("pipe server identity: {error}"),
+        )
+    })?;
+    if elevated || sid == "S-1-5-18" || sid == expected_sid {
+        Ok(())
+    } else {
+        Err(Error::new(
+            ErrorKind::PermissionDenied,
+            "unexpected browser bridge pipe server identity",
+        ))
+    }
+}
+
 pub async fn connect_endpoint(endpoint: &str) -> std::io::Result<IpcStream> {
+    use windows::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
     let started = std::time::Instant::now();
     loop {
-        match ClientOptions::new().open(endpoint) {
-            Ok(client) => return Ok(IpcStream::Client(client)),
+        match ClientOptions::new()
+            .security_qos_flags(SECURITY_IDENTIFICATION.0)
+            .open(endpoint)
+        {
+            Ok(client) => {
+                verify_server_identity(&client)?;
+                return Ok(IpcStream::Client(client));
+            }
             Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => {
                 if started.elapsed() >= std::time::Duration::from_secs(3) {
                     return Err(Error::new(ErrorKind::TimedOut, "named pipe busy timeout"));

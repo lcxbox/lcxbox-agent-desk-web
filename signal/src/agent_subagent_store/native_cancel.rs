@@ -63,94 +63,114 @@ pub(crate) async fn cancel_native_actions_for_subject_on<
 ) -> Result<(), DbErr> {
     let now =
         sea_orm::prelude::DateTimeUtc::from_timestamp_millis(now_ms).ok_or_else(|| invalid())?;
-    let rows = work::Entity::find()
-        .filter(work::Column::ConversationId.eq(conversation))
-        .filter(work::Column::ActorId.eq(actor));
-    let rows = match services {
-        Services::Keep => rows.filter(work::Column::Id.not_in_subquery(
-            crate::agent_exec_store::running_command_work(conversation, true),
-        )),
-        Services::Stop => rows,
-    };
-    let rows = if device.is_empty() {
-        rows
-    } else {
-        rows.filter(work::Column::TargetDeviceId.eq(device))
-    };
-    let rows = rows
-        .filter(
-            sea_orm::Condition::any()
-                .add(work::Column::ResultJson.is_null())
-                .add(
-                    work::Column::Status
-                        .eq(crate::capability_grant_store::CAPABILITY_WORK_OUTCOME_UNKNOWN),
-                ),
-        )
-        .order_by_asc(work::Column::Id)
-        .limit(201)
-        .all(txn)
-        .await?;
-    if rows.len() > 200 {
-        return Err(invalid());
-    }
-    for row in rows {
-        if row.cancel_requested_at.is_some() {
-            continue;
-        }
-        let original = dispatch::Entity::find()
-            .filter(dispatch::Column::WorkId.eq(row.id))
-            .one(txn)
+    let mut last_work_id: i64 = 0;
+    loop {
+        let rows = work::Entity::find()
+            .filter(work::Column::ConversationId.eq(conversation))
+            .filter(work::Column::ActorId.eq(actor))
+            .filter(work::Column::Id.gt(last_work_id))
+            .filter(work::Column::CancelRequestedAt.is_null());
+        let rows = match services {
+            Services::Keep => rows.filter(work::Column::Id.not_in_subquery(
+                crate::agent_exec_store::running_command_work(conversation, true),
+            )),
+            Services::Stop => rows,
+        };
+        let rows = if device.is_empty() {
+            rows
+        } else {
+            rows.filter(work::Column::TargetDeviceId.eq(device))
+        };
+        let rows = rows
+            .filter(
+                sea_orm::Condition::any()
+                    .add(work::Column::ResultJson.is_null())
+                    .add(
+                        work::Column::Status
+                            .eq(crate::capability_grant_store::CAPABILITY_WORK_OUTCOME_UNKNOWN),
+                    ),
+            )
+            .order_by_asc(work::Column::Id)
+            .limit(200)
+            .all(txn)
             .await?;
-        if let Some(original) = original {
-            let payload: crate::capability_grant_store::CapabilityDispatchPayload =
-                serde_json::from_str(&original.payload_json).map_err(|_| invalid())?;
-            if payload.work_id != row.id || payload.call_id != row.action_request_id {
-                return Err(invalid());
-            }
-            if original.computer_binding_json.is_some() {
-                let key = format!("owner-stop:{operation}:{}", row.id);
-                crate::capability_grant_store::SignalCapabilityGrantStore::request_computer_execution_cancel_on(
-                    txn, &row.action_request_id, conversation, actor, &row.target_device_id,
-                    &key, "Owner stopped this task").await?;
+        let batch_len = rows.len();
+        if let Some(last) = rows.last() {
+            last_work_id = last.id;
+        }
+        for row in rows {
+            if row.cancel_requested_at.is_some() {
                 continue;
             }
+            let original = dispatch::Entity::find()
+                .filter(dispatch::Column::WorkId.eq(row.id))
+                .one(txn)
+                .await?;
+            if let Some(original) = original {
+                let payload: crate::capability_grant_store::CapabilityDispatchPayload =
+                    serde_json::from_str(&original.payload_json).map_err(|_| invalid())?;
+                if payload.work_id != row.id || payload.call_id != row.action_request_id {
+                    return Err(invalid());
+                }
+                if original.computer_binding_json.is_some() {
+                    let key = format!("owner-stop:{operation}:{}", row.id);
+                    crate::capability_grant_store::SignalCapabilityGrantStore::request_computer_execution_cancel_on(
+                        txn, &row.action_request_id, conversation, actor, &row.target_device_id,
+                        &key, "Owner stopped this task").await?;
+                    continue;
+                }
+            }
+            // Undispatched work and commands are fenced before their next send.
+            // Original command generations also receive a separate durable stop below.
+            let generation = row.execution_id.clone();
+            let mut active: work::ActiveModel = row.into();
+            active.cancel_requested_at = Set(Some(now));
+            active.cancel_requested_by = Set(Some(actor.to_owned()));
+            active.cancel_generation = Set(generation);
+            active.update(txn).await?;
         }
-        // Undispatched work and commands are fenced before their next send.
-        // Original command generations also receive a separate durable stop below.
-        let generation = row.execution_id.clone();
-        let mut active: work::ActiveModel = row.into();
-        active.cancel_requested_at = Set(Some(now));
-        active.cancel_requested_by = Set(Some(actor.to_owned()));
-        active.cancel_generation = Set(generation);
-        active.update(txn).await?;
-    }
-    let commands = command::Entity::find().filter(command::Column::ConversationId.eq(conversation));
-    let commands = match services {
-        Services::Keep => commands.filter(command::Column::ExecutionGeneration.not_in_subquery(
-            crate::agent_exec_store::running_commands(conversation, true),
-        )),
-        Services::Stop => commands,
-    };
-    let commands = commands
-        .filter(command::Column::Status.is_in(["dispatching", "running", "unknown"]))
-        .filter(command::Column::CancelRequestedAt.is_null())
-        .order_by_asc(command::Column::Id)
-        .limit(201)
-        .all(txn)
-        .await?;
-    if commands.len() > 200 {
-        return Err(invalid());
-    }
-    for row in commands {
-        if !desk_diagnose_core::subagent::valid_id(&row.execution_generation)
-            || !desk_diagnose_core::subagent::valid_id(&row.exec_request_id)
-        {
-            return Err(invalid());
+        if batch_len < 200 {
+            break;
         }
-        let mut active: command::ActiveModel = row.into();
-        active.cancel_requested_at = Set(Some(now));
-        active.cancel_requested_by = Set(Some(actor.to_owned()));
-        active.update(txn).await?;
+    }
+    let mut last_command_id: i64 = 0;
+    loop {
+        let commands = command::Entity::find()
+            .filter(command::Column::ConversationId.eq(conversation))
+            .filter(command::Column::Id.gt(last_command_id));
+        let commands = match services {
+            Services::Keep => {
+                commands.filter(command::Column::ExecutionGeneration.not_in_subquery(
+                    crate::agent_exec_store::running_commands(conversation, true),
+                ))
+            }
+            Services::Stop => commands,
+        };
+        let commands = commands
+            .filter(command::Column::Status.is_in(["dispatching", "running", "unknown"]))
+            .filter(command::Column::CancelRequestedAt.is_null())
+            .order_by_asc(command::Column::Id)
+            .limit(200)
+            .all(txn)
+            .await?;
+        let batch_len = commands.len();
+        if let Some(last) = commands.last() {
+            last_command_id = last.id;
+        }
+        for row in commands {
+            if !desk_diagnose_core::subagent::valid_id(&row.execution_generation)
+                || !desk_diagnose_core::subagent::valid_id(&row.exec_request_id)
+            {
+                return Err(invalid());
+            }
+            let mut active: command::ActiveModel = row.into();
+            active.cancel_requested_at = Set(Some(now));
+            active.cancel_requested_by = Set(Some(actor.to_owned()));
+            active.update(txn).await?;
+        }
+        if batch_len < 200 {
+            break;
+        }
     }
     Ok(())
 }

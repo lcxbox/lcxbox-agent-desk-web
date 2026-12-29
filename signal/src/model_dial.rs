@@ -824,7 +824,7 @@ impl SignalModelSeam {
                 }
                 transport_error(format!("model stream interrupted: {e}"))
             })?;
-            let events = decoder.push(&chunk).map_err(|_| {
+            let events = decoder.push(&chunk).map_err(|err| {
                 if let Some(observation) = observation {
                     observation.finish(
                         desk_diagnose_core::model_observability::RequestOutcome::Returned,
@@ -832,10 +832,26 @@ impl SignalModelSeam {
                         jiff::Timestamp::now().as_millisecond(),
                     );
                 }
-                transport_error("Invalid UTF-8 in the provider event")
+                match err {
+                    SseDecodeError::InvalidUtf8 => {
+                        transport_error("Invalid UTF-8 in the provider event")
+                    }
+                    SseDecodeError::EventTooLarge => {
+                        transport_error("Provider SSE event exceeded size limit")
+                    }
+                }
             })?;
             for data in events {
-                state.apply(&data, sink);
+                if let Err(msg) = state.apply(&data, sink) {
+                    if let Some(observation) = observation {
+                        observation.finish(
+                            desk_diagnose_core::model_observability::RequestOutcome::Returned,
+                            desk_diagnose_core::model_observability::OutputOutcome::InvalidProtocol,
+                            jiff::Timestamp::now().as_millisecond(),
+                        );
+                    }
+                    return Err(transport_error(msg));
+                }
                 if state.content_observed()
                     && let Some(observation) = observation
                 {
@@ -1301,32 +1317,54 @@ impl ModelSeam for SignalModelSeam {
 
 // ============================ SSE stream framing ============================
 
-/// Incremental Server-Sent Events framer. SSE separates events with a blank line;
-/// an event's payload is the concatenation of its `data:` field lines (joined by
-/// `\n`). Buffers raw bytes across chunk boundaries so a multi-byte UTF-8 sequence
-/// split mid-character is never decoded until its event completes.
+const MAX_SSE_EVENT_BYTES: usize = 1024 * 1024;
+const MAX_TOOL_CALL_INDEX: usize = 256;
+const MAX_TOOL_CALLS_PER_TURN: usize = 128;
+const MAX_TOOL_CALL_ARGS_BYTES_PER_TURN: usize = 2 * 1024 * 1024;
+const MAX_TURN_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SseDecodeError {
+    InvalidUtf8,
+    EventTooLarge,
+}
+
+/// Incremental Server-Sent Events framer with bounded event buffering and an
+/// incremental scan cursor so large streams stay O(N).
 struct SseDecoder {
     buf: Vec<u8>,
+    scan_pos: usize,
 }
 
 impl SseDecoder {
     fn new() -> Self {
-        Self { buf: Vec::new() }
+        Self {
+            buf: Vec::new(),
+            scan_pos: 0,
+        }
     }
 
     /// Append a raw chunk and return the `data` payload of every event that is now
     /// complete. `\r` bytes (CRLF line endings) are dropped so event boundaries are
-    /// uniformly `\n\n`; a `\r` never appears literally inside SSE JSON data (it is
-    /// escaped as `\r`).
-    fn push(&mut self, bytes: &[u8]) -> Result<Vec<String>, std::str::Utf8Error> {
-        self.buf
-            .extend(bytes.iter().copied().filter(|&b| b != b'\r'));
+    /// uniformly `\n\n`.
+    fn push(&mut self, bytes: &[u8]) -> Result<Vec<String>, SseDecodeError> {
         let mut events = Vec::new();
-        while let Some(end) = find_subslice(&self.buf, b"\n\n") {
-            let event: Vec<u8> = self.buf.drain(..end + 2).collect();
-            let text = std::str::from_utf8(&event[..event.len() - 2])?;
-            if let Some(data) = event_data(text) {
-                events.push(data);
+        for &b in bytes {
+            if b == b'\r' {
+                continue;
+            }
+            self.buf.push(b);
+            if b == b'\n' && self.buf.len() >= 2 && self.buf[self.buf.len() - 2] == b'\n' {
+                let end = self.buf.len() - 2;
+                let text = std::str::from_utf8(&self.buf[..end])
+                    .map_err(|_| SseDecodeError::InvalidUtf8)?;
+                if let Some(data) = event_data(text) {
+                    events.push(data);
+                }
+                self.buf.clear();
+                self.scan_pos = 0;
+            } else if self.buf.len() > MAX_SSE_EVENT_BYTES {
+                return Err(SseDecodeError::EventTooLarge);
             }
         }
         Ok(events)
@@ -1352,11 +1390,6 @@ fn event_data(event: &str) -> Option<String> {
         }
     }
     data
-}
-
-/// First index of `needle` within `hay`, or `None`.
-fn find_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    hay.windows(needle.len()).position(|w| w == needle)
 }
 
 /// Short message from a provider error object (`{ "message": ... }`), falling back
@@ -1410,11 +1443,17 @@ impl StreamState {
     }
 
     /// Apply one event payload, forwarding text and reasoning deltas directly to `sink`.
-    fn apply(&mut self, data: &str, sink: &mut dyn TurnSink) {
+    fn apply(&mut self, data: &str, sink: &mut dyn TurnSink) -> Result<(), String> {
         match self {
-            Self::Responses(s) => s.apply(data, sink),
+            Self::Responses(s) => {
+                s.apply(data, sink);
+                Ok(())
+            }
             StreamState::OpenAi(s) => s.apply(data, sink),
-            StreamState::Anthropic(s) => s.apply(data, sink),
+            StreamState::Anthropic(s) => {
+                s.apply(data, sink);
+                Ok(())
+            }
         }
     }
 
@@ -1665,7 +1704,9 @@ struct OpenAiStreamState {
     text: String,
     finish_reason: Option<String>,
     usage: Option<Value>,
-    tool_calls: Vec<ToolCallBuilder>,
+    tool_calls: std::collections::BTreeMap<usize, ToolCallBuilder>,
+    tool_args_bytes: usize,
+    total_output_bytes: usize,
     error: Option<String>,
     source_context_key: Option<SourceContextKey>,
     reasoning_content: String,
@@ -1682,17 +1723,17 @@ struct ToolCallBuilder {
 impl OpenAiStreamState {
     /// Apply one SSE `data` payload, streaming text and reasoning deltas to `sink`.
     /// The `[DONE]` sentinel and keep-alive / unparseable payloads are ignored.
-    fn apply(&mut self, data: &str, sink: &mut dyn TurnSink) {
+    fn apply(&mut self, data: &str, sink: &mut dyn TurnSink) -> Result<(), String> {
         let data = data.trim();
         if data.is_empty() || data == "[DONE]" {
-            return;
+            return Ok(());
         }
         let Ok(v) = serde_json::from_str::<Value>(data) else {
-            return;
+            return Ok(());
         };
         if let Some(err) = v.get("error") {
             self.error = Some(error_message(err));
-            return;
+            return Ok(());
         }
         if let Some(u) = v.get("usage")
             && !u.is_null()
@@ -1704,13 +1745,13 @@ impl OpenAiStreamState {
             .and_then(Value::as_array)
             .and_then(|c| c.first())
         else {
-            return;
+            return Ok(());
         };
         if let Some(fr) = choice.get("finish_reason").and_then(|f| f.as_str()) {
             self.finish_reason = Some(fr.to_string());
         }
         let Some(delta) = choice.get("delta") else {
-            return;
+            return Ok(());
         };
         let reasoning = delta
             .get("reasoning_content")
@@ -1723,6 +1764,10 @@ impl OpenAiStreamState {
                     .filter(|s| !s.is_empty())
             });
         if let Some(reasoning) = reasoning {
+            self.total_output_bytes = self.total_output_bytes.saturating_add(reasoning.len());
+            if self.total_output_bytes > MAX_TURN_OUTPUT_BYTES {
+                return Err("Provider turn output exceeded size limit".to_string());
+            }
             self.content_observed = true;
             self.reasoning_observed = true;
             self.reasoning_content.push_str(reasoning);
@@ -1730,25 +1775,34 @@ impl OpenAiStreamState {
         }
         if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
             for call in calls {
-                self.accumulate_tool_call(call);
+                self.accumulate_tool_call(call)?;
             }
         }
         if let Some(text) = delta.get("content").and_then(Value::as_str)
             && !text.is_empty()
         {
+            self.total_output_bytes = self.total_output_bytes.saturating_add(text.len());
+            if self.total_output_bytes > MAX_TURN_OUTPUT_BYTES {
+                return Err("Provider turn output exceeded size limit".to_string());
+            }
             self.text.push_str(text);
             self.content_observed = true;
             sink.on_text_delta(text);
         }
+        Ok(())
     }
 
-    fn accumulate_tool_call(&mut self, call: &Value) {
-        let index = call["index"].as_u64().unwrap_or(0) as usize;
-        if index >= self.tool_calls.len() {
-            self.tool_calls
-                .resize_with(index + 1, ToolCallBuilder::default);
+    fn accumulate_tool_call(&mut self, call: &Value) -> Result<(), String> {
+        let raw_index = call["index"].as_u64().unwrap_or(0);
+        if raw_index > MAX_TOOL_CALL_INDEX as u64 {
+            return Err("Provider tool_calls index exceeded limit".to_string());
         }
-        let builder = &mut self.tool_calls[index];
+        let index = raw_index as usize;
+        if !self.tool_calls.contains_key(&index) && self.tool_calls.len() >= MAX_TOOL_CALLS_PER_TURN
+        {
+            return Err("Provider tool_calls count exceeded limit".to_string());
+        }
+        let builder = self.tool_calls.entry(index).or_default();
         if let Some(id) = call["id"].as_str()
             && !id.is_empty()
         {
@@ -1760,16 +1814,24 @@ impl OpenAiStreamState {
             builder.name = name.to_string();
         }
         if let Some(arguments) = call["function"]["arguments"].as_str() {
+            self.tool_args_bytes = self.tool_args_bytes.saturating_add(arguments.len());
+            self.total_output_bytes = self.total_output_bytes.saturating_add(arguments.len());
+            if self.tool_args_bytes > MAX_TOOL_CALL_ARGS_BYTES_PER_TURN
+                || self.total_output_bytes > MAX_TURN_OUTPUT_BYTES
+            {
+                return Err("Provider tool_calls arguments exceeded size limit".to_string());
+            }
             self.content_observed |= !arguments.is_empty();
             builder.arguments.push_str(arguments);
         }
+        Ok(())
     }
 
     fn into_turn(self) -> ModelTurn {
         let stop_reason = openai_stop_reason(self.finish_reason.as_deref());
         let tool_calls: Vec<_> = self
             .tool_calls
-            .into_iter()
+            .into_values()
             .map(|call| ToolCall {
                 id: call.id,
                 name: call.name,
@@ -3859,7 +3921,9 @@ mod tests {
             r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"system_read_info","arguments":"{}"}},{"index":1,"id":"call_1","type":"function","function":{"name":"system_read_info","arguments":"{}"}}]}}]}"#,
             r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
         ] {
-            stream.apply(payload, &mut desk_diagnose_core::seam::NullTurnSink);
+            stream
+                .apply(payload, &mut desk_diagnose_core::seam::NullTurnSink)
+                .unwrap();
         }
         let mut turn = stream.into_turn();
         normalize_model_turn(&mut turn, &request);
@@ -4234,7 +4298,7 @@ mod tests {
             r#"{"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":30}}}"#,
             "[DONE]",
         ] {
-            s.apply(payload, &mut CaptureText(&mut deltas));
+            s.apply(payload, &mut CaptureText(&mut deltas)).unwrap();
             assert!(s.error.is_none());
         }
         let turn = s.into_turn();
@@ -4255,7 +4319,8 @@ mod tests {
             r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"ps aux\"}"}}]}}]}"#,
             r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
         ] {
-            s.apply(payload, &mut desk_diagnose_core::seam::NullTurnSink);
+            s.apply(payload, &mut desk_diagnose_core::seam::NullTurnSink)
+                .unwrap();
         }
         let turn = s.into_turn();
         assert_eq!(turn.stop_reason, StopReason::ToolUse);
@@ -4273,7 +4338,8 @@ mod tests {
         s.apply(
             r#"{"error":{"message":"rate limit"}}"#,
             &mut desk_diagnose_core::seam::NullTurnSink,
-        );
+        )
+        .unwrap();
         assert_eq!(s.error.as_deref(), Some("rate limit"));
     }
 
@@ -4354,7 +4420,7 @@ mod tests {
             )),
             ..Default::default()
         };
-        openai.apply(r#"{"choices":[{"delta":{"reasoning_content":"visible thought","content":"answer"},"finish_reason":"stop"}]}"#, &mut desk_diagnose_core::seam::NullTurnSink);
+        openai.apply(r#"{"choices":[{"delta":{"reasoning_content":"visible thought","content":"answer"},"finish_reason":"stop"}]}"#, &mut desk_diagnose_core::seam::NullTurnSink).unwrap();
         let turn = openai.into_turn();
         assert_eq!(
             turn.provider_meta.display_reasoning.as_deref(),
@@ -4396,7 +4462,7 @@ mod tests {
             )),
             ..Default::default()
         };
-        scan.apply(&json!({"choices":[{"delta":{"reasoning_content":reasoning,"content":"answer"},"finish_reason":"stop"}]}).to_string(), &mut desk_diagnose_core::seam::NullTurnSink);
+        scan.apply(&json!({"choices":[{"delta":{"reasoning_content":reasoning,"content":"answer"},"finish_reason":"stop"}]}).to_string(), &mut desk_diagnose_core::seam::NullTurnSink).unwrap();
         let turn = scan.into_turn();
         assert!(turn.provider_meta.display_reasoning.as_ref().unwrap().len() < reasoning.len());
         assert_eq!(
@@ -4433,7 +4499,9 @@ mod tests {
             r#"{"choices":[{"delta":{"reasoning_content":"step "}}]}"#,
             r#"{"choices":[{"delta":{"reasoning_content":"two","tool_calls":[{"index":0,"id":"call_1","function":{"name":"system_read_info","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#,
         ] {
-            openai.apply(payload, &mut desk_diagnose_core::seam::NullTurnSink);
+            openai
+                .apply(payload, &mut desk_diagnose_core::seam::NullTurnSink)
+                .unwrap();
         }
         let turn = openai.into_turn();
         let Some(ReplayDisposition::Present { envelope }) = turn.provider_meta.replay else {
@@ -5662,10 +5730,12 @@ mod tests {
 
         let mut oa_empty = OpenAiStreamState::default();
         let mut c_empty = Capture(String::new());
-        oa_empty.apply(
-            r#"{"choices":[{"delta":{"reasoning_content":"","reasoning":""},"finish_reason":"stop"}]}"#,
-            &mut c_empty,
-        );
+        oa_empty
+            .apply(
+                r#"{"choices":[{"delta":{"reasoning_content":"","reasoning":""},"finish_reason":"stop"}]}"#,
+                &mut c_empty,
+            )
+            .unwrap();
         let t_empty = oa_empty.into_turn();
         assert!(!t_empty.provider_meta.reasoning_observed);
         assert!(c_empty.0.is_empty());
@@ -5675,11 +5745,13 @@ mod tests {
         oa.apply(
             r#"{"choices":[{"delta":{"reasoning_content":"","reasoning":"alt"}}]}"#,
             &mut coa,
-        );
+        )
+        .unwrap();
         oa.apply(
             r#"{"choices":[{"delta":{"reasoning_content":"pri","reasoning":"ignored"},"finish_reason":"stop"}]}"#,
             &mut coa,
-        );
+        )
+        .unwrap();
         let toa = oa.into_turn();
         assert_eq!(coa.0, "altpri");
         assert_eq!(
@@ -5746,5 +5818,46 @@ mod tests {
             mt.provider_meta.display_reasoning.as_deref(),
             Some("one\ntwo")
         );
+    }
+
+    #[test]
+    fn openai_stream_state_and_sse_decoder_reject_dos_payloads() {
+        let mut sink = desk_diagnose_core::seam::NullTurnSink;
+        // Malicious tool_calls[].index values must be rejected instead of panicking or OOMing.
+        for bad_index in [u64::MAX, 1_000_000_000, (MAX_TOOL_CALL_INDEX + 1) as u64] {
+            let mut state = OpenAiStreamState::default();
+            let payload = format!(
+                r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":{bad_index},"id":"c1","function":{{"name":"f","arguments":"{{}}"}}}}]}}}}]}}"#
+            );
+            assert!(
+                state.apply(&payload, &mut sink).is_err(),
+                "index {bad_index} must be rejected"
+            );
+        }
+
+        // Oversized aggregate text output must be rejected.
+        let mut state = OpenAiStreamState::default();
+        let big = "a".repeat(MAX_TURN_OUTPUT_BYTES / 2 + 1);
+        let payload = format!(r#"{{"choices":[{{"delta":{{"content":"{big}"}}}}]}}"#);
+        state.apply(&payload, &mut sink).unwrap();
+        assert!(state.apply(&payload, &mut sink).is_err());
+
+        // Oversized SSE event without `\n\n` delimiter must be rejected.
+        let mut dec = SseDecoder::new();
+        let oversized = vec![b'x'; MAX_SSE_EVENT_BYTES + 1];
+        assert_eq!(dec.push(&oversized), Err(SseDecodeError::EventTooLarge));
+
+        // Incremental delimiter split across chunks still parses cleanly.
+        let mut dec = SseDecoder::new();
+        assert_eq!(dec.push(b"data: hello\n").unwrap(), Vec::<String>::new());
+        assert_eq!(dec.push(b"\n").unwrap(), vec!["hello".to_string()]);
+
+        // A single >1 MiB chunk containing many small valid events must succeed.
+        let mut dec = SseDecoder::new();
+        let small_event = b"data: ok\n\n";
+        let multi = small_event.repeat((MAX_SSE_EVENT_BYTES / small_event.len()) + 10);
+        assert!(multi.len() > MAX_SSE_EVENT_BYTES);
+        let parsed = dec.push(&multi).unwrap();
+        assert_eq!(parsed.len(), (MAX_SSE_EVENT_BYTES / small_event.len()) + 10);
     }
 }

@@ -492,15 +492,9 @@ async fn handle_client_message(
                     if let Some(override_data) = state.tauri_is_admin.as_ref() {
                         *override_data.lock().unwrap() = is_admin;
                     }
-                    // Replay any pending approvals that arrived before this client connected.
+                    // Replay pending approvals only to this newly connected Tauri session.
                     for replay in state.hub.replay_messages_for_tauri() {
-                        if let Ok(_json) = serde_json::to_string(&replay) {
-                            // We don't have direct session access here; the broadcast
-                            // path will deliver to this client (since it subscribed).
-                            // Pump it through the hub's broadcast so all current Tauri
-                            // clients see consistent state.
-                            let _ = state.hub.send_command(replay);
-                        }
+                        let _ = session_tx.send(replay);
                     }
                     let _ = session_tx.send(HostControlMessage::HostAccessSnapshot {
                         snapshot: state.hub.host_activity().snapshot(),

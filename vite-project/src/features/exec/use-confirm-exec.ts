@@ -346,6 +346,7 @@ export function useConfirmExec({
                 }));
                 const client = new ExecPtyClient({
                     onPhase: (phase, message, code) => {
+                        if (ptyClients.current.get(rowIndex) !== client) return;
                         const displayMessage = isClientVersionErrorCode(code)
                             ? clientVersionErrorMessage(i18n.t.bind(i18n), code, message)
                             : message;
@@ -376,10 +377,16 @@ export function useConfirmExec({
                         });
                     },
                     onOpened: (binding) => {
+                        if (ptyClients.current.get(rowIndex) !== client) {
+                            client.dispose();
+                            return;
+                        }
                         generationToRow.current[binding.execution_generation] = rowIndex;
                     },
                     onClosed: () => {
-                        ptyClients.current.delete(rowIndex);
+                        if (ptyClients.current.get(rowIndex) === client) {
+                            ptyClients.current.delete(rowIndex);
+                        }
                     },
                 });
                 ptyClients.current.set(rowIndex, client);
@@ -389,9 +396,17 @@ export function useConfirmExec({
                         execRequestId: entry.execRequestId,
                         deviceId,
                     })
-                    .then((carrierId) => sendApproval(carrierId))
+                    .then((carrierId) => {
+                        if (ptyClients.current.get(rowIndex) !== client) {
+                            client.dispose();
+                            return;
+                        }
+                        sendApproval(carrierId);
+                    })
                     .catch(() => {
-                        ptyClients.current.delete(rowIndex);
+                        if (ptyClients.current.get(rowIndex) === client) {
+                            ptyClients.current.delete(rowIndex);
+                        }
                     });
                 return;
             }
@@ -572,6 +587,8 @@ export function useConfirmExec({
                 if (rowIndex === undefined) return;
                 const recorded = terminalOutcomeFromStateReport(payload);
                 if (recorded) {
+                    ptyClients.current.get(rowIndex)?.dispose();
+                    ptyClients.current.delete(rowIndex);
                     for (const [execId, row] of Object.entries(execIdToRow.current)) {
                         if (row === rowIndex) delete execIdToRow.current[execId];
                     }
@@ -588,6 +605,8 @@ export function useConfirmExec({
                     // spawn failed. Say so rather than waiting for a result that is
                     // never coming.
                     if (isSettled(payload.state) && payload.state !== 'terminal') {
+                        ptyClients.current.get(rowIndex)?.dispose();
+                        ptyClients.current.delete(rowIndex);
                         return {
                             ...prev,
                             [rowIndex]: {

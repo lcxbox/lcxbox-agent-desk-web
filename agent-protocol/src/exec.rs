@@ -759,7 +759,6 @@ pub struct ExecPlanDraft {
     pub io_mode: ExecIoMode,
     /// The classification basis. This is not part of `fingerprint`; callers
     /// reject drift by comparing the complete draft.
-    #[serde(default)]
     pub execution_basis: ExecExecutionBasis,
     /// Identifier of the whitelist template this was rendered from.
     pub template_id: String,
@@ -1616,28 +1615,13 @@ mod tests {
     }
 
     #[test]
-    fn legacy_json_defaults_execution_basis_to_template() {
+    fn draft_without_execution_basis_is_rejected() {
         let mut draft_value = serde_json::to_value(sample_draft()).expect("encode draft");
         draft_value
             .as_object_mut()
             .expect("draft object")
             .remove("execution_basis");
-        let draft: ExecPlanDraft = serde_json::from_value(draft_value).expect("decode draft");
-        assert_eq!(draft.execution_basis, ExecExecutionBasis::Template);
-
-        let plan = ExecPlan::from_draft(
-            ExecRequestId("exec_legacy".into()),
-            "gen_legacy",
-            ApprovalId("approval_legacy".into()),
-            sample_draft(),
-        );
-        let mut plan_value = serde_json::to_value(plan).expect("encode plan");
-        plan_value
-            .as_object_mut()
-            .expect("plan object")
-            .remove("execution_basis");
-        let plan: ExecPlan = serde_json::from_value(plan_value).expect("decode plan");
-        assert_eq!(plan.execution_basis, ExecExecutionBasis::Template);
+        assert!(serde_json::from_value::<ExecPlanDraft>(draft_value).is_err());
     }
 
     #[test]

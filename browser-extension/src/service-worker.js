@@ -217,8 +217,13 @@ export async function findExistingTabForTarget(targetUrl, queryTimeoutMs = TAB_Q
         // navigation target avoids duplicate tabs after the host conservatively
         // records an earlier open as OutcomeUnknown. Host permission for the
         // exact origin is checked before this function.
+        // Chrome match patterns forbid explicit port numbers, so query by
+        // scheme+hostname (preserving IPv6 brackets) and enforce the exact
+        // origin including port with `navigationUrlWithoutFragment` below.
+        const hostname = target.hostname;
+        const matchPattern = `${target.protocol}//${hostname}/*`;
         tabs = await withTimeout(
-            chrome.tabs.query({ url: `${target.origin}/*` }),
+            chrome.tabs.query({ url: matchPattern }),
             queryTimeoutMs,
             "tab_query_timeout"
         );

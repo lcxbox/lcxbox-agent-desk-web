@@ -318,7 +318,8 @@ pub(crate) fn apply_action(
             let check = budget.verify(sample, tokio::time::sleep).await?;
             Ok(AppliedUiAction { check: Some(check) })
         })
-    })?
+    })
+    .map_err(|(error, _)| error)?
 }
 
 fn toggle_satisfied(action: &UiSemanticAction, states: &[u32]) -> Result<bool> {

@@ -1095,107 +1095,137 @@ async fn reclaim_unpinned_stubs_pass_on<C: ConnectionTrait>(
     let mut cleared = 0_u64;
     let mut unpinned_removed_mem = 0_u64;
 
-    let stub_memories = memory::Entity::find()
-        .filter(memory::Column::ActorId.eq(actor))
-        .filter(memory::Column::Body.eq(""))
-        .order_by_asc(memory::Column::Id)
-        .limit(maximum)
-        .all(db)
-        .await?;
-    for row in stub_memories {
-        if overflow.as_ref().is_some_and(|o| o.is_empty()) {
+    const MAX_SCAN_BATCHES: usize = 4;
+    let mut after_mem_id = 0_i64;
+    for _ in 0..MAX_SCAN_BATCHES {
+        if overflow.as_ref().is_some_and(|o| o.is_empty()) || unpinned_removed_mem >= maximum {
             break;
         }
-        let sources = source::Entity::find()
-            .filter(source::Column::ActorId.eq(actor))
-            .filter(source::Column::MemoryId.eq(&row.memory_id))
-            .order_by_asc(source::Column::Id)
+        let stub_memories = memory::Entity::find()
+            .filter(memory::Column::ActorId.eq(actor))
+            .filter(memory::Column::Body.eq(""))
+            .filter(memory::Column::Id.gt(after_mem_id))
+            .order_by_asc(memory::Column::Id)
+            .limit(maximum)
             .all(db)
             .await?;
-        let env = PinEnv {
-            actor,
-            now,
-            has_projection,
-            session_liveness,
-        };
-        let pinned = is_pinned_on(db, &env, ext_refs, &row.memory_id, None, &sources).await?;
-        if pinned {
-            continue;
+        let batch_full = stub_memories.len() as u64 == maximum;
+        if stub_memories.is_empty() {
+            break;
         }
-        let mode = if row.status == "forgotten" {
-            EvictMode::Forgotten
-        } else {
-            EvictMode::IdleOrLru
-        };
-        let delta = reclaim_memory_on(
-            db,
-            actor,
-            row,
-            mode,
-            now,
-            has_projection,
-            ext_refs,
-            session_liveness,
-        )
-        .await?;
-        if delta != FactQuotaDelta::default() {
-            cleared += 1;
-            unpinned_removed_mem += 1;
-            refund = refund.checked_add(delta)?;
-            if let Some(o) = overflow.as_deref_mut() {
-                apply_refund_to_overflow(o, delta);
+        for row in stub_memories {
+            after_mem_id = row.id;
+            if overflow.as_ref().is_some_and(|o| o.is_empty()) {
+                break;
             }
+            let sources = source::Entity::find()
+                .filter(source::Column::ActorId.eq(actor))
+                .filter(source::Column::MemoryId.eq(&row.memory_id))
+                .order_by_asc(source::Column::Id)
+                .all(db)
+                .await?;
+            let env = PinEnv {
+                actor,
+                now,
+                has_projection,
+                session_liveness,
+            };
+            let pinned = is_pinned_on(db, &env, ext_refs, &row.memory_id, None, &sources).await?;
+            if pinned {
+                continue;
+            }
+            let mode = if row.status == "forgotten" {
+                EvictMode::Forgotten
+            } else {
+                EvictMode::IdleOrLru
+            };
+            let delta = reclaim_memory_on(
+                db,
+                actor,
+                row,
+                mode,
+                now,
+                has_projection,
+                ext_refs,
+                session_liveness,
+            )
+            .await?;
+            if delta != FactQuotaDelta::default() {
+                cleared += 1;
+                unpinned_removed_mem += 1;
+                refund = refund.checked_add(delta)?;
+                if let Some(o) = overflow.as_deref_mut() {
+                    apply_refund_to_overflow(o, delta);
+                }
+            }
+        }
+        if !batch_full {
+            break;
         }
     }
 
-    let stub_revs = find_stub_expired_old_revisions_on(db, actor, now, maximum).await?;
     let mut unpinned_removed_rev = 0_u64;
-    for rev in stub_revs {
-        if overflow.as_ref().is_some_and(|o| o.is_empty()) {
+    let mut rev_cursor: Option<(i64, i64)> = None;
+    for _ in 0..MAX_SCAN_BATCHES {
+        if overflow.as_ref().is_some_and(|o| o.is_empty()) || unpinned_removed_rev >= maximum {
             break;
         }
-        let sources = source::Entity::find()
-            .filter(source::Column::ActorId.eq(actor))
-            .filter(source::Column::MemoryId.eq(&rev.memory_id))
-            .filter(source::Column::MemoryRevision.eq(rev.revision))
-            .all(db)
-            .await?;
-        let env = PinEnv {
-            actor,
-            now,
-            has_projection,
-            session_liveness,
-        };
-        let pinned = is_pinned_on(
-            db,
-            &env,
-            ext_refs,
-            &rev.memory_id,
-            Some(rev.revision),
-            &sources,
-        )
-        .await?;
-        if pinned {
-            continue;
+        let (stub_revs, next_cursor) =
+            find_stub_expired_old_revisions_page_on(db, actor, now, maximum, rev_cursor).await?;
+        if stub_revs.is_empty() {
+            break;
         }
-        let delta = reclaim_revision_on(
-            db,
-            actor,
-            rev,
-            now,
-            has_projection,
-            ext_refs,
-            session_liveness,
-        )
-        .await?;
-        if delta != FactQuotaDelta::default() {
-            cleared += 1;
-            unpinned_removed_rev += 1;
-            refund = refund.checked_add(delta)?;
-            if let Some(o) = overflow.as_deref_mut() {
-                apply_refund_to_overflow(o, delta);
+        for rev in stub_revs {
+            if overflow.as_ref().is_some_and(|o| o.is_empty()) {
+                break;
+            }
+            let sources = source::Entity::find()
+                .filter(source::Column::ActorId.eq(actor))
+                .filter(source::Column::MemoryId.eq(&rev.memory_id))
+                .filter(source::Column::MemoryRevision.eq(rev.revision))
+                .all(db)
+                .await?;
+            let env = PinEnv {
+                actor,
+                now,
+                has_projection,
+                session_liveness,
+            };
+            let pinned = is_pinned_on(
+                db,
+                &env,
+                ext_refs,
+                &rev.memory_id,
+                Some(rev.revision),
+                &sources,
+            )
+            .await?;
+            if pinned {
+                continue;
+            }
+            let delta = reclaim_revision_on(
+                db,
+                actor,
+                rev,
+                now,
+                has_projection,
+                ext_refs,
+                session_liveness,
+            )
+            .await?;
+            if delta != FactQuotaDelta::default() {
+                cleared += 1;
+                unpinned_removed_rev += 1;
+                refund = refund.checked_add(delta)?;
+                if let Some(o) = overflow.as_deref_mut() {
+                    apply_refund_to_overflow(o, delta);
+                }
             }
         }
+        let Some(next) = next_cursor else {
+            break;
+        };
+        rev_cursor = Some(next);
     }
 
     // Only indicate `has_more` when we actually made full-batch progress on unpinned stubs,
@@ -1210,16 +1240,18 @@ async fn find_expired_old_revisions_on<C: ConnectionTrait>(
     now: i64,
     limit: u64,
 ) -> Result<Vec<revision::Model>, AgentStoreError> {
-    find_expired_revisions_filtered_on(db, actor, now, limit, false).await
+    let (rows, _) = find_expired_revisions_filtered_on(db, actor, now, limit, false, None).await?;
+    Ok(rows)
 }
 
-async fn find_stub_expired_old_revisions_on<C: ConnectionTrait>(
+async fn find_stub_expired_old_revisions_page_on<C: ConnectionTrait>(
     db: &C,
     actor: &str,
     now: i64,
     limit: u64,
-) -> Result<Vec<revision::Model>, AgentStoreError> {
-    find_expired_revisions_filtered_on(db, actor, now, limit, true).await
+    cursor: Option<(i64, i64)>,
+) -> Result<(Vec<revision::Model>, Option<(i64, i64)>), AgentStoreError> {
+    find_expired_revisions_filtered_on(db, actor, now, limit, true, cursor).await
 }
 
 async fn find_expired_revisions_filtered_on<C: ConnectionTrait>(
@@ -1228,9 +1260,10 @@ async fn find_expired_revisions_filtered_on<C: ConnectionTrait>(
     now: i64,
     limit: u64,
     empty_body: bool,
-) -> Result<Vec<revision::Model>, AgentStoreError> {
+    cursor: Option<(i64, i64)>,
+) -> Result<(Vec<revision::Model>, Option<(i64, i64)>), AgentStoreError> {
     let over_batch = limit.saturating_mul(2);
-    let rows = revision::Entity::find()
+    let mut select = revision::Entity::find()
         .filter(revision::Column::ActorId.eq(actor))
         .filter(revision::Column::ExpiresAtMs.is_not_null())
         .filter(revision::Column::ExpiresAtMs.lte(now))
@@ -1238,15 +1271,29 @@ async fn find_expired_revisions_filtered_on<C: ConnectionTrait>(
             revision::Column::Body.eq("")
         } else {
             revision::Column::Body.ne("")
-        })
+        });
+    if let Some((last_exp, last_id)) = cursor {
+        select = select.filter(
+            sea_orm::Condition::any()
+                .add(revision::Column::ExpiresAtMs.gt(last_exp))
+                .add(
+                    sea_orm::Condition::all()
+                        .add(revision::Column::ExpiresAtMs.eq(last_exp))
+                        .add(revision::Column::Id.gt(last_id)),
+                ),
+        );
+    }
+    let rows = select
         .order_by_asc(revision::Column::ExpiresAtMs)
         .order_by_asc(revision::Column::Id)
         .limit(over_batch)
         .all(db)
         .await?;
     if rows.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), None));
     }
+    let batch_full = rows.len() as u64 == over_batch;
+    let last_scanned_cursor = rows.last().and_then(|r| Some((r.expires_at_ms?, r.id)));
     let mem_ids: BTreeSet<String> = rows.iter().map(|r| r.memory_id.clone()).collect();
     let heads: BTreeMap<String, i64> = memory::Entity::find()
         .select_only()
@@ -1259,15 +1306,27 @@ async fn find_expired_revisions_filtered_on<C: ConnectionTrait>(
         .await?
         .into_iter()
         .collect();
-    Ok(rows
+    let mut filtered: Vec<revision::Model> = rows
         .into_iter()
         .filter(|r| {
             heads
                 .get(&r.memory_id)
                 .is_none_or(|head_rev| r.revision < *head_rev)
         })
-        .take(limit as usize)
-        .collect())
+        .take(limit as usize + 1)
+        .collect();
+    let has_more_filtered = filtered.len() > limit as usize;
+    if has_more_filtered {
+        filtered.truncate(limit as usize);
+    }
+    let next_cursor = if has_more_filtered {
+        filtered.last().and_then(|r| Some((r.expires_at_ms?, r.id)))
+    } else if batch_full {
+        last_scanned_cursor
+    } else {
+        None
+    };
+    Ok((filtered, next_cursor))
 }
 
 async fn find_idle_active_memories_on<C: ConnectionTrait>(
