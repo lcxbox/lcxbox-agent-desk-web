@@ -240,6 +240,11 @@ export const router = createBrowserRouter([
                         lazy: async () => ({ Component: (await import('@/features/settings/web-search-settings')).WebSearchSettings }),
                     },
                     {
+                        path: 'speech-gateway',
+                        handle: crumbs({ titleKey: 'pages.speechGateway.title' }),
+                        lazy: async () => ({ Component: (await import('@/features/settings/speech-gateway-settings')).SpeechGatewaySettings }),
+                    },
+                    {
                         path: 'issue-connections',
                         handle: crumbs({ titleKey: 'pages.issueConnections.title' }),
                         lazy: async () => ({ Component: (await import('@/features/settings/issue-connections-settings')).IssueConnectionsSettings }),

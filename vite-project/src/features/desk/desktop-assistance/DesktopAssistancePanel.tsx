@@ -17,6 +17,7 @@ import {
     type DesktopAssistanceTrigger,
 } from './api';
 import { RemoteFrameMonitor } from './frame-capture';
+import { ResumablePauseController } from './resumable-pause';
 import { DesktopDictationController, DesktopTtsPlayer } from './voice';
 
 type PanelProps = {
@@ -58,6 +59,7 @@ export function DesktopAssistancePanel({
     const [dictationOn, setDictationOn] = useState(false);
     const [ttsOn, setTtsOn] = useState(false);
     const [turnTaking, setTurnTaking] = useState(false);
+    const [resumablePause, setResumablePause] = useState(false);
     const [confirmed, setConfirmed] = useState(false);
     const [autoFollowUpAck, setAutoFollowUpAck] = useState(false);
     const [isPlaying, setIsPlaying] = useState(false);
@@ -83,12 +85,16 @@ export function DesktopAssistancePanel({
     const ttsOnRef = useRef(false);
     const dictationOnRef = useRef(false);
     const turnTakingRef = useRef(false);
+    const resumablePauseRef = useRef(false);
+    const resumablePauseCtrlRef = useRef(new ResumablePauseController());
+    const pauseSeqRef = useRef(0);
     const autoFollowUpAckRef = useRef(false);
 
     sessionRef.current = session;
     ttsOnRef.current = ttsOn;
     dictationOnRef.current = dictationOn;
     turnTakingRef.current = turnTaking;
+    resumablePauseRef.current = resumablePause;
     autoFollowUpAckRef.current = autoFollowUpAck;
 
     const clearChangeFlushTimer = useCallback(() => {
@@ -112,9 +118,13 @@ export function DesktopAssistancePanel({
         monitorRef.current?.detach();
         dictationRef.current?.stop();
         dictationRef.current = null;
-        if (!opts?.keepPlayback) {
+        if (!opts?.keepPlayback || resumablePauseCtrlRef.current.isPaused) {
+            pauseSeqRef.current += 1;
+            resumablePauseCtrlRef.current.resetAll();
             playerRef.current?.stop(true);
             setIsPlaying(false);
+        } else {
+            resumablePauseCtrlRef.current.clear();
         }
         setDictationOn(false);
         setAutoFollowUpAck(false);
@@ -168,7 +178,7 @@ export function DesktopAssistancePanel({
         opts?: { promptOverride?: string; utteranceId?: string },
     ) => {
         if (!controllerConnectionId || !connectionEpoch) return;
-        if (inFlightRef.current) {
+        if (inFlightRef.current || (trigger === 'change' && resumablePauseCtrlRef.current.isPaused)) {
             if (trigger === 'change') {
                 pendingChangeRef.current = true;
             } else if (trigger === 'follow_up') {
@@ -302,6 +312,44 @@ export function DesktopAssistancePanel({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [caps?.min_image_interval_secs, clearChangeFlushTimer, connectionEpoch, controllerConnectionId, t, teardown]);
 
+    const flushPendingChange = useCallback(() => {
+        const cur = sessionRef.current;
+        if (
+            !cur
+            || cur.status !== 'active'
+            || cur.mode !== 'continuous_observe'
+            || !pendingChangeRef.current
+            || inFlightRef.current
+            || resumablePauseCtrlRef.current.isPaused
+        ) {
+            return;
+        }
+        const minGapMs = (caps?.min_image_interval_secs ?? 5) * 1000;
+        const remainingGap = Math.max(0, minGapMs - (Date.now() - lastSentAtRef.current));
+        if (remainingGap === 0) {
+            void sendFrame(cur, 'change');
+        } else if (changeFlushTimerRef.current === null) {
+            changeFlushTimerRef.current = window.setTimeout(() => {
+                changeFlushTimerRef.current = null;
+                flushPendingChange();
+            }, remainingGap);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [caps?.min_image_interval_secs]);
+
+    const abortResumablePause = useCallback((resetBudgets = false) => {
+        pauseSeqRef.current += 1;
+        if (resetBudgets) {
+            resumablePauseCtrlRef.current.resetAll();
+        } else {
+            resumablePauseCtrlRef.current.clear();
+        }
+        if (playerRef.current?.isPlaying) {
+            playerRef.current.stop(true);
+        }
+        flushPendingChange();
+    }, [flushPendingChange]);
+
     const startDictation = useCallback(async (skipConfirm = false) => {
         if (remoteMicActive) {
             setError(t('pages.desktopAssist.remoteMicConflict'));
@@ -318,15 +366,100 @@ export function DesktopAssistancePanel({
         try {
             await ctrl.start({
                 onSpeechRealStart: () => {
-                    // Immediately stop local playback and cancel unfinished host TTS while preserving text.
-                    playerRef.current?.stop(true);
+                    const player = playerRef.current;
+                    if (
+                        resumablePauseRef.current
+                        && !turnTakingRef.current
+                        && player?.isPlaying
+                        && player.currentPlayback
+                    ) {
+                        const playback = player.currentPlayback;
+                        const pauseCtrl = resumablePauseCtrlRef.current;
+                        const allowed = pauseCtrl.beginPause({
+                            observationId: playback.observationId,
+                            answerId: playback.answerId,
+                            playGeneration: playback.playGeneration,
+                            inputVersion: inputVersionRef.current,
+                            pausedAtMs: Date.now(),
+                            bufferedBytes: 0,
+                        });
+                        if (!allowed) {
+                            pauseSeqRef.current += 1;
+                            player.stop(true);
+                            setNotice(t('pages.desktopAssist.resumablePauseDegraded'));
+                            flushPendingChange();
+                            return;
+                        }
+                        const myPauseSeq = pauseSeqRef.current + 1;
+                        pauseSeqRef.current = myPauseSeq;
+                        const retained = player.pauseForBargeIn(() => {
+                            if (pauseSeqRef.current !== myPauseSeq) return;
+                            pauseSeqRef.current += 1;
+                            pauseCtrl.clear();
+                            setNotice(t('pages.desktopAssist.resumablePauseDegraded'));
+                            flushPendingChange();
+                        });
+                        if (retained === null) {
+                            // `pauseForBargeIn` already stopped playback and invoked `onAbort`.
+                            pauseCtrl.clear();
+                            return;
+                        }
+                        if (!pauseCtrl.addBufferedBytes(retained).ok) {
+                            pauseSeqRef.current += 1;
+                            pauseCtrl.clear();
+                            player.stop(true);
+                            setNotice(t('pages.desktopAssist.resumablePauseDegraded'));
+                            flushPendingChange();
+                        }
+                        return;
+                    }
+                    // Default path: immediately stop local playback and cancel unfinished host TTS while preserving text.
+                    pauseSeqRef.current += 1;
+                    resumablePauseCtrlRef.current.clear();
+                    player?.stop(true);
+                    flushPendingChange();
+                },
+                onSpeechCancelled: () => {
+                    if (resumablePauseCtrlRef.current.isPaused) {
+                        abortResumablePause();
+                    }
                 },
                 onUtterance: (wavBase64) => {
+                    const capturedPauseSeq = resumablePauseCtrlRef.current.isPaused ? pauseSeqRef.current : null;
                     void transcribeUtterance({
                         observation_id: sessionRef.current?.observation_id ?? null,
                         wav_base64: wavBase64,
                     })
                         .then(u => {
+                            const pauseCtrl = resumablePauseCtrlRef.current;
+                            if (capturedPauseSeq !== null && pauseSeqRef.current === capturedPauseSeq && pauseCtrl.isPaused) {
+                                const player = playerRef.current;
+                                const playback = player?.currentPlayback ?? null;
+                                const outcome = pauseCtrl.evaluateOutcome({
+                                    nowMs: Date.now(),
+                                    empty: u.empty,
+                                    suspectedEcho: u.suspected_echo,
+                                    failed: false,
+                                    currentObservationId: playback?.observationId ?? null,
+                                    currentInputVersion: inputVersionRef.current,
+                                    currentPlayGeneration: playback?.playGeneration ?? 0,
+                                    sessionValid: Boolean(
+                                        player?.isPlaying
+                                        && (sessionRef.current === null || sessionRef.current.status === 'active'),
+                                    ),
+                                });
+                                pauseSeqRef.current += 1;
+                                if (outcome === 'resume') {
+                                    player?.resumeFromPause();
+                                    flushPendingChange();
+                                    return;
+                                }
+                                player?.stop(true);
+                                if (outcome === 'cancel_degrade') {
+                                    setNotice(t('pages.desktopAssist.resumablePauseDegraded'));
+                                }
+                                flushPendingChange();
+                            }
                             if (u.empty) return;
                             if (u.suspected_echo || !u.allow_auto_submit) {
                                 setPrompt(u.text);
@@ -341,9 +474,30 @@ export function DesktopAssistancePanel({
                                 setPrompt(u.text);
                             }
                         })
-                        .catch(err => setError(err instanceof Error ? err.message : String(err)));
+                        .catch(err => {
+                            const pauseCtrl = resumablePauseCtrlRef.current;
+                            if (capturedPauseSeq !== null && pauseSeqRef.current === capturedPauseSeq && pauseCtrl.isPaused) {
+                                pauseCtrl.evaluateOutcome({
+                                    nowMs: Date.now(),
+                                    empty: false,
+                                    suspectedEcho: false,
+                                    failed: true,
+                                    currentObservationId: null,
+                                    currentInputVersion: inputVersionRef.current,
+                                    currentPlayGeneration: 0,
+                                    sessionValid: false,
+                                });
+                                pauseSeqRef.current += 1;
+                                playerRef.current?.stop(true);
+                                flushPendingChange();
+                            }
+                            setError(err instanceof Error ? err.message : String(err));
+                        });
                 },
                 onError: (err) => {
+                    if (resumablePauseCtrlRef.current.isPaused) {
+                        abortResumablePause();
+                    }
                     setDictationOn(false);
                     setError(err instanceof Error ? err.message : String(err));
                 },
@@ -354,7 +508,7 @@ export function DesktopAssistancePanel({
             setDictationOn(false);
             setError(err instanceof Error ? err.message : String(err));
         }
-    }, [remoteMicActive, sendFrame, t]);
+    }, [abortResumablePause, flushPendingChange, remoteMicActive, sendFrame, t]);
 
     const handleStart = async (mode: DesktopAssistanceMode) => {
         if (!controllerConnectionId || !connectionEpoch || !videoRef.current || !remoteStream) {
@@ -554,6 +708,9 @@ export function DesktopAssistancePanel({
                             if (checked) {
                                 void startDictation();
                             } else {
+                                if (resumablePauseCtrlRef.current.isPaused) {
+                                    abortResumablePause();
+                                }
                                 dictationRef.current?.stop();
                                 dictationRef.current = null;
                                 setDictationOn(false);
@@ -571,15 +728,42 @@ export function DesktopAssistancePanel({
                         disabled={!caps?.tts_available || !confirmed}
                         onCheckedChange={(checked) => {
                             setTtsOn(checked);
-                            if (!checked) playerRef.current?.stop(true);
+                            if (!checked) abortResumablePause(true);
                         }}
                     />
                 </label>
                 {dictationOn && ttsOn && (
-                    <label className="flex items-center gap-1.5">
-                        <span>{t('pages.desktopAssist.turnTaking')}</span>
-                        <Switch checked={turnTaking} onCheckedChange={setTurnTaking} />
-                    </label>
+                    <>
+                        <label className="flex items-center gap-1.5">
+                            <span>{t('pages.desktopAssist.turnTaking')}</span>
+                            <Switch
+                                checked={turnTaking}
+                                onCheckedChange={(checked) => {
+                                    setTurnTaking(checked);
+                                    if (checked) {
+                                        setResumablePause(false);
+                                        if (resumablePauseCtrlRef.current.isPaused) {
+                                            abortResumablePause();
+                                        }
+                                    }
+                                }}
+                            />
+                        </label>
+                        {!turnTaking && (
+                            <label className="flex items-center gap-1.5">
+                                <span>{t('pages.desktopAssist.resumablePause')}</span>
+                                <Switch
+                                    checked={resumablePause}
+                                    onCheckedChange={(checked) => {
+                                        setResumablePause(checked);
+                                        if (!checked && resumablePauseCtrlRef.current.isPaused) {
+                                            abortResumablePause();
+                                        }
+                                    }}
+                                />
+                            </label>
+                        )}
+                    </>
                 )}
                 {isPlaying && (
                     <Button
@@ -587,7 +771,7 @@ export function DesktopAssistancePanel({
                         size="sm"
                         variant="outline"
                         className="ml-auto h-6 px-2 text-xs"
-                        onClick={() => playerRef.current?.stop(true)}
+                        onClick={() => abortResumablePause()}
                     >
                         {t('pages.desktopAssist.interrupt')}
                     </Button>

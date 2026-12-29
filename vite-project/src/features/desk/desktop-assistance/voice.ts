@@ -1,4 +1,5 @@
 import { buildTtsWsUrl, cancelObservationTts } from './api';
+import { MAX_BUFFERED_PCM_BYTES, MAX_PAUSE_MS } from './resumable-pause';
 import { vadAssetFiles } from './vad-url';
 
 const MAX_UTTERANCE_MS = 30_000;
@@ -58,6 +59,7 @@ export class DesktopDictationController {
 
     async start(callbacks: {
         onSpeechRealStart: () => void;
+        onSpeechCancelled?: () => void;
         onUtterance: (wavBase64: string) => void;
         onError: (err: unknown) => void;
     }): Promise<void> {
@@ -113,12 +115,16 @@ export class DesktopDictationController {
                 },
                 onSpeechEnd: (audio: Float32Array) => {
                     this.clearUtteranceTimer();
-                    if (this.disposed || audio.length === 0) return;
-                    if (audio.length > (MAX_UTTERANCE_MS / 1000) * 16_000) return;
+                    if (this.disposed) return;
+                    if (audio.length === 0 || audio.length > (MAX_UTTERANCE_MS / 1000) * 16_000) {
+                        callbacks.onSpeechCancelled?.();
+                        return;
+                    }
                     callbacks.onUtterance(encodePcm16WavBase64(audio, 16_000));
                 },
                 onVADMisfire: () => {
                     this.clearUtteranceTimer();
+                    if (!this.disposed) callbacks.onSpeechCancelled?.();
                 },
             });
             if (this.disposed) {
@@ -161,26 +167,56 @@ export class DesktopDictationController {
     }
 }
 
+type ScheduledPcmChunk = {
+    pcm: Int16Array;
+    startTime: number;
+    endTime: number;
+};
+
 /**
  * Authenticated host TTS WebSocket player for 24 kHz mono 16-bit PCM chunks.
- * Immediately stops local audio output and notifies host cancellation on barge-in.
+ * Defaults to immediate local stop and host cancellation on barge-in. Also
+ * supports optional sample-offset pause/resume without re-requesting TTS.
  */
 export class DesktopTtsPlayer {
     private ws: WebSocket | null = null;
     private ctx: AudioContext | null = null;
     private nextStartTime = 0;
     private activeObservationId: string | null = null;
+    private activeAnswerId: string | null = null;
     private activePlayGeneration = 0;
     private onPlayingChange?: (playing: boolean) => void;
     private sources = new Set<AudioBufferSourceNode>();
+    private scheduledChunks: ScheduledPcmChunk[] = [];
+    private pausedPcm: Int16Array[] = [];
+    private pausedBytes = 0;
+    private paused = false;
+    private pauseTimer: number | null = null;
+    private onPauseAbort?: () => void;
 
     constructor(onPlayingChange?: (playing: boolean) => void) {
         this.onPlayingChange = onPlayingChange;
     }
 
+    get isPlaying(): boolean {
+        return this.ctx !== null && (this.ws !== null || this.sources.size > 0 || this.paused);
+    }
+
+    get currentPlayback(): { observationId: string; answerId: string; playGeneration: number } | null {
+        if (!this.activeObservationId || !this.activeAnswerId || this.activePlayGeneration <= 0) {
+            return null;
+        }
+        return {
+            observationId: this.activeObservationId,
+            answerId: this.activeAnswerId,
+            playGeneration: this.activePlayGeneration,
+        };
+    }
+
     play(observationId: string, answerId: string, playGeneration: number): void {
         this.stop(true, true);
         this.activeObservationId = observationId;
+        this.activeAnswerId = answerId;
         this.activePlayGeneration = playGeneration;
         const ctx = new AudioContext({ sampleRate: PCM_SAMPLE_RATE });
         this.ctx = ctx;
@@ -217,7 +253,7 @@ export class DesktopTtsPlayer {
                     if (msg.type === 'finish' || msg.type === 'error') {
                         ws.close();
                         this.ws = null;
-                        if (this.sources.size === 0) {
+                        if (!this.paused && this.sources.size === 0) {
                             this.onPlayingChange?.(false);
                         }
                     }
@@ -228,17 +264,104 @@ export class DesktopTtsPlayer {
         };
         ws.onclose = () => {
             if (this.ws === ws) this.ws = null;
-            if (this.activePlayGeneration === playGeneration && this.sources.size === 0) {
+            if (!this.paused && this.activePlayGeneration === playGeneration && this.sources.size === 0) {
                 this.onPlayingChange?.(false);
             }
         };
+    }
+
+    /**
+     * Pause local audio output without closing the upstream TTS stream and
+     * retain unplayed PCM samples from the current `AudioContext.currentTime`
+     * offset. Cancels automatically if the pause exceeds 3s or 240,000 bytes.
+     */
+    pauseForBargeIn(onAbort: () => void): number | null {
+        const ctx = this.ctx;
+        if (!ctx || this.paused) return null;
+        const now = ctx.currentTime;
+        const retained: Int16Array[] = [];
+        let retainedBytes = 0;
+
+        for (const source of this.sources) {
+            source.onended = null;
+            try {
+                source.stop();
+            } catch {
+                // Ignore already ended buffer sources.
+            }
+        }
+        this.sources.clear();
+
+        for (const chunk of this.scheduledChunks) {
+            if (chunk.endTime <= now) continue;
+            if (chunk.startTime <= now) {
+                const playedSamples = Math.min(
+                    chunk.pcm.length,
+                    Math.max(0, Math.floor((now - chunk.startTime) * PCM_SAMPLE_RATE)),
+                );
+                if (playedSamples < chunk.pcm.length) {
+                    const tail = chunk.pcm.slice(playedSamples);
+                    retained.push(tail);
+                    retainedBytes += tail.byteLength;
+                }
+            } else {
+                retained.push(chunk.pcm);
+                retainedBytes += chunk.pcm.byteLength;
+            }
+        }
+        this.scheduledChunks = [];
+
+        if (retainedBytes > MAX_BUFFERED_PCM_BYTES) {
+            this.stop(true);
+            onAbort();
+            return null;
+        }
+        this.pausedPcm = retained;
+        this.pausedBytes = retainedBytes;
+        this.paused = true;
+        this.onPauseAbort = onAbort;
+        this.clearPauseTimer();
+        this.pauseTimer = window.setTimeout(() => {
+            if (!this.paused) return;
+            const cb = this.onPauseAbort;
+            this.stop(true);
+            cb?.();
+        }, MAX_PAUSE_MS);
+        return retainedBytes;
+    }
+
+    resumeFromPause(): boolean {
+        const ctx = this.ctx;
+        if (!this.paused || !ctx) return false;
+        this.clearPauseTimer();
+        this.onPauseAbort = undefined;
+        this.paused = false;
+        const chunks = this.pausedPcm;
+        this.pausedPcm = [];
+        this.pausedBytes = 0;
+        const generation = this.activePlayGeneration;
+        this.nextStartTime = ctx.currentTime;
+        for (const pcm of chunks) {
+            this.schedulePcm16(ctx, pcm, generation);
+        }
+        if (chunks.length === 0 && !this.ws && this.sources.size === 0) {
+            this.onPlayingChange?.(false);
+        }
+        return true;
     }
 
     stop(notifyHost: boolean, suppressCallback = false): void {
         const obsId = this.activeObservationId;
         const gen = this.activePlayGeneration;
         this.activeObservationId = null;
+        this.activeAnswerId = null;
         this.activePlayGeneration += 1;
+        this.clearPauseTimer();
+        this.paused = false;
+        this.pausedPcm = [];
+        this.pausedBytes = 0;
+        this.scheduledChunks = [];
+        this.onPauseAbort = undefined;
 
         if (this.ws) {
             if (notifyHost && this.ws.readyState === WebSocket.OPEN && gen > 0) {
@@ -251,6 +374,7 @@ export class DesktopTtsPlayer {
             void cancelObservationTts(obsId, gen).catch(() => {});
         }
         for (const source of this.sources) {
+            source.onended = null;
             try {
                 source.stop();
             } catch {
@@ -267,11 +391,36 @@ export class DesktopTtsPlayer {
         }
     }
 
+    private clearPauseTimer(): void {
+        if (this.pauseTimer !== null) {
+            window.clearTimeout(this.pauseTimer);
+            this.pauseTimer = null;
+        }
+    }
+
     private enqueuePcm(buffer: ArrayBuffer, playGeneration: number): void {
         const ctx = this.ctx;
         if (!ctx || this.activePlayGeneration !== playGeneration) return;
-        const pcm16 = new Int16Array(buffer);
+        const pcm16 = new Int16Array(buffer.slice(0));
         if (pcm16.length === 0) return;
+
+        if (this.paused) {
+            const nextBytes = this.pausedBytes + pcm16.byteLength;
+            if (nextBytes > MAX_BUFFERED_PCM_BYTES) {
+                const cb = this.onPauseAbort;
+                this.stop(true);
+                cb?.();
+                return;
+            }
+            this.pausedPcm.push(pcm16);
+            this.pausedBytes = nextBytes;
+            return;
+        }
+
+        this.schedulePcm16(ctx, pcm16, playGeneration);
+    }
+
+    private schedulePcm16(ctx: AudioContext, pcm16: Int16Array, playGeneration: number): void {
         const float32 = new Float32Array(pcm16.length);
         for (let i = 0; i < pcm16.length; i += 1) {
             float32[i] = pcm16[i] / 0x8000;
@@ -281,12 +430,21 @@ export class DesktopTtsPlayer {
         const source = ctx.createBufferSource();
         source.buffer = audioBuffer;
         source.connect(ctx.destination);
-        const startAt = Math.max(ctx.currentTime, this.nextStartTime);
-        this.nextStartTime = startAt + audioBuffer.duration;
+        const now = ctx.currentTime;
+        const startAt = Math.max(now, this.nextStartTime);
+        const endAt = startAt + audioBuffer.duration;
+        this.nextStartTime = endAt;
+        this.scheduledChunks = this.scheduledChunks.filter((c) => c.endTime > now);
+        this.scheduledChunks.push({ pcm: pcm16, startTime: startAt, endTime: endAt });
         this.sources.add(source);
         source.onended = () => {
             this.sources.delete(source);
-            if (this.activePlayGeneration === playGeneration && !this.ws && this.sources.size === 0) {
+            if (
+                !this.paused
+                && this.activePlayGeneration === playGeneration
+                && !this.ws
+                && this.sources.size === 0
+            ) {
                 this.onPlayingChange?.(false);
             }
         };

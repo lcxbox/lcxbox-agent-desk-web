@@ -23,6 +23,7 @@ export function canOpenSetting(info: ServerInfo, page: string) {
         case "ai-model":
         case "approval-model":
         case "web-search":
+        case "speech-gateway":
         case "issue-connections":
         case "agent-skills":
         case "redaction-rules":

@@ -427,3 +427,40 @@ pub async fn update_speech_gateway(
         .insert_header(("Cache-Control", "no-store"))
         .json(RestResponse::succeed_with_data(saved.public_view())))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::same_origin;
+    use actix_web::{HttpRequest, test::TestRequest};
+
+    fn request(origin: Option<&str>, headers: &[(&str, &str)]) -> HttpRequest {
+        let mut req = TestRequest::get().insert_header(("Host", "localhost:5174"));
+        if let Some(origin) = origin {
+            req = req.insert_header(("Origin", origin));
+        }
+        for &(name, value) in headers {
+            req = req.insert_header((name, value));
+        }
+        req.to_http_request()
+    }
+
+    #[test]
+    fn tts_ws_same_origin_accepts_matching_http_and_ws_origins_and_rejects_others() {
+        assert!(same_origin(&request(Some("http://localhost:5174"), &[])));
+        assert!(same_origin(&request(
+            Some("http://localhost:5174"),
+            &[("X-Forwarded-Proto", "ws")],
+        )));
+        assert!(same_origin(&request(
+            Some("https://localhost:5174"),
+            &[("X-Forwarded-Proto", "wss")],
+        )));
+        assert!(!same_origin(&request(None, &[])));
+        assert!(!same_origin(&request(Some("http://evil.example"), &[])));
+        assert!(!same_origin(&request(Some("http://localhost:5175"), &[])));
+        assert!(!same_origin(&request(
+            Some("http://localhost:5174"),
+            &[("X-Forwarded-Proto", "wss")],
+        )));
+    }
+}

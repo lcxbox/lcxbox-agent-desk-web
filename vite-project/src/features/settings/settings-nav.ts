@@ -14,6 +14,7 @@ import {
     ShieldCheck,
     SlidersHorizontal,
     Sparkles,
+    Volume2,
 } from 'lucide-react';
 import { AiAgentIcon } from '@/components/ai-agent-icon';
 import type { ServerInfo } from '@/services/types';
@@ -68,6 +69,7 @@ const GROUPS: SettingsNavGroup[] = [
             { page: 'ai-model', to: '/system/ai-model', labelKey: 'menu.settings.aiModel', icon: AiAgentIcon },
             { page: 'approval-model', to: '/system/approval-model', labelKey: 'pages.approvalModel.title', icon: ShieldCheck },
             { page: 'web-search', to: '/system/web-search', labelKey: 'pages.webSearch.title', icon: Search },
+            { page: 'speech-gateway', to: '/system/speech-gateway', labelKey: 'pages.speechGateway.title', icon: Volume2 },
             { page: 'issue-connections', to: '/system/issue-connections', labelKey: 'pages.issueConnections.title', icon: Link2 },
             { page: 'agent-skills', to: '/system/agent-skills', labelKey: 'pages.agentSkills.platform.title', icon: BookOpen },
             { page: 'redaction-rules', to: '/system/redaction-rules', labelKey: 'pages.redactionRules.title', icon: EyeOff },

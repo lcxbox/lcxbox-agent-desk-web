@@ -21,7 +21,7 @@ describe('buildSettingsNav', () => {
             { id: 'general', pages: ['setup-wizard', 'settings', 'log'] },
             { id: 'network', pages: ['desk-connection', 'signal-token', 'turn', 'device-codes'] },
             { id: 'host', pages: ['security', 'ai-policy', 'virtual-display'] },
-            { id: 'ai', pages: ['ai-model', 'approval-model', 'web-search', 'issue-connections', 'agent-skills', 'redaction-rules'] },
+            { id: 'ai', pages: ['ai-model', 'approval-model', 'web-search', 'speech-gateway', 'issue-connections', 'agent-skills', 'redaction-rules'] },
         ]);
         expect(result.advanced).toBe('flags');
     });
@@ -40,7 +40,7 @@ describe('buildSettingsNav', () => {
             { id: 'general', pages: ['setup-wizard', 'settings', 'log'] },
             { id: 'network', pages: ['signal-token', 'turn', 'device-codes'] },
             { id: 'host', pages: ['ai-policy'] },
-            { id: 'ai', pages: ['ai-model', 'approval-model', 'web-search', 'issue-connections', 'agent-skills', 'redaction-rules'] },
+            { id: 'ai', pages: ['ai-model', 'approval-model', 'web-search', 'speech-gateway', 'issue-connections', 'agent-skills', 'redaction-rules'] },
         ]);
         expect(result.advanced).toBe('flags');
     });
