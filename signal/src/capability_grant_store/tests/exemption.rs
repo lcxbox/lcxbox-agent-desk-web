@@ -440,7 +440,6 @@ async fn unprepared(db: DatabaseConnection, source: Source) -> Selected {
             model_calls_used: Set(0),
             tool_calls_used: Set(0),
             ended_seq: Set(0),
-            owner_read_seq: Set(0),
             deleted_at_ms: Set(None),
             version: Set(1),
             created_at: Set(100),

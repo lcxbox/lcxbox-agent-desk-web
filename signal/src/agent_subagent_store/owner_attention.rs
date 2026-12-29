@@ -5,7 +5,8 @@ use desk_agent_data_store::entity::agent_subagent as subagent_row;
 use desk_signal_facade::controller::ai_agent_session::{
     AiAgentAttentionItemDto, AiAgentAttentionReason, AiAgentAttentionWorkRef,
 };
-use sea_orm::ExprTrait;
+use sea_orm::sea_query::Expr;
+use sea_orm::{ExprTrait, QuerySelect, QueryTrait};
 use std::collections::{HashMap, HashSet};
 
 pub(crate) async fn augment_owner_attention_on<
@@ -73,14 +74,21 @@ pub(crate) async fn augment_owner_attention_on<
         routed.push(item);
     }
     *items = routed;
+    use desk_agent_data_store::entity::agent_subagent_task as task_row;
+    let unread_subagents = task_row::Entity::find()
+        .select_only()
+        .column(task_row::Column::Id)
+        .filter(
+            Expr::col((task_row::Entity, task_row::Column::SubagentId))
+                .equals((subagent_row::Entity, subagent_row::Column::SubagentId)),
+        )
+        .filter(task_row::Column::OwnerReadAtMs.is_null())
+        .filter(task_row::Column::EndedSeq.is_not_null())
+        .into_query();
     let mut unread = subagent_row::Entity::find()
         .filter(subagent_row::Column::ActorId.eq(actor))
         .filter(subagent_row::Column::DeletedAtMs.is_null())
-        .filter(
-            sea_orm::sea_query::Expr::col(subagent_row::Column::EndedSeq).gt(
-                sea_orm::sea_query::Expr::col(subagent_row::Column::OwnerReadSeq),
-            ),
-        );
+        .filter(Expr::exists(unread_subagents));
     if let Some(devices) = devices {
         unread = unread.filter(subagent_row::Column::DeviceId.is_in(devices.iter().cloned()));
     }

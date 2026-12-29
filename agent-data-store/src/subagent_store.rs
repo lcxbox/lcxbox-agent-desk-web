@@ -173,7 +173,6 @@ async fn create_kind_on<C: ConnectionTrait>(
         model_calls_used: Set(0),
         tool_calls_used: Set(0),
         ended_seq: Set(0),
-        owner_read_seq: Set(0),
         deleted_at_ms: Set(None),
         version: Set(1),
         created_at: Set(new.now_ms),
@@ -415,6 +414,7 @@ pub fn task_view(row: &task_row::Model) -> Result<AiAgentSubAgentTask, AgentStor
             .map_err(|_| corrupt())?,
         revision: row.revision.max(0) as u64,
         ended_seq: row.ended_seq.map(|seq| seq.max(0) as u64),
+        owner_read: row.owner_read_at_ms.is_some(),
         created_at: rfc3339(row.created_at),
         updated_at: rfc3339(row.updated_at),
     })
@@ -504,6 +504,7 @@ pub async fn assign_on<C: ConnectionTrait>(
         result_json: Set(None),
         revision: Set(1),
         ended_seq: Set(None),
+        owner_read_at_ms: Set(None),
         created_at: Set(now_ms),
         updated_at: Set(now_ms),
         ..Default::default()
@@ -625,39 +626,71 @@ pub fn unfinished_states() -> [&'static str; 3] {
     ]
 }
 
-/// Ended tasks after the owner's read position.
+/// Ended tasks the owner has not marked read yet.
 pub async fn unread_count_on<C: ConnectionTrait>(
     db: &C,
     subagent: &subagent_row::Model,
 ) -> Result<u64, AgentStoreError> {
     Ok(task_row::Entity::find()
         .filter(task_row::Column::SubagentId.eq(&subagent.subagent_id))
-        .filter(task_row::Column::EndedSeq.gt(subagent.owner_read_seq))
+        .filter(task_row::Column::EndedSeq.is_not_null())
+        .filter(task_row::Column::OwnerReadAtMs.is_null())
         .count(db)
         .await?)
 }
 
-/// Advance the owner's read position, never backwards and never past the
-/// last ended task.
+/// Mark the given ended tasks of this subagent read once. Unlisted tasks,
+/// unfinished tasks and tasks of other subagents are unaffected.
 pub async fn mark_read_on<C: ConnectionTrait>(
     db: &C,
     subagent: &subagent_row::Model,
-    through_seq: u64,
-) -> Result<(), AgentStoreError> {
-    let through = (through_seq.min(subagent.ended_seq.max(0) as u64)) as i64;
-    if through <= subagent.owner_read_seq {
-        return Ok(());
+    task_ids: &[String],
+    now_ms: i64,
+) -> Result<bool, AgentStoreError> {
+    use desk_agent_protocol::ai_agent::subagent::MAX_SUBAGENT_TASK_PAGE_SIZE;
+    if task_ids.len() > MAX_SUBAGENT_TASK_PAGE_SIZE as usize
+        || task_ids
+            .iter()
+            .any(|id| !desk_diagnose_core::subagent::valid_id(id))
+    {
+        return Err(invalid("invalid task_ids for mark_read"));
     }
-    subagent_row::Entity::update_many()
-        .set(subagent_row::ActiveModel {
-            owner_read_seq: Set(through),
+    let mut unique: Vec<&str> = task_ids.iter().map(String::as_str).collect();
+    unique.sort_unstable();
+    unique.dedup();
+    if unique.is_empty() {
+        return Ok(false);
+    }
+    let updated = task_row::Entity::update_many()
+        .set(task_row::ActiveModel {
+            owner_read_at_ms: Set(Some(now_ms)),
             ..Default::default()
         })
-        .filter(subagent_row::Column::Id.eq(subagent.id))
-        .filter(subagent_row::Column::OwnerReadSeq.lt(through))
+        .filter(task_row::Column::SubagentId.eq(&subagent.subagent_id))
+        .filter(task_row::Column::TaskId.is_in(unique))
+        .filter(task_row::Column::EndedSeq.is_not_null())
+        .filter(task_row::Column::OwnerReadAtMs.is_null())
         .exec(db)
         .await?;
-    Ok(())
+    Ok(updated.rows_affected > 0)
+}
+
+/// Whether this subagent still has an unclaimed, unvoided ordinary message.
+/// When zero unfinished tasks remain, queued assignment/cancellation notices
+/// alone should not keep the subagent running.
+pub async fn has_pending_non_cancel_input_on<C: ConnectionTrait>(
+    db: &C,
+    subagent_id: &str,
+) -> Result<bool, AgentStoreError> {
+    Ok(mailbox_row::Entity::find()
+        .filter(mailbox_row::Column::SubagentId.eq(subagent_id))
+        .filter(mailbox_row::Column::Direction.eq(MailboxDirection::ToSubAgent.as_str()))
+        .filter(mailbox_row::Column::ConsumedAtMs.is_null())
+        .filter(mailbox_row::Column::VoidedAtMs.is_null())
+        .filter(mailbox_row::Column::Kind.eq("message"))
+        .one(db)
+        .await?
+        .is_some())
 }
 
 /// Who changes a task and whom the change is delivered to.
@@ -718,15 +751,15 @@ pub async fn change_task_on<C: ConnectionTrait>(
         subagent.clone()
     };
     let revision = task.revision + 1;
+    let result_json = match change.result {
+        Some(result) => Some(serde_json::to_string(result).map_err(|_| corrupt())?),
+        None if change.state != current => None,
+        None => task.result_json.clone(),
+    };
     let changed = task_row::Entity::update_many()
         .set(task_row::ActiveModel {
             state: Set(change.state.as_str().into()),
-            result_json: Set(change
-                .result
-                .map(serde_json::to_string)
-                .transpose()
-                .map_err(|_| corrupt())?
-                .or_else(|| task.result_json.clone())),
+            result_json: Set(result_json),
             revision: Set(revision),
             ended_seq: Set(ended.then_some(subagent.ended_seq)),
             updated_at: Set(now_ms),

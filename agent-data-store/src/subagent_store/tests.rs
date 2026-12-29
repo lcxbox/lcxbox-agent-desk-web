@@ -291,12 +291,30 @@ async fn tasks_flow_through_the_mailbox_to_each_side() {
         .await,
         Err(AgentStoreError::Invalid(TASK_ENDED))
     ));
-    // The owner's read position counts ended tasks after it.
+    // The owner marks specific ended tasks read.
     assert_eq!(unread_count_on(&db, &subagent).await.unwrap(), 1);
-    mark_read_on(&db, &subagent, 9).await.unwrap();
-    let subagent = find_on(&db, "root", "1", "a").await.unwrap();
-    assert_eq!(subagent.owner_read_seq, 1);
+    assert!(
+        mark_read_on(&db, &subagent, &["t1".into()], 10)
+            .await
+            .unwrap()
+    );
     assert_eq!(unread_count_on(&db, &subagent).await.unwrap(), 0);
+    // Repeated mark_read keeps the original timestamp and reports no change.
+    assert!(
+        !mark_read_on(&db, &subagent, &["t1".into(), "t1".into()], 99)
+            .await
+            .unwrap()
+    );
+    assert!(!mark_read_on(&db, &subagent, &[], 99).await.unwrap());
+    assert!(
+        mark_read_on(&db, &subagent, &["bad id!".into()], 99)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        task_on(&db, "a", "t1").await.unwrap().owner_read_at_ms,
+        Some(10)
+    );
 }
 
 #[tokio::test]
@@ -584,7 +602,6 @@ fn effective_targets_follow_the_main_conversation_or_a_subset() {
         model_calls_used: 0,
         tool_calls_used: 0,
         ended_seq: 0,
-        owner_read_seq: 0,
         deleted_at_ms: None,
         version: 1,
         created_at: 0,
@@ -833,4 +850,270 @@ async fn named_wait_filters_before_both_mailbox_limits_and_preserves_unrelated_e
         !entries.is_empty() && entries.len() < desk_diagnose_core::subagent::MAX_CLAIMED_ENTRIES
     );
     assert_eq!(entries.len(), page.len());
+}
+
+#[tokio::test]
+async fn state_change_without_summary_clears_stale_result() {
+    let db = db().await;
+    let (subagent, _) = create(&db, "a").await.unwrap();
+    let task = assign_on(
+        &db,
+        &subagent,
+        "t1",
+        "group",
+        "origin",
+        &assign("Check disk"),
+        &label(),
+        None,
+        1,
+    )
+    .await
+    .unwrap();
+    let blocked = SubAgentTaskResult {
+        summary: "Waiting for device".into(),
+        evidence_refs: vec![],
+    };
+    let (task, subagent) = change_task_on(
+        &db,
+        &subagent,
+        &task,
+        TaskChange {
+            expected_revision: 1,
+            state: SubAgentTaskState::Blocked,
+            result: Some(&blocked),
+            by: TaskActor::Subagent,
+        },
+        &label(),
+        2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(task_view(&task).unwrap().result, Some(blocked.clone()));
+    // Same state without a new summary preserves the current summary.
+    let (task, subagent) = change_task_on(
+        &db,
+        &subagent,
+        &task,
+        TaskChange {
+            expected_revision: 2,
+            state: SubAgentTaskState::Blocked,
+            result: None,
+            by: TaskActor::Subagent,
+        },
+        &label(),
+        3,
+    )
+    .await
+    .unwrap();
+    assert_eq!(task_view(&task).unwrap().result, Some(blocked));
+    // Transitioning to a new state without a summary clears the old one.
+    let (task, subagent) = change_task_on(
+        &db,
+        &subagent,
+        &task,
+        TaskChange {
+            expected_revision: 3,
+            state: SubAgentTaskState::InProgress,
+            result: None,
+            by: TaskActor::Subagent,
+        },
+        &label(),
+        4,
+    )
+    .await
+    .unwrap();
+    assert_eq!(task_view(&task).unwrap().result, None);
+    // Transitioning to cancelled without a summary also keeps no stale result.
+    let (task, _) = change_task_on(
+        &db,
+        &subagent,
+        &task,
+        TaskChange {
+            expected_revision: 4,
+            state: SubAgentTaskState::Cancelled,
+            result: None,
+            by: TaskActor::Owner,
+        },
+        &label(),
+        5,
+    )
+    .await
+    .unwrap();
+    assert_eq!(task_view(&task).unwrap().result, None);
+}
+
+#[tokio::test]
+async fn mark_read_only_marks_listed_ended_tasks_of_the_subagent() {
+    let db = db().await;
+    let (a, _) = create(&db, "a").await.unwrap();
+    let (b, _) = create(&db, "b").await.unwrap();
+    let t_old = assign_on(
+        &db,
+        &a,
+        "t_old",
+        "group",
+        "o1",
+        &assign("Older"),
+        &label(),
+        None,
+        1,
+    )
+    .await
+    .unwrap();
+    let t_new = assign_on(
+        &db,
+        &a,
+        "t_new",
+        "group",
+        "o2",
+        &assign("Newer"),
+        &label(),
+        None,
+        2,
+    )
+    .await
+    .unwrap();
+    let t_open = assign_on(
+        &db,
+        &a,
+        "t_open",
+        "group",
+        "o3",
+        &assign("Open"),
+        &label(),
+        None,
+        3,
+    )
+    .await
+    .unwrap();
+    let t_other = assign_on(
+        &db,
+        &b,
+        "t_other",
+        "group",
+        "o4",
+        &assign("Other"),
+        &label(),
+        None,
+        4,
+    )
+    .await
+    .unwrap();
+    // Newer task ends first (seq 1); older task ends later (seq 2).
+    let (t_new, a) = change_task_on(
+        &db,
+        &a,
+        &t_new,
+        TaskChange {
+            expected_revision: 1,
+            state: SubAgentTaskState::Cancelled,
+            result: None,
+            by: TaskActor::Owner,
+        },
+        &label(),
+        5,
+    )
+    .await
+    .unwrap();
+    let (t_old, a) = change_task_on(
+        &db,
+        &a,
+        &t_old,
+        TaskChange {
+            expected_revision: 1,
+            state: SubAgentTaskState::Cancelled,
+            result: None,
+            by: TaskActor::Owner,
+        },
+        &label(),
+        6,
+    )
+    .await
+    .unwrap();
+    let (t_other, b) = change_task_on(
+        &db,
+        &b,
+        &t_other,
+        TaskChange {
+            expected_revision: 1,
+            state: SubAgentTaskState::Cancelled,
+            result: None,
+            by: TaskActor::Owner,
+        },
+        &label(),
+        7,
+    )
+    .await
+    .unwrap();
+    assert_eq!(t_new.ended_seq, Some(1));
+    assert_eq!(t_old.ended_seq, Some(2));
+    assert_eq!(unread_count_on(&db, &a).await.unwrap(), 2);
+    // Viewing only t_new leaves t_old unread and ignores t_open / t_other.
+    mark_read_on(
+        &db,
+        &a,
+        &[
+            t_new.task_id.clone(),
+            t_open.task_id.clone(),
+            t_other.task_id.clone(),
+        ],
+        10,
+    )
+    .await
+    .unwrap();
+    assert_eq!(unread_count_on(&db, &a).await.unwrap(), 1);
+    assert_eq!(unread_count_on(&db, &b).await.unwrap(), 1);
+    assert!(
+        task_view(&task_on(&db, "a", "t_new").await.unwrap())
+            .unwrap()
+            .owner_read
+    );
+    assert!(
+        !task_view(&task_on(&db, "a", "t_old").await.unwrap())
+            .unwrap()
+            .owner_read
+    );
+    assert!(
+        task_on(&db, "a", "t_open")
+            .await
+            .unwrap()
+            .owner_read_at_ms
+            .is_none()
+    );
+    assert!(
+        task_on(&db, "b", "t_other")
+            .await
+            .unwrap()
+            .owner_read_at_ms
+            .is_none()
+    );
+    // Oversized batch is rejected.
+    let too_many: Vec<String> = (0..51).map(|i| format!("t{i}")).collect();
+    assert!(mark_read_on(&db, &a, &too_many, 11).await.is_err());
+    // Consume t_other's assignment entry so only its cancellation entry remains.
+    let assigned_entries = pending_on(&db, MailboxDirection::ToSubAgent, "b", 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.kind == "task_assigned")
+        .collect::<Vec<_>>();
+    consume_on(&db, &assigned_entries, "turn-b", 7)
+        .await
+        .unwrap();
+    // Unclaimed assignment/cancellation notices alone do not count as pending messages.
+    assert!(!has_pending_non_cancel_input_on(&db, "b").await.unwrap());
+    send_message_on(
+        &db,
+        &b,
+        MailboxDirection::ToSubAgent,
+        "msg-b",
+        None,
+        "Please continue",
+        &label(),
+        None,
+        8,
+    )
+    .await
+    .unwrap();
+    assert!(has_pending_non_cancel_input_on(&db, "b").await.unwrap());
 }

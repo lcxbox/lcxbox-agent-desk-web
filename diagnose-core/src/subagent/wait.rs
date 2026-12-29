@@ -84,6 +84,26 @@ impl SubAgentWait {
     }
 }
 
+/// Public device reference a subagent is currently waiting for. Avoids
+/// exposing raw numeric device ids when the target is no longer admitted.
+pub fn waiting_device_ref(session: &PersistedAgentSession) -> Option<String> {
+    let target_ref = match session.subagent_wait.as_ref().map(|wait| &wait.target) {
+        Some(WaitTarget::Device { target_ref }) => target_ref,
+        _ => return None,
+    };
+    if let Some(target) = session
+        .admitted_agent_request_targets()
+        .and_then(|targets| {
+            targets
+                .iter()
+                .find(|target| target.reference == *target_ref || target.device_id == *target_ref)
+        })
+    {
+        return Some(target.reference.clone());
+    }
+    (!target_ref.bytes().all(|byte| byte.is_ascii_digit())).then(|| target_ref.clone())
+}
+
 /// Replace the pending result of `wait` with its final status and clear the
 /// wait, before the turn resumes. The host calls this in the same
 /// transaction as the claim that resumes the turn.
@@ -351,5 +371,45 @@ mod tests {
             .unwrap(),
             ContextBuildPlan::Ready(_)
         ));
+    }
+
+    #[test]
+    fn waiting_device_ref_projects_admitted_reference_and_hides_unmatched_numeric_id() {
+        let scope = desk_agent_protocol::AgentScope {
+            granted: Vec::new(),
+            expires_at: None,
+            policy_name: None,
+        };
+        let mut session =
+            PersistedAgentSession::new("child", "1", "", 1, scope, "2026-11-27T00:00:00Z");
+        session.surface = crate::session::AgentSessionSurface::AiAgent;
+        session.input_revision = 1;
+        assert_eq!(waiting_device_ref(&session), None);
+
+        session
+            .bind_agent_input_targets(&[crate::dynamic_run::AgentInputTarget {
+                reference: "dev-alpha".into(),
+                device_id: "99999".into(),
+                member_generation: Some(1),
+            }])
+            .unwrap();
+
+        session.subagent_wait = Some(wait(WaitTarget::Device {
+            target_ref: "99999".into(),
+        }));
+        assert_eq!(waiting_device_ref(&session).as_deref(), Some("dev-alpha"));
+
+        session.subagent_wait = Some(wait(WaitTarget::Device {
+            target_ref: "88888".into(),
+        }));
+        assert_eq!(waiting_device_ref(&session), None);
+
+        session.subagent_wait = Some(wait(WaitTarget::Device {
+            target_ref: "dev-beta".into(),
+        }));
+        assert_eq!(waiting_device_ref(&session).as_deref(), Some("dev-beta"));
+
+        session.subagent_wait = None;
+        assert_eq!(waiting_device_ref(&session), None);
     }
 }

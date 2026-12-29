@@ -26,7 +26,7 @@ export function markAiAgentSubagentReadMutationOptions<TContext = unknown>(confi
 }
 
 /**
- * @summary Mark a subagent's ended tasks read up to what was displayed
+ * @summary Mark displayed ended tasks of a subagent read
  * {@link /api/my/ai-agent-session/subagents/read}
  */
 export function useMarkAiAgentSubagentRead<TContext>(options: 

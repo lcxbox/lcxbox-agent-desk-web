@@ -38,6 +38,11 @@ pub struct WakeCursor {
 }
 
 impl WakeCursor {
+    /// Whether the previous page ended the current sweep (wrapped to start).
+    pub fn is_idle(&self) -> bool {
+        self.progress.is_none()
+    }
+
     pub async fn next_page(
         &mut self,
         db: &impl ConnectionTrait,

@@ -43,7 +43,7 @@ pub fn request(child: bool) -> ModelRequest {
             "title":"Disk","state":"done","revision":3,
             "details":"Find free space","acceptance_criteria":["Size"],
             "result":{"summary":summary,"evidence_refs":["private-child-result"]},
-            "ended_seq":1,"created_at":"2026-12-01T12:00:00Z","updated_at":"2026-12-01T12:00:02Z"
+            "ended_seq":1,"owner_read":false,"created_at":"2026-12-01T12:00:00Z","updated_at":"2026-12-01T12:00:02Z"
         })
     };
     let content = if child {

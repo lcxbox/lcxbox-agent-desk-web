@@ -396,8 +396,16 @@ async fn personal_task_round_trip() {
         .subagents;
     let summary = &shown.subagents[0];
     assert_eq!((summary.unfinished_tasks, summary.unread_tasks), (0, 1));
+    let ended_task_ids: Vec<String> = store
+        .tasks_for_owner(&root, "1", "", &subagent.subagent_id, None, Some(20))
+        .await
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|task| task.task_id)
+        .collect();
     let read = store
-        .mark_read_for_owner(&root, "1", "", &subagent.subagent_id, 1)
+        .mark_read_for_owner(&root, "1", "", &subagent.subagent_id, &ended_task_ids)
         .await
         .unwrap();
     assert_eq!(read.unread_tasks, 0);

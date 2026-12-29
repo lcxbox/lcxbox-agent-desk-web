@@ -1702,6 +1702,10 @@ export type AiAgentContextSummaryDto = {
 */
 export type AiAgentSubAgentSummary = {
     /**
+     * @type boolean
+    */
+    active_turn: boolean;
+    /**
      * @description The child conversation; clients read it, its questions and its\napprovals through the ordinary session APIs.
      * @type string
     */
@@ -1728,11 +1732,6 @@ export type AiAgentSubAgentSummary = {
     */
     pending_question: boolean;
     /**
-     * @minLength 0
-     * @type integer, int64
-    */
-    read_through_seq: number;
-    /**
      * @type string
     */
     subagent_id: string;
@@ -1742,7 +1741,7 @@ export type AiAgentSubAgentSummary = {
     */
     unfinished_tasks: number;
     /**
-     * @description Tasks that ended after the owner\'s read position.
+     * @description Ended tasks the owner has not marked read yet.
      * @minLength 0
      * @type integer, int32
     */
@@ -1756,6 +1755,11 @@ export type AiAgentSubAgentSummary = {
      * @type integer, int64
     */
     version: number;
+    /**
+     * @description Public reference of the device this subagent is currently waiting for.
+     * @type string,null
+    */
+    waiting_device_ref?: string | null;
 };
 
 export type AiAgentDelegationSnapshot = {
@@ -5449,7 +5453,7 @@ export type AiAgentSubAgentDeleteBody = {
 };
 
 /**
- * @description Advance the owner\'s read position of one subagent to what was displayed.
+ * @description Mark specific ended tasks of one subagent read as displayed.
 */
 export type AiAgentSubAgentReadBody = {
     /**
@@ -5469,11 +5473,10 @@ export type AiAgentSubAgentReadBody = {
     */
     subagent_id: string;
     /**
-     * @description The last ended task the owner saw; the position never moves back.
-     * @minLength 0
-     * @type integer, int64
+     * @description Ended task ids shown to the owner; at most `MAX_SUBAGENT_TASK_PAGE_SIZE`.
+     * @type array
     */
-    through_seq: number;
+    task_ids: string[];
 };
 
 /**
@@ -5518,11 +5521,16 @@ export type AiAgentSubAgentTask = {
     */
     details: string;
     /**
-     * @description Position among this subagent\'s ended tasks, for the owner\'s read state.
+     * @description Position among this subagent\'s ended tasks.
      * @minLength 0
      * @type integer,null, int64
     */
     ended_seq?: number | null;
+    /**
+     * @description Whether the owner has marked this ended task read.
+     * @type boolean
+    */
+    owner_read: boolean;
     result?: (null | SubAgentTaskResult);
     /**
      * @minLength 0
@@ -5580,6 +5588,18 @@ export type AiAgentSubAgentTaskCancelBody = {
      * @type string
     */
     task_id: string;
+};
+
+export type AiAgentSubAgentTaskCancelResult = {
+    /**
+     * @description True when no unfinished task or non-cancel input remained and the\nsubagent\'s current turn was stopped with the cancellation.
+     * @type boolean
+    */
+    subagent_stopped: boolean;
+    /**
+     * @type object
+    */
+    task: AiAgentSubAgentTask;
 };
 
 export type AiAgentSubAgentTaskPage = {
@@ -15756,6 +15776,10 @@ export type RestResponseAiAgentSubAgentSummary = {
     */
     data?: {
         /**
+         * @type boolean
+        */
+        active_turn: boolean;
+        /**
          * @description The child conversation; clients read it, its questions and its\napprovals through the ordinary session APIs.
          * @type string
         */
@@ -15782,11 +15806,6 @@ export type RestResponseAiAgentSubAgentSummary = {
         */
         pending_question: boolean;
         /**
-         * @minLength 0
-         * @type integer, int64
-        */
-        read_through_seq: number;
-        /**
          * @type string
         */
         subagent_id: string;
@@ -15796,7 +15815,7 @@ export type RestResponseAiAgentSubAgentSummary = {
         */
         unfinished_tasks: number;
         /**
-         * @description Tasks that ended after the owner\'s read position.
+         * @description Ended tasks the owner has not marked read yet.
          * @minLength 0
          * @type integer, int32
         */
@@ -15810,6 +15829,11 @@ export type RestResponseAiAgentSubAgentSummary = {
          * @type integer, int64
         */
         version: number;
+        /**
+         * @description Public reference of the device this subagent is currently waiting for.
+         * @type string,null
+        */
+        waiting_device_ref?: string | null;
     };
     /**
      * @type string,null
@@ -15821,7 +15845,7 @@ export type RestResponseAiAgentSubAgentSummary = {
     success: boolean;
 };
 
-export type RestResponseAiAgentSubAgentTask = {
+export type RestResponseAiAgentSubAgentTaskCancelResult = {
     /**
      * @type integer, int32
     */
@@ -15831,49 +15855,14 @@ export type RestResponseAiAgentSubAgentTask = {
     */
     data?: {
         /**
-         * @type array
+         * @description True when no unfinished task or non-cancel input remained and the\nsubagent\'s current turn was stopped with the cancellation.
+         * @type boolean
         */
-        acceptance_criteria: string[];
+        subagent_stopped: boolean;
         /**
-         * @type string
+         * @type object
         */
-        created_at: string;
-        /**
-         * @type string
-        */
-        details: string;
-        /**
-         * @description Position among this subagent\'s ended tasks, for the owner\'s read state.
-         * @minLength 0
-         * @type integer,null, int64
-        */
-        ended_seq?: number | null;
-        result?: (null | SubAgentTaskResult);
-        /**
-         * @minLength 0
-         * @type integer, int64
-        */
-        revision: number;
-        /**
-         * @type string
-        */
-        state: SubAgentTaskState;
-        /**
-         * @type string
-        */
-        subagent_id: string;
-        /**
-         * @type string
-        */
-        task_id: string;
-        /**
-         * @type string
-        */
-        title: string;
-        /**
-         * @type string
-        */
-        updated_at: string;
+        task: AiAgentSubAgentTask;
     };
     /**
      * @type string,null
@@ -28506,7 +28495,7 @@ export type ListAiAgentSubagentTasksQuery = {
     Errors: any;
 };
 
-export type CancelAiAgentSubagentTask200 = RestResponseAiAgentSubAgentTask;
+export type CancelAiAgentSubagentTask200 = RestResponseAiAgentSubAgentTaskCancelResult;
 
 export type CancelAiAgentSubagentTaskMutationRequest = AiAgentSubAgentTaskCancelBody;
 

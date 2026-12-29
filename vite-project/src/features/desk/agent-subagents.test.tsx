@@ -32,11 +32,11 @@ vi.mock('./agent-images', async () => {
 
 const summary = (id: string, extra: Partial<AiAgentSubAgentSummary> = {}): AiAgentSubAgentSummary => ({
     subagent_id: id, child_session_id: `child-${id}`, name: `Research ${id}`, device_refs: null, version: 1,
-    unfinished_tasks: 1, pending_question: false, pending_approval: false, unread_tasks: 0, read_through_seq: 0,
+    unfinished_tasks: 1, active_turn: false, pending_question: false, pending_approval: false, waiting_device_ref: null, unread_tasks: 0,
     created_at: `2026-11-26T00:00:0${id.length}Z`, updated_at: '2026-11-26T00:00:09Z', ...extra });
 const task = (id: string, state: AiAgentSubAgentTask['state']): AiAgentSubAgentTask => ({
     task_id: id, subagent_id: 'a', title: `Task ${id}`, details: 'Check the free space',
-    acceptance_criteria: ['Report the free space'], state, revision: 2, ended_seq: null,
+    acceptance_criteria: ['Report the free space'], state, revision: 2, ended_seq: null, owner_read: false,
     result: state === 'done' ? { summary: '120 GB free', evidence_refs: [] } : null,
     created_at: '2026-11-26T00:00:00Z', updated_at: '2026-11-26T00:00:01Z' });
 
@@ -138,4 +138,14 @@ it('shows one tab per subagent, owner needs first, with unfinished and unread ma
 it('hides the tabs when the conversation has no subagents', () => {
     render(<AgentConversationTabs agents={agentsFor(null, [])} />);
     expect(screen.queryByRole('tablist')).toBeNull();
+});
+
+it('shows active turn and waiting device cues with accessible labels', () => {
+    const running = summary('run', { active_turn: true });
+    const waiting = summary('wait', { waiting_device_ref: 'dev-alpha' });
+    const agents = agentsFor(null, [running, waiting]);
+    render(<AgentConversationTabs agents={agents} />);
+    const tabs = screen.getAllByRole('tab');
+    expect(within(tabs[1]).getByLabelText(tMock('pages.aiAgent.subagents.activeTurn'))).toBeInTheDocument();
+    expect(within(tabs[2]).getByLabelText(tMock('pages.aiAgent.subagents.waitingDevice', { device: 'dev-alpha' }))).toBeInTheDocument();
 });

@@ -651,6 +651,8 @@ export default {
   'pages.aiAgent.subagents.taskStates.cancelled': "Cancelled",
   'pages.aiAgent.subagents.pendingApproval': "Waiting for approval",
   'pages.aiAgent.subagents.pendingQuestion': "Waiting for your answer",
+  'pages.aiAgent.subagents.activeTurn': "Running",
+  'pages.aiAgent.subagents.waitingDevice': "Waiting for device {{device}}",
   'pages.aiAgent.subagents.delete': "Delete subagent",
   'pages.aiAgent.subagents.deleteTitle': "Delete “{{name}}”?",
   'pages.aiAgent.subagents.deleteDescription': "Its unfinished tasks are cancelled, its current work stops and the main agent is told.",

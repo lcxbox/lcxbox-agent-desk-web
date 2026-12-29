@@ -32,6 +32,8 @@ pub struct Model {
     pub revision: i64,
     /// Assigned under the child lock when the task ends.
     pub ended_seq: Option<i64>,
+    /// Set once the owner displays this ended task.
+    pub owner_read_at_ms: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
 }

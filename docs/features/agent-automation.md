@@ -112,16 +112,16 @@ For work you request directly, the main agent need not wake again for the same p
 
 The main agent can keep persistent subagents for a conversation and assign them tasks. Each subagent has its own conversation and a task list; it decides how to complete its tasks and records each task as to do, in progress, blocked, done, could not finish or cancelled. The main agent and a subagent can also send each other ordinary messages, for example to clarify a task. A subagent keeps its conversation across tasks, so follow-ups to earlier work go to the subagent that did it.
 
-Subagents appear as tabs at the bottom of the conversation, next to the main conversation. A tab shows the subagent's name, its number of unfinished tasks, a dot for ended tasks you have not seen, and a highlighted title while it waits for your approval or answer. Opening a tab shows:
+Subagents appear as tabs at the bottom of the conversation, next to the main conversation. A tab shows the subagent's name, its number of unfinished tasks, a dot for ended tasks you have not seen, status cues while it is running or waiting for an offline device, and a highlighted title while it waits for your approval or answer. Opening a tab shows:
 
-- **Tasks**: each task's title, state and result summary. Expand a task to see its details and acceptance criteria. Select **Cancel task** to cancel an unfinished one; both the subagent and the main agent are told.
+- **Tasks**: each task's title, state and current result summary (stale summaries are cleared when the state changes without a new summary). Expand a task to see its details and acceptance criteria. Select **Cancel task** to cancel an unfinished one; both the subagent and the main agent are told. When that was the last unfinished task with no other pending input, the subagent's current turn also stops (running background services stay up).
 - The subagent's conversation: its messages, reasoning, tool calls and screenshots.
 - Its questions and approvals. Answer and decide them in the tab, as in the main conversation.
 - **Delete subagent**: cancels its unfinished tasks, stops its current work and tells the main agent. A deleted subagent disappears from every client; actions still open in another client are rejected after it refreshes.
 
-The **+** menu of a tab opens the subagent's attachments, context, working directories, permission history and background tasks. When subagents wait for you, a notice above the main input links to each of them. Viewing ended tasks in the tab marks them read on all your clients.
+The **+** menu of a tab opens the subagent's attachments, context, working directories, permission history and background tasks. When subagents wait for you, a notice above the main input links to each of them. Only the ended tasks actually displayed in the tab are marked read on your clients; unloaded older tasks remain unread.
 
-When a task changes state or a subagent sends a message, the update reaches the main agent. An idle main conversation starts a turn when an update still needs attention. the main agent reads the results and decides whether the work is done. While a goal or scheduled run is working, updates arrive with its next step instead. The main agent can also wait for updates of selected tasks. Updates and their results are information from the subagent: they never grant permissions.
+When a task changes state or a subagent sends a message, the update reaches the main agent. An idle main conversation starts a turn when an update still needs attention. The main agent reads the results and decides whether the work is done. While a goal or scheduled run is working, updates arrive with its next step instead. The main agent can also wait for updates of selected tasks. Updates and their results are information from the subagent: they never grant permissions.
 
 If a subagent stops while tasks are still unfinished, or uses up its allowance, the main agent is told and can send it a message to continue.
 

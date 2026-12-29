@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { v4 } from 'uuid';
 import { deskErrorCodeEnum } from '@/services/types';
-import type { AiAgentDelegationSnapshot, AiAgentSubAgentSummary, AiAgentSubAgentTask, AiAgentSubAgentTaskPage,
+import type { AiAgentDelegationSnapshot, AiAgentSubAgentSummary, AiAgentSubAgentTask, AiAgentSubAgentTaskCancelResult, AiAgentSubAgentTaskPage,
     PermissionDecisionBody, PermissionRequestDto } from '@/services/types';
 import { projectPersistedSnapshot, type PersistedSnapshot } from './use-ai-agent-chat';
 import type { AgentDirectoryOperation } from './agent-file-scope';
@@ -68,7 +68,7 @@ export function useAiAgentSubagents({ connection, conversation, session, snapsho
     const [updating, setUpdating] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const operation = useRef<object | null>(null);
-    const readThrough = useRef(new Map<string, number>());
+    const reportedReadIds = useRef(new Map<string, Set<string>>());
     const childSeqWatermark = useRef(new Map<string, { generation: number; seq: number; retractionRev: number }>());
 
     const subagents = snapshot.subagents;
@@ -89,7 +89,7 @@ export function useAiAgentSubagents({ connection, conversation, session, snapsho
     }, []);
     useEffect(() => {
         setSelectedId(null); reset(); operation.current = null; setUpdating(false);
-        readThrough.current.clear();
+        reportedReadIds.current.clear();
         childSeqWatermark.current.clear();
     }, [scope, reset]);
     // A deleted subagent leaves the snapshot; its tab closes.
@@ -181,29 +181,46 @@ export function useAiAgentSubagents({ connection, conversation, session, snapsho
         } finally { if (selectedRef.current === id) setTasksLoading(false); }
     }, [selected, tasksCursor, tasksLoading, tasksUrl, failed]);
 
-    // The owner's read position moves to the newest ended task shown in the tab.
+    // Mark only the ended tasks currently loaded and shown to the owner, in bounded batches.
     useEffect(() => {
         if (!selected || !session) return;
-        const shown = Math.max(0, ...tasks.map(task => task.ended_seq ?? 0));
-        const reported = readThrough.current.get(selected.subagent_id) ?? selected.read_through_seq;
-        if (shown <= Math.max(reported, selected.read_through_seq)) return;
-        readThrough.current.set(selected.subagent_id, shown);
-        void request('/api/my/ai-agent-session/subagents/read', body({ subagent_id: selected.subagent_id,
-            through_seq: shown })).then(onChanged).catch(() => readThrough.current.delete(selected.subagent_id));
+        const at = currentScope.current;
+        const subagentId = selected.subagent_id;
+        let reported = reportedReadIds.current.get(subagentId);
+        if (!reported) {
+            reported = new Set<string>();
+            reportedReadIds.current.set(subagentId, reported);
+        }
+        const batch = tasks
+            .filter(task => taskIsEnded(task) && !task.owner_read && !reported!.has(task.task_id))
+            .slice(0, 50)
+            .map(task => task.task_id);
+        if (batch.length === 0) return;
+        for (const id of batch) reported.add(id);
+        void request('/api/my/ai-agent-session/subagents/read', body({ subagent_id: subagentId,
+            task_ids: batch })).then(() => {
+            if (currentScope.current === at) onChanged();
+        }).catch(() => {
+            if (currentScope.current !== at) return;
+            const current = reportedReadIds.current.get(subagentId);
+            if (current) for (const id of batch) current.delete(id);
+        });
     }, [tasks, selected, session, body, onChanged]);
 
     const mutate = useCallback(async (path: string, payload: unknown, after?: (value: unknown) => void) => {
         if (!selected || operation.current) return false;
+        const at = currentScope.current;
         const id = selected.subagent_id;
         const token = {}; operation.current = token; setUpdating(true); setError(null);
         try {
             const value = await request<unknown>(`/api/my/ai-agent-session/${path}`, payload);
-            after?.(value);
+            if (currentScope.current !== at) return false;
+            if (selectedRef.current === id) after?.(value);
             onChanged();
             if (selectedRef.current === id) await load(selected, true);
             return true;
         } catch (reason) {
-            if (selectedRef.current === id) failed(reason, 'pages.aiAgent.subagents.controlFailed');
+            if (currentScope.current === at && selectedRef.current === id) failed(reason, 'pages.aiAgent.subagents.controlFailed');
             return false;
         } finally { if (operation.current === token) { operation.current = null; setUpdating(false); } }
     }, [selected, onChanged, load, failed]);
@@ -211,7 +228,10 @@ export function useAiAgentSubagents({ connection, conversation, session, snapsho
     const cancelTask = useCallback((task: AiAgentSubAgentTask) => {
         if (!selected || taskIsEnded(task)) return Promise.resolve(false);
         return mutate('subagents/tasks/cancel', body({ subagent_id: selected.subagent_id, task_id: task.task_id,
-            expected_revision: task.revision }), value => setTasks(prior => mergeTasks(prior, [value as AiAgentSubAgentTask])));
+            expected_revision: task.revision }), value => {
+            const result = value as AiAgentSubAgentTaskCancelResult;
+            setTasks(prior => mergeTasks(prior, [result.task]));
+        });
     }, [selected, body, mutate]);
 
     const deleteSubagent = useCallback(async () => {

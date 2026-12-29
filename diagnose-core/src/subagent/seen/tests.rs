@@ -42,7 +42,7 @@ fn page(n: usize) -> ModelRequest {
             "title":"Disk","state":if index==1 {"blocked"} else {"done"},"revision":3,
             "details":"Find free space","acceptance_criteria":["Size"],
             "result":{"summary":"100 GB free","evidence_refs":["private-child-result"]},
-            "ended_seq":1,"created_at":"2026-12-01T12:00:00Z","updated_at":"2026-12-01T12:00:02Z"
+            "ended_seq":1,"owner_read":false,"created_at":"2026-12-01T12:00:00Z","updated_at":"2026-12-01T12:00:02Z"
         })).collect::<Vec<_>>();
         let content = json!({"items":items,"next_cursor":"cursor"}).to_string();
         let result_id = format!("{id}-result");

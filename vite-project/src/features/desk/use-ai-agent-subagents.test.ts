@@ -9,13 +9,13 @@ import { fullSnapshotSections } from '@/test-utils/agent-snapshot';
 
 vi.mock('react-i18next', () => import('@/test-utils/i18n-mock').then(m => m.reactI18nextMock()));
 const subagent: AiAgentSubAgentSummary = { subagent_id: 'agent-1', child_session_id: 'child-1', name: 'Disk checker',
-    device_refs: null, version: 3, unfinished_tasks: 1, pending_question: false, pending_approval: true,
-    unread_tasks: 1, read_through_seq: 0, created_at: '2026-11-26T00:00:00Z', updated_at: '2026-11-26T00:00:01Z' };
+    device_refs: null, version: 3, unfinished_tasks: 1, active_turn: false, pending_question: false, pending_approval: true,
+    waiting_device_ref: null, unread_tasks: 1, created_at: '2026-11-26T00:00:00Z', updated_at: '2026-11-26T00:00:01Z' };
 const snapshot: AiAgentDelegationSnapshot = { parent_session_id: null, subagent_id: null, subagents: [subagent] };
-const task = (id: string, state: AiAgentSubAgentTask['state'], ended_seq: number | null = null): AiAgentSubAgentTask => ({
+const task = (id: string, state: AiAgentSubAgentTask['state'], ended_seq: number | null = null, owner_read = false): AiAgentSubAgentTask => ({
     task_id: id, subagent_id: 'agent-1', title: `Task ${id}`, details: 'Check the free space',
     acceptance_criteria: ['Report the free space'], state, result: state === 'done' ? { summary: '120 GB free', evidence_refs: [] } : null,
-    revision: 2, ended_seq, created_at: `2026-11-26T00:00:0${id.length}Z`, updated_at: '2026-11-26T00:00:02Z' });
+    revision: 2, ended_seq, owner_read, created_at: `2026-11-26T00:00:0${id.length}Z`, updated_at: '2026-11-26T00:00:02Z' });
 const permission = { requestId: 'child-permission', inputRevision: 1, state: 'pending', items: [] } as unknown as PermissionRequestDto;
 const child: PersistedSnapshot = { ...fullSnapshotSections(), sessionId: 'child-1', seq: 2, active: false, requestId: 'child-request',
     inputRevision: 1, controlRevision: 1, mainStopped: false, messages: [], permissionRequests: [permission],
@@ -63,22 +63,22 @@ describe('owner subagent tabs', () => {
         unmount();
     });
 
-    it('marks ended tasks read up to the newest one shown, once', async () => {
-        const fetch = serve([task('a', 'done', 4), task('bb', 'todo')]);
+    it('marks only displayed unread ended tasks read, once', async () => {
+        const fetch = serve([task('a', 'done', 4), task('already', 'done', 2, true), task('bb', 'todo')]);
         const { result, unmount } = renderHook(() => useAiAgentSubagents(props));
         act(() => result.current.open(subagent));
         await waitFor(() => expect(fetch.mock.calls.some(([url]) => url.endsWith('/subagents/read'))).toBe(true));
         const reads = fetch.mock.calls.filter(([url]) => url.endsWith('/subagents/read'));
         expect(reads).toHaveLength(1);
         expect(JSON.parse(reads[0][1]!.body as string)).toEqual({ connection: 'device', session: 'root-1',
-            conversation: 'owner-conversation', subagent_id: 'agent-1', through_seq: 4 });
+            conversation: 'owner-conversation', subagent_id: 'agent-1', task_ids: ['a'] });
         await waitFor(() => expect(props.onChanged).toHaveBeenCalled());
         unmount();
     });
 
     it("cancels a task at its revision and does not cancel an ended one", async () => {
         const fetch = serve([task('a', 'in_progress')], url => url.endsWith('/subagents/tasks/cancel')
-            ? ok({ ...task('a', 'cancelled'), revision: 3 }) : undefined);
+            ? ok({ task: { ...task('a', 'cancelled'), revision: 3 }, subagent_stopped: true }) : undefined);
         const { result, unmount } = renderHook(() => useAiAgentSubagents(props));
         act(() => result.current.open(subagent));
         await waitFor(() => expect(result.current.tasks).toHaveLength(1));
@@ -87,7 +87,31 @@ describe('owner subagent tabs', () => {
         const cancel = fetch.mock.calls.find(([url]) => url.endsWith('/subagents/tasks/cancel'));
         expect(JSON.parse(cancel![1]!.body as string)).toMatchObject({ subagent_id: 'agent-1', task_id: 'a', expected_revision: 2 });
         expect(fetch.mock.calls.filter(([url]) => url.endsWith('/subagents/tasks/cancel'))).toHaveLength(1);
+        expect(result.current.tasks[0]?.state).toBe('cancelled');
         expect(props.onChanged).toHaveBeenCalled();
+        unmount();
+    });
+
+    it('caps markRead batches at 50 tasks and rolls back reported IDs on failure', async () => {
+        const many = Array.from({ length: 55 }, (_, i) => task(`t-${String(i).padStart(2, '0')}`, 'done', i + 1));
+        let failRead = true;
+        const fetch = serve(many, url => url.endsWith('/subagents/read')
+            ? (failRead ? { ok: true, json: async () => ({ success: false, code: 13, message: 'retry' }) } : ok(subagent))
+            : undefined);
+        const { result, unmount } = renderHook(() => useAiAgentSubagents(props));
+        act(() => result.current.open(subagent));
+        await waitFor(() => expect(fetch.mock.calls.some(([url]) => url.endsWith('/subagents/read'))).toBe(true));
+        const firstRead = fetch.mock.calls.find(([url]) => url.endsWith('/subagents/read'));
+        const firstIds = JSON.parse(firstRead![1]!.body as string).task_ids as string[];
+        expect(firstIds).toHaveLength(50);
+        failRead = false;
+        // Re-opening after failure should allow retrying the same batch.
+        await waitFor(() => expect(fetch.mock.calls.filter(([url]) => url.endsWith('/subagents/read'))).toHaveLength(1));
+        act(() => { result.current.close(); });
+        act(() => { result.current.open(subagent); });
+        await waitFor(() => expect(fetch.mock.calls.filter(([url]) => url.endsWith('/subagents/read'))).toHaveLength(2));
+        const secondRead = fetch.mock.calls.filter(([url]) => url.endsWith('/subagents/read'))[1];
+        expect(JSON.parse(secondRead[1]!.body as string).task_ids).toEqual(firstIds);
         unmount();
     });
 

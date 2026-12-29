@@ -684,7 +684,7 @@ async fn the_owner_cancels_a_task_and_both_agents_are_told() {
         .await
         .unwrap();
     assert_eq!(
-        cancelled.state,
+        cancelled.task.state,
         desk_agent_protocol::ai_agent::subagent::SubAgentTaskState::Cancelled
     );
     assert_eq!(
@@ -1007,7 +1007,6 @@ async fn main_wake_after_release(adjust: bool) {
         model_calls_used: Set(0),
         tool_calls_used: Set(0),
         ended_seq: Set(0),
-        owner_read_seq: Set(0),
         version: Set(1),
         created_at: Set(0),
         updated_at: Set(0),
@@ -1246,7 +1245,6 @@ async fn wake_and_fresh_children_compacted_notifications_recall_and_clear_once()
         model_calls_used: Set(0),
         tool_calls_used: Set(0),
         ended_seq: Set(0),
-        owner_read_seq: Set(0),
         version: Set(1),
         created_at: Set(0),
         updated_at: Set(0),
@@ -1770,6 +1768,176 @@ async fn idle_children_are_filtered_in_sql_and_waiting_device_is_discovered() {
     assert_eq!(candidates.len(), 1);
     assert!(!candidates[0].has_input);
     assert!(candidates[0].waiting_device.is_some());
+}
+
+#[tokio::test]
+async fn summary_projects_waiting_device_and_cancel_stops_only_when_no_tasks_remain() {
+    let (db, mut root) = input_fixture().await;
+    let store = SubAgentStore::new(db.clone());
+    let created = execute(
+        &db,
+        &mut root,
+        "create-agent",
+        desk_agent_protocol::tool_names::SUBAGENT_MANAGE,
+        serde_json::json!({"operation":"create","name":"ops","instructions":"check"}),
+    )
+    .await
+    .unwrap();
+    let subagent_id = created["subagent_id"].as_str().unwrap().to_owned();
+    let t1 = execute(
+        &db,
+        &mut root,
+        "assign-1",
+        desk_agent_protocol::tool_names::SUBAGENT_MANAGE_TASK,
+        serde_json::json!({
+            "operation": "assign",
+            "subagent_id": subagent_id,
+            "title": "Task 1",
+            "details": "d1",
+            "acceptance_criteria": []
+        }),
+    )
+    .await
+    .unwrap();
+    let t2 = execute(
+        &db,
+        &mut root,
+        "assign-2",
+        desk_agent_protocol::tool_names::SUBAGENT_MANAGE_TASK,
+        serde_json::json!({
+            "operation": "assign",
+            "subagent_id": subagent_id,
+            "title": "Task 2",
+            "details": "d2",
+            "acceptance_criteria": []
+        }),
+    )
+    .await
+    .unwrap();
+    let row = subagent_row::Entity::find()
+        .filter(subagent_row::Column::SubagentId.eq(&subagent_id))
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut child = tools::child_session_on(&db, &row).await.unwrap();
+    child.subagent_wait = Some(desk_diagnose_core::subagent::wait::SubAgentWait {
+        wait_id: "w-dev".into(),
+        tool_call_id: "c-dev".into(),
+        result_message_id: "m-dev".into(),
+        target: desk_diagnose_core::subagent::wait::WaitTarget::Device {
+            target_ref: "99999".into(),
+        },
+    });
+    session_row::Entity::update_many()
+        .col_expr(
+            session_row::Column::StateJson,
+            sea_orm::sea_query::Expr::value(child.encode_json_for_storage().unwrap()),
+        )
+        .filter(session_row::Column::ConversationId.eq(&row.child_conversation_id))
+        .exec(&db)
+        .await
+        .unwrap();
+    let summary = snapshot::summary_on(&db, &row).await.unwrap();
+    assert!(!summary.active_turn);
+    assert_eq!(summary.waiting_device_ref, None);
+    let listed = execute(
+        &db,
+        &mut root,
+        "list-agents",
+        desk_agent_protocol::tool_names::SUBAGENT_LIST,
+        serde_json::json!({"target":"agents"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        listed["subagents"][0]["active_turn"],
+        serde_json::json!(false)
+    );
+    assert_eq!(
+        listed["subagents"][0]["waiting_device_ref"],
+        serde_json::json!(null)
+    );
+
+    let first = store
+        .cancel_task_for_owner(
+            &root.conversation_id,
+            &root.actor_id,
+            &root.device_id,
+            &subagent_id,
+            t1["task_id"].as_str().unwrap(),
+            1,
+        )
+        .await
+        .unwrap();
+    assert!(!first.subagent_stopped);
+    assert!(
+        tools::child_session_on(&db, &row)
+            .await
+            .unwrap()
+            .subagent_wait
+            .is_some()
+    );
+
+    let second = execute(
+        &db,
+        &mut root,
+        "cancel-2",
+        desk_agent_protocol::tool_names::SUBAGENT_MANAGE_TASK,
+        serde_json::json!({
+            "operation": "cancel",
+            "task_id": t2["task_id"].as_str().unwrap(),
+            "expected_revision": 1
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(second["subagent_stopped"], serde_json::json!(true));
+    assert!(
+        tools::child_session_on(&db, &row)
+            .await
+            .unwrap()
+            .subagent_wait
+            .is_none()
+    );
+
+    let mut attention = Vec::new();
+    owner_attention::augment_owner_attention_on(&db, &root.actor_id, None, &mut attention)
+        .await
+        .unwrap();
+    assert_eq!(attention.len(), 1);
+    let after_one = store
+        .mark_read_for_owner(
+            &root.conversation_id,
+            &root.actor_id,
+            &root.device_id,
+            &subagent_id,
+            &[t1["task_id"].as_str().unwrap().to_owned()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(after_one.unread_tasks, 1);
+    attention.clear();
+    owner_attention::augment_owner_attention_on(&db, &root.actor_id, None, &mut attention)
+        .await
+        .unwrap();
+    assert_eq!(attention.len(), 1);
+    let after_all = store
+        .mark_read_for_owner(
+            &root.conversation_id,
+            &root.actor_id,
+            &root.device_id,
+            &subagent_id,
+            &[t2["task_id"].as_str().unwrap().to_owned()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(after_all.unread_tasks, 0);
+    attention.clear();
+    owner_attention::augment_owner_attention_on(&db, &root.actor_id, None, &mut attention)
+        .await
+        .unwrap();
+    assert!(attention.is_empty());
 }
 
 include!(concat!(

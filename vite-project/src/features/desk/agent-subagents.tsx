@@ -152,6 +152,10 @@ export function AgentSubagents({ agents, connected, canDecide, interactive, expo
     const cancelTask = (task: AiAgentSubAgentTask) => { void agents.cancelTask(task); };
     const detailsContent = () => <div className="space-y-4">
         <p className="text-sm font-medium">{subagent.name}</p>
+        {(subagent.active_turn || subagent.waiting_device_ref) && <div className="flex flex-wrap gap-2">
+            {subagent.active_turn && <Badge variant="secondary">{t('pages.aiAgent.subagents.activeTurn')}</Badge>}
+            {subagent.waiting_device_ref && <Badge variant="outline">{t('pages.aiAgent.subagents.waitingDevice', { device: subagent.waiting_device_ref })}</Badge>}
+        </div>}
         <p className="break-words text-xs text-muted-foreground">{subagent.device_refs?.length
             ? subagent.device_refs.join(' · ') : t('pages.aiAgent.subagents.allDevices')}</p>
         <p className="text-xs text-muted-foreground">{formatLocalTime(subagent.created_at)}</p>
@@ -317,7 +321,7 @@ export function AgentConversationTabs({ agents, mainNeedsApproval = false }: {
     }, []);
     const hasTabs = subagents.length > 0;
     const order = subagents.map(subagent => subagent.subagent_id).join('|');
-    const layout = subagents.map(subagent => `${subagent.subagent_id}:${subagent.name}:${subagent.unfinished_tasks}:${needsOwner(subagent)}`).join('|');
+    const layout = subagents.map(subagent => `${subagent.subagent_id}:${subagent.name}:${subagent.unfinished_tasks}:${needsOwner(subagent)}:${subagent.active_turn}:${subagent.waiting_device_ref ?? ''}`).join('|');
     const selectedId = agents.selected?.subagent_id;
     useEffect(() => {
         const element = viewport.current;
@@ -380,6 +384,8 @@ export function AgentConversationTabs({ agents, mainNeedsApproval = false }: {
             {needsOwner(subagent) && <span className="sr-only">{t(subagent.pending_question
                 ? 'pages.aiAgent.subagents.pendingQuestion' : 'pages.aiAgent.subagents.pendingApproval')}</span>}
             {subagent.unfinished_tasks > 0 && <Badge variant="outline">{subagent.unfinished_tasks}</Badge>}
+            {!needsOwner(subagent) && subagent.waiting_device_ref && <Badge variant="outline" aria-label={t('pages.aiAgent.subagents.waitingDevice', { device: subagent.waiting_device_ref })} className="max-w-28 truncate">{subagent.waiting_device_ref}</Badge>}
+            {!needsOwner(subagent) && !subagent.waiting_device_ref && subagent.active_turn && <span aria-label={t('pages.aiAgent.subagents.activeTurn')} className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />}
             {subagent.unread_tasks > 0 && <span aria-label={t('pages.aiAgent.subagents.unread')} className="h-2 w-2 shrink-0 rounded-full bg-primary" />}
         </Button>)}
         </div>

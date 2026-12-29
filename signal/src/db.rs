@@ -557,6 +557,14 @@ async fn create_subagent_indexes<C: ConnectionTrait + crate::config::ConfigConne
             .to_owned(),
         Index::create()
             .if_not_exists()
+            .name("idx_subagent_task_unread")
+            .table(task::Entity)
+            .col(task::Column::SubagentId)
+            .col(task::Column::OwnerReadAtMs)
+            .col(task::Column::EndedSeq)
+            .to_owned(),
+        Index::create()
+            .if_not_exists()
             .name("idx_subagent_mailbox_subagent_pending")
             .table(mailbox::Entity)
             .col(mailbox::Column::SubagentId)

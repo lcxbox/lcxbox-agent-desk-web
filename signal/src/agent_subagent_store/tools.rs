@@ -235,6 +235,8 @@ impl SubAgentStore {
         let label = caller_label(held, call)?;
         let mut next = held.clone();
         let mut receipt = None;
+        let mut wait_ends =
+            desk_diagnose_core::model_observability::permission::PendingWaitEnds::default();
         let payload = desk_diagnose_core::future::boxed(|| {
             run_operation(
                 &txn,
@@ -245,6 +247,7 @@ impl SubAgentStore {
                 &label,
                 now,
                 &mut receipt,
+                &mut wait_ends,
             )
         })
         .await?;
@@ -290,6 +293,12 @@ impl SubAgentStore {
                 .await?;
         }
         desk_diagnose_core::future::boxed(|| async { txn.commit().await }).await?;
+        if !wait_ends.is_empty() {
+            wait_ends.submit(
+                now.timestamp_millis(),
+                crate::model_metrics::runtime::submit,
+            );
+        }
         next.version = version;
         *held = next;
         Ok(ToolReceipt {
@@ -320,6 +329,7 @@ async fn run_operation(
     label: &DataEnvelope,
     now: sea_orm::prelude::DateTimeUtc,
     receipt: &mut Option<ChatMessage>,
+    wait_ends: &mut desk_diagnose_core::model_observability::permission::PendingWaitEnds,
 ) -> Result<serde_json::Value, DbErr> {
     let now_ms = now.timestamp_millis();
     let root = root_id(session).to_owned();
@@ -425,13 +435,28 @@ async fn run_operation(
                     .map_err(store_error)?;
                 let mut item = summary_json(session, &row, unfinished)?;
                 let child = child_session_on(txn, &row).await?;
-                item["waiting_for_owner"] = serde_json::json!(
-                    child
-                        .owner_question
-                        .as_ref()
-                        .is_some_and(|question| question.open)
-                        || child.terminal_permission_request_id.is_some()
-                );
+                let pending_question = child
+                    .owner_question
+                    .as_ref()
+                    .is_some_and(|question| question.open);
+                let pending_approval = child.terminal_permission_request_id.is_some()
+                    || child.decision_pause.is_some();
+                let waiting_device_ref =
+                    desk_diagnose_core::subagent::wait::waiting_device_ref(&child).map(
+                        |public_ref| {
+                            session
+                                .ui_references
+                                .device_alias(&public_ref)
+                                .map(str::to_owned)
+                                .unwrap_or(public_ref)
+                        },
+                    );
+                item["active_turn"] = serde_json::json!(child.turn_state.is_active());
+                item["pending_question"] = serde_json::json!(pending_question);
+                item["pending_approval"] = serde_json::json!(pending_approval);
+                item["waiting_device_ref"] = serde_json::json!(waiting_device_ref);
+                item["waiting_for_owner"] =
+                    serde_json::json!(pending_question || pending_approval);
                 items.push(item);
             }
             Ok::<_, DbErr>(serde_json::json!({"subagents": items}))
@@ -482,7 +507,7 @@ async fn run_operation(
             let row = subagent_store::find_on(txn, &root, &actor, &task.subagent_id)
                 .await
                 .map_err(store_error)?;
-            let (task, _) = subagent_store::change_task_on(
+            let (task, updated_row) = subagent_store::change_task_on(
                 txn,
                 &row,
                 &task,
@@ -497,7 +522,36 @@ async fn run_operation(
             )
             .await
             .map_err(store_error)?;
-            task_json(&task)
+            let remaining = subagent_store::unfinished_count_on(txn, &updated_row.subagent_id)
+                .await
+                .map_err(store_error)?;
+            let has_input =
+                subagent_store::has_pending_non_cancel_input_on(txn, &updated_row.subagent_id)
+                    .await
+                    .map_err(store_error)?;
+            let subagent_stopped = if remaining == 0 && !has_input {
+                let (_, closed_waits) = deletion::stop_subagent_on(
+                    txn,
+                    &updated_row,
+                    TaskActor::MainAgent,
+                    &format!("cancel_task:{}", task.task_id),
+                    now,
+                    native_cancel::Services::Keep,
+                )
+                .await?;
+                wait_ends.extend(closed_waits);
+                true
+            } else {
+                false
+            };
+            let mut value = task_json(&task)?;
+            if let Some(object) = value.as_object_mut() {
+                object.insert(
+                    "subagent_stopped".into(),
+                    serde_json::json!(subagent_stopped),
+                );
+            }
+            Ok::<_, DbErr>(value)
         })
         .await?,
         Operation::MessageSubAgent {

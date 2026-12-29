@@ -4,7 +4,7 @@
 
 pub use desk_agent_protocol::ai_agent::subagent::{
     AiAgentStopControl, AiAgentStopResult, AiAgentSubAgentSummary, AiAgentSubAgentTask,
-    AiAgentSubAgentTaskPage,
+    AiAgentSubAgentTaskCancelResult, AiAgentSubAgentTaskPage,
 };
 use serde::Deserialize;
 use utoipa::ToSchema;
@@ -115,7 +115,7 @@ pub struct AiAgentDirectoryControlBody {
     pub operation: AiAgentDirectoryControlAction,
 }
 
-/// Advance the owner's read position of one subagent to what was displayed.
+/// Mark specific ended tasks of one subagent read as displayed.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AiAgentSubAgentReadBody {
@@ -123,8 +123,8 @@ pub struct AiAgentSubAgentReadBody {
     pub conversation: Option<String>,
     pub session: Option<String>,
     pub subagent_id: String,
-    /// The last ended task the owner saw; the position never moves back.
-    pub through_seq: u64,
+    /// Ended task ids shown to the owner; at most `MAX_SUBAGENT_TASK_PAGE_SIZE`.
+    pub task_ids: Vec<String>,
 }
 
 /// Idempotency is the immutable native request/generation pair, not the latest turn.

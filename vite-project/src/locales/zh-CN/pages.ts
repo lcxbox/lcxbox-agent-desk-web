@@ -651,6 +651,8 @@ export default {
   'pages.aiAgent.subagents.taskStates.cancelled': "已取消",
   'pages.aiAgent.subagents.pendingApproval': "等待审批",
   'pages.aiAgent.subagents.pendingQuestion': "等待你回答",
+  'pages.aiAgent.subagents.activeTurn': "执行中",
+  'pages.aiAgent.subagents.waitingDevice': "等待设备 {{device}} 上线",
   'pages.aiAgent.subagents.delete': "删除子智能体",
   'pages.aiAgent.subagents.deleteTitle': "删除“{{name}}”？",
   'pages.aiAgent.subagents.deleteDescription': "它未结束的任务会被取消，正在进行的工作会停止，主智能体会收到通知。",

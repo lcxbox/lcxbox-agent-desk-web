@@ -40,8 +40,6 @@ pub struct Model {
     pub tool_calls_used: i64,
     /// The last sequence assigned to an ended task.
     pub ended_seq: i64,
-    /// The owner's read position among ended tasks, synced across clients.
-    pub owner_read_seq: i64,
     #[sea_orm(indexed)]
     pub deleted_at_ms: Option<i64>,
     pub version: i64,

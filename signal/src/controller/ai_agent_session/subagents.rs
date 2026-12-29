@@ -82,7 +82,7 @@ pub async fn list_ai_agent_subagent_tasks(
 
 #[utoipa::path(tag = TAG, summary = "Cancel one of a subagent's tasks",
     request_body = AiAgentSubAgentTaskCancelBody,
-    responses((status = 200, body = RestResponse<AiAgentSubAgentTask>)))]
+    responses((status = 200, body = RestResponse<AiAgentSubAgentTaskCancelResult>)))]
 #[post("/my/ai-agent-session/subagents/tasks/cancel")]
 pub async fn cancel_ai_agent_subagent_task(
     connection_map: web::Data<SharedConnectionMap>,
@@ -147,7 +147,7 @@ pub async fn delete_ai_agent_subagent(
     Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(true)))
 }
 
-#[utoipa::path(tag = TAG, summary = "Mark a subagent's ended tasks read up to what was displayed",
+#[utoipa::path(tag = TAG, summary = "Mark displayed ended tasks of a subagent read",
     request_body = AiAgentSubAgentReadBody,
     responses((status = 200, body = RestResponse<AiAgentSubAgentSummary>)))]
 #[post("/my/ai-agent-session/subagents/read")]
@@ -173,7 +173,7 @@ pub async fn mark_ai_agent_subagent_read(
             &actor_id,
             &device_id,
             &body.subagent_id,
-            body.through_seq,
+            &body.task_ids,
         )
         .await
         .map_err(|error| control_failed(error, "Subagent not found or not accessible"))?;

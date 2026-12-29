@@ -105,10 +105,23 @@ pub struct AiAgentSubAgentTask {
     pub state: SubAgentTaskState,
     pub result: Option<SubAgentTaskResult>,
     pub revision: u64,
-    /// Position among this subagent's ended tasks, for the owner's read state.
+    /// Position among this subagent's ended tasks.
     pub ended_seq: Option<u64>,
+    /// Whether the owner has marked this ended task read.
+    pub owner_read: bool,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaRead, SchemaWrite, ToSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct AiAgentSubAgentTaskCancelResult {
+    pub task: AiAgentSubAgentTask,
+    /// True when no unfinished task or non-cancel input remained and the
+    /// subagent's current turn was stopped with the cancellation.
+    pub subagent_stopped: bool,
 }
 
 #[derive(
@@ -135,11 +148,13 @@ pub struct AiAgentSubAgentSummary {
     pub device_refs: Option<Vec<String>>,
     pub version: u64,
     pub unfinished_tasks: u32,
+    pub active_turn: bool,
     pub pending_question: bool,
     pub pending_approval: bool,
-    /// Tasks that ended after the owner's read position.
+    /// Public reference of the device this subagent is currently waiting for.
+    pub waiting_device_ref: Option<String>,
+    /// Ended tasks the owner has not marked read yet.
     pub unread_tasks: u32,
-    pub read_through_seq: u64,
     pub created_at: String,
     pub updated_at: String,
 }
