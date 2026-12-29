@@ -4368,6 +4368,23 @@ describe('reasoning draft state machine and resync guards', () => {
         return { ...rendered, snapshotResolvers, startTurn, resolveSnapshots, resolveNextSnapshot };
     }
 
+    it.each(['markdown', 'bar'])('stops the thinking indicator when a %s display part arrives', kind => {
+        const { result, unmount, startTurn } = setupDraftTest('desk-display-reasoning-' + kind);
+        try {
+            const { emit } = startTurn();
+            emit(0, { kind: 'status', status: 'accepted' });
+            emit(1, { kind: 'reasoning_partial', model_step_id: 1, partial_summary: 'Checking' });
+            expect(result.current.isReasoningStreaming).toBe(true);
+            emit(2, { kind: 'partial', model_step_id: 1, message_id: 'answer-1',
+                display_delta: { is_start: true, part: { segment: 1, position: 1, kind, text: 'Memory', rows: [] } } });
+            expect(result.current.isReasoningStreaming).toBe(false);
+            expect(result.current.reasoningPartial).toBe('Checking');
+            expect(result.current.preview?.parts[0].text).toBe('Memory');
+        } finally {
+            unmount();
+        }
+    });
+
     it.each(['answer', 'reasoning_partial'])('clears an outdated chart before %s', kind => {
         const { result, unmount, startTurn } = setupDraftTest(`desk-chart-step-${kind}`);
         try {

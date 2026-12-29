@@ -1734,7 +1734,10 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
         let display_capable = session.surface == AgentSessionSurface::AiAgent
             && crate::openui::supports_display(session)
             && deps.model.command_completion_event_id().is_none();
-        let mixed = display_capable && session.skills.openui(session.input_revision);
+        let mixed = display_capable
+            && session
+                .skills
+                .openui_enabled(session.input_revision, &skill_catalog);
         session.ui_references.openui = mixed;
         let sample_changed = mixed
             && crate::openui::register_samples(&mut session.ui_references, &session.conversation)?;
@@ -2403,7 +2406,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     }
                     delivered_owner_image_ids = delivery.delivered_ids;
                 }
-                if mixed {
+                if sample_tokens > 0 {
                     reused_preparation = None;
                 }
                 let preparation = match reused_preparation {

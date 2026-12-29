@@ -90,15 +90,17 @@ fn content(name: &str, version: u64) -> StoredSkillContent {
 }
 
 #[test]
-fn openui_requires_loading_for_this_revision() {
+fn openui_rendering_defaults_on_and_only_loaded_instructions_survive_disabling() {
     let mut state = SkillState::default();
     let mut catalog = bundled();
-    assert!(!state.openui(1));
+    assert!(state.openui_enabled(1, &catalog));
+    assert!(state.uses(1).is_empty());
     state
         .apply(1, &load("bundled/openui", None), &catalog)
         .unwrap();
-    assert!(state.openui(1));
-    assert!(!state.openui(2));
+    assert!(state.openui_enabled(1, &catalog));
+    assert!(state.openui_enabled(2, &catalog));
+    assert!(state.uses(2).is_empty());
     assert!(
         state
             .project(1, owner_proof(), &destination(), &catalog)
@@ -107,7 +109,9 @@ fn openui_requires_loading_for_this_revision() {
             .any(|m| m.text.contains("GeneratedChart"))
     );
     catalog.disabled_bundled.push("openui".into());
-    assert!(state.openui(1));
+    assert!(state.openui_enabled(1, &catalog));
+    assert!(!state.openui_enabled(2, &catalog));
+    assert!(!SkillState::default().openui_enabled(1, &catalog));
     assert!(
         SkillState::default()
             .apply(2, &load("bundled/openui", None), &catalog)

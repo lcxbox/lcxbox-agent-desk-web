@@ -3873,6 +3873,7 @@ export function useAiAgentChat({
             ? null : interactiveId,
         partial,
         reasoningPartial,
+        isReasoningStreaming: draftState.kind === 'streaming' && !!reasoningPartial && !partial && !preview?.parts.length,
         draftState,
         status,
         error: historyRestoreFailed ? 'history_restore_failed' : error ?? directoryError,

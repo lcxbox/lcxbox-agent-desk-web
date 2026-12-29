@@ -40,6 +40,95 @@ impl ModelSeam for SkillModel {
 }
 
 #[tokio::test]
+async fn openui_streams_and_replays_without_loading_instructions_or_inventing_samples() {
+    use desk_agent_protocol::display::DisplayKind;
+    let sessions = MemSession::default();
+    let mut seed = PersistedAgentSession::new(
+        "conv",
+        "actor",
+        "device",
+        1,
+        scope(),
+        "2026-11-05T00:00:00Z",
+    );
+    seed.surface = crate::session::AgentSessionSurface::AiAgent;
+    *sessions.inner.borrow_mut() = Some(seed);
+    let body = r#"Memory
+```openui
+root = Stack([GeneratedChart("bar","Top","MB",["Used"],[["A",848],["B",831]]),Button("data",1)])
+```
+```openui
+root = Stack([GeneratedChart("pie","Split","GB",["GB"],[["Used",17],["Free",15]]),Form("Next",[["text","Filter","optional",[]]])])
+```
+```openui
+root = Stack([Metrics("msg1",["cpuPct"])])
+```"#;
+    let model = SkillModel(ScriptModel {
+        turns: RefCell::new([answer(body)].into()),
+        requests: Rc::new(RefCell::new(vec![])),
+    });
+    let tools = RecordingTools {
+        calls: Rc::new(RefCell::new(vec![])),
+        reply: "unused".into(),
+    };
+    let events = RefCell::new(Vec::new());
+    let mut sink =
+        crate::stream::StreamingTurnSink::new(|event| events.borrow_mut().push(event), "req");
+    let clock = || "2026-11-05T00:00:00Z".to_string();
+    let result = run_agent_turn(
+        &deps(&sessions, &model, &tools, &[], &clock),
+        claim(),
+        ChatMessage::text("user", ChatRole::User, "Plot memory"),
+        &mut sink,
+    )
+    .await
+    .unwrap();
+    let LoopOutcome::Answered(text) = result else {
+        panic!("expected answer")
+    };
+    assert!(text.contains("Top") && text.contains("Split") && !text.contains("Stack("));
+    assert!(tools.calls.borrow().is_empty());
+    let requests = model.0.requests.borrow();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        !requests[0]
+            .messages
+            .iter()
+            .any(|m| m.text.contains("GeneratedChart("))
+    );
+    let saved = sessions.inner.borrow();
+    let saved = saved.as_ref().unwrap();
+    assert!(saved.skills.uses(saved.input_revision).is_empty());
+    let stored = saved.encode_json_for_storage().unwrap();
+    let restored = PersistedAgentSession::decode_boxed_json(&stored).unwrap();
+    let message = restored.conversation.last().unwrap();
+    let parts = crate::openui::Document::project(message, &Default::default());
+    let kinds = parts.iter().map(|p| p.kind).collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        [
+            DisplayKind::Markdown,
+            DisplayKind::Bar,
+            DisplayKind::Button,
+            DisplayKind::Pie,
+            DisplayKind::Form,
+            DisplayKind::Unavailable
+        ]
+    );
+    let events = events.borrow();
+    let preview = events
+        .iter()
+        .filter_map(|e| {
+            e.display_delta.as_ref().map(|d| {
+                assert_eq!(e.message_id.as_ref(), Some(&message.message_id));
+                d.part.kind
+            })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(preview, kinds);
+}
+
+#[tokio::test]
 async fn native_skill_load_persists_first_party_text_and_only_projects_requested_reference() {
     let sessions = MemSession::default();
     let mut seed = PersistedAgentSession::new(
