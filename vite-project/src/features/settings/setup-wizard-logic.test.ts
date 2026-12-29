@@ -77,6 +77,11 @@ describe("mergeSecurityCapabilities", () => {
         expect(mergeSecurityCapabilities({ ...base, approval_timeout: 120 }, { allow_remote_control: true }).approval_timeout).toBe(120)
         expect(mergeSecurityCapabilities({ ...base, approval_timeout: null }, { allow_remote_control: true }).approval_timeout).toBeNull()
     })
+
+    it("applies explicit approval_timeout updates including 0 (never timeout)", () => {
+        expect(mergeSecurityCapabilities({ ...base, approval_timeout: 120 }, { approval_timeout: 0 }).approval_timeout).toBe(0)
+        expect(mergeSecurityCapabilities({ ...base, approval_timeout: 0 }, { approval_timeout: 60 }).approval_timeout).toBe(60)
+    })
 })
 
 describe("connection helpers", () => {

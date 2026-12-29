@@ -208,6 +208,18 @@ describe("TurnSettings — interface addresses", () => {
             .data
         expect((payload.interfaces as { external: string }[])[0].external).toBe("[2001:db8::1]:3478")
     })
+
+    it("rejects a reversed relay port range before submitting", async () => {
+        turnQuery.data = { data: { ...SAVED, enable_turn: true } }
+        render(<TurnSettings />)
+
+        fireEvent.change(screen.getByLabelText("Relay Min Port"), { target: { value: "50100" } })
+        fireEvent.change(screen.getByLabelText("Relay Max Port"), { target: { value: "50050" } })
+        fireEvent.click(screen.getByRole("button", { name: /save settings/i }))
+
+        expect(await screen.findByText(/Minimum port cannot exceed maximum port/i)).toBeInTheDocument()
+        expect(updateTurnSettings).not.toHaveBeenCalled()
+    })
 })
 
 describe("TurnSettings — session diagnostics", () => {

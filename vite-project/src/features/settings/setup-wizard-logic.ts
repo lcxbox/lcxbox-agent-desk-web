@@ -81,17 +81,21 @@ export function getSetupWizardSteps(startupMode: string | null | undefined): Set
 }
 
 /**
- * Merge capability toggle edits onto the currently loaded `SecuritySettings`
- * while preserving `approval_timeout` verbatim (including `0` for never timeout).
+ * Merge capability toggle edits (and optional `approval_timeout`) onto the
+ * currently loaded `SecuritySettings`. When `approval_timeout` is omitted from
+ * `patch`, the stored value is preserved verbatim (including `0` for never timeout).
  */
 export function mergeSecurityCapabilities(
     current: SecuritySettings,
-    patch: Partial<SecurityToggles>,
+    patch: Partial<SecurityToggles> & { approval_timeout?: number | null },
 ): SecuritySettings {
+    const hasTimeoutPatch = Object.prototype.hasOwnProperty.call(patch, "approval_timeout")
     return {
         ...current,
         ...patch,
-        approval_timeout: current.approval_timeout ?? null,
+        approval_timeout: hasTimeoutPatch
+            ? (patch.approval_timeout ?? null)
+            : (current.approval_timeout ?? null),
     }
 }
 

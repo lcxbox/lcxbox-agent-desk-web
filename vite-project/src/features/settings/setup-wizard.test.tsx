@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { MemoryRouter } from "react-router-dom"
 import type {
@@ -8,6 +8,7 @@ import type {
     OutboundView,
     SecuritySettings,
     ServerInfo,
+    TurnSettings,
 } from "@/services/types"
 
 vi.mock("react-i18next", () => import("@/test-utils/i18n-mock").then((m) => m.reactI18nextMock()))
@@ -18,13 +19,23 @@ const h = vi.hoisted(() => ({
     security: null as SecuritySettings | null,
     mainModel: null as ModelGatewaySnapshotPublic | null,
     approvalModel: null as ApprovalGatewaySnapshotPublic | null,
+    turnSettings: null as TurnSettings | null,
     markVisited: vi.fn(async () => ({ success: true, data: { visited: true } })),
     verifyConnection: vi.fn(),
     updateOutbound: vi.fn(async () => ({ success: true, data: null })),
     updateSecurity: vi.fn(async () => ({ success: true, data: null })),
+    updateAiAgent: vi.fn(async () => ({ success: true, data: { enabled: true, revision: "2" } })),
+    updateAiPolicy: vi.fn(async () => ({ success: true, data: null })),
     updateMainModel: vi.fn(async () => ({ success: true, data: null })),
     testMainModel: vi.fn(async () => ({ success: true, data: { latency_ms: 12 } })),
+    updateApprovalModel: vi.fn(async () => ({ success: true, data: null })),
+    testApprovalModel: vi.fn(async () => ({
+        success: true,
+        data: { latency_ms: 18, observation_status: "candidate_only" },
+    })),
     reuseApproval: vi.fn(async () => ({ success: true, data: null })),
+    updateTurnSettings: vi.fn(async () => ({ success: true, data: null })),
+    refetchServerInfo: vi.fn(async () => ({})),
     confirm: vi.fn(async () => true),
     toast: vi.fn(),
 }))
@@ -45,7 +56,7 @@ vi.mock("@/features/layout/service-install-dialog", () => ({
 vi.mock("@/services/hooks/systemController/useQueryServerInfo", () => ({
     useQueryServerInfo: () => ({
         data: h.serverInfo ? { data: h.serverInfo } : undefined,
-        refetch: vi.fn(),
+        refetch: h.refetchServerInfo,
     }),
 }))
 vi.mock("@/services/hooks/setupWizardController/useGetSetupWizardStatus", () => ({
@@ -87,16 +98,31 @@ vi.mock("@/services/hooks/securityController/useUpdateSecuritySettings", () => (
     useUpdateSecuritySettings: () => ({ mutateAsync: h.updateSecurity, isPending: false }),
 }))
 vi.mock("@/services/hooks/aiModelController/useQueryAiAgentSettings", () => ({
+    queryAiAgentSettingsQueryKey: () => [{ url: "/api/desk/settings/ai-agent" }] as const,
     useQueryAiAgentSettings: () => ({ data: { data: { enabled: true, revision: "1" } }, refetch: vi.fn() }),
 }))
 vi.mock("@/services/hooks/aiModelController/useUpdateAiAgentSettings", () => ({
-    useUpdateAiAgentSettings: () => ({ mutateAsync: vi.fn(), isPending: false }),
+    useUpdateAiAgentSettings: () => ({ mutateAsync: h.updateAiAgent, isPending: false }),
 }))
 vi.mock("@/services/hooks/aiModelController/useQueryAiPolicySettings", () => ({
-    useQueryAiPolicySettings: () => ({ data: { data: { exec_enabled: false } }, refetch: vi.fn() }),
+    useQueryAiPolicySettings: () => ({
+        data: {
+            data: {
+                exec_enabled: true,
+                exec_pty_enabled: true,
+                exec_pty_supported: true,
+                interactive_elevation_enabled: false,
+                interactive_elevation_supported: false,
+                max_concurrent_executions: 4,
+                max_background_executions: 4,
+                max_command_runtime_seconds: 300,
+            },
+        },
+        refetch: vi.fn(),
+    }),
 }))
 vi.mock("@/services/hooks/aiModelController/useUpdateAiPolicySettings", () => ({
-    useUpdateAiPolicySettings: () => ({ mutateAsync: vi.fn(), isPending: false }),
+    useUpdateAiPolicySettings: () => ({ mutateAsync: h.updateAiPolicy, isPending: false }),
 }))
 vi.mock("@/services/hooks/aiModelController/useQueryCollectionPolicySettings", () => ({
     useQueryCollectionPolicySettings: () => ({ data: { data: { allow_screen: true, allow_logs: false } }, refetch: vi.fn() }),
@@ -122,7 +148,10 @@ vi.mock("@/services/hooks/approvalModelProviderController/useGetApprovalModelPro
     }),
 }))
 vi.mock("@/services/hooks/approvalModelProviderController/useUpdateApprovalModelProvider", () => ({
-    useUpdateApprovalModelProvider: () => ({ mutateAsync: vi.fn(), isPending: false }),
+    useUpdateApprovalModelProvider: () => ({ mutateAsync: h.updateApprovalModel, isPending: false }),
+}))
+vi.mock("@/services/hooks/approvalModelProviderController/useTestApprovalModelProvider", () => ({
+    useTestApprovalModelProvider: () => ({ mutateAsync: h.testApprovalModel, isPending: false }),
 }))
 vi.mock("@/services/hooks/approvalModelProviderController/useReuseAiGatewayForApproval", () => ({
     useReuseAiGatewayForApproval: () => ({ mutateAsync: h.reuseApproval, isPending: false }),
@@ -132,12 +161,12 @@ vi.mock("@/services/hooks/turnController/useGetTurnInfo", () => ({
 }))
 vi.mock("@/services/hooks/turnController/useQueryTurnSettings", () => ({
     useQueryTurnSettings: () => ({
-        data: { data: { enable_turn: false, realm: "localhost", interfaces: [] } },
+        data: h.turnSettings ? { data: h.turnSettings } : undefined,
         refetch: vi.fn(),
     }),
 }))
 vi.mock("@/services/hooks/turnController/useUpdateTurnSettings", () => ({
-    useUpdateTurnSettings: () => ({ mutateAsync: vi.fn(), isPending: false }),
+    useUpdateTurnSettings: () => ({ mutateAsync: h.updateTurnSettings, isPending: false }),
 }))
 
 import { SetupWizard } from "./setup-wizard"
@@ -198,6 +227,7 @@ beforeEach(() => {
             max_context_tokens: 131072,
             runtime_max_output_tokens: 4096,
             output_limit_field: "max_tokens",
+            response_format: "json_object",
             reasoning_contract: "deepseek_chat",
             anthropic_prefix_binding: true,
             request_options: { extra: 1 },
@@ -214,6 +244,12 @@ beforeEach(() => {
             model: "old-approval",
             base_url: "https://old.example.com/v1",
             api_key_set: true,
+            max_context_tokens: 131072,
+            runtime_max_output_tokens: 2048,
+            output_limit_field: "max_tokens",
+            reasoning_contract: "conservative",
+            anthropic_prefix_binding: false,
+            request_options: {},
             connection_revision: "ac-1",
             profile_revision: "ap-1",
             configuration_revision: "acfg-1",
@@ -221,30 +257,49 @@ beforeEach(() => {
         },
         profiles: { revision: "aps-1", active_profile_id: null, profiles: [] },
     } as unknown as ApprovalGatewaySnapshotPublic
+    h.turnSettings = {
+        enable_turn: true,
+        realm: "localhost",
+        interfaces: [],
+        relay_min_port: 50000,
+        relay_max_port: 50050,
+    } as TurnSettings
 })
 
 describe("SetupWizard", () => {
-    it("marks visited on mount and crops steps by startup_mode", async () => {
-        h.serverInfo = { ...h.serverInfo!, startup_mode: "signaling" }
+    it("marks visited on mount, crops steps by startup_mode, and omits config navigation links", async () => {
+        h.serverInfo = { ...h.serverInfo!, startup_mode: "default" }
         const view = renderWizard()
         await waitFor(() => expect(h.markVisited).toHaveBeenCalledTimes(1))
+
+        for (const label of [
+            /Desktop Permissions/,
+            /Outbound Connection/,
+            /Security & AI Policy/,
+            /AI & Approval Models/,
+            /TURN Relay/,
+        ]) {
+            fireEvent.click(screen.getByRole("button", { name: label }))
+            expect(screen.queryAllByRole("link")).toHaveLength(0)
+        }
+        view.unmount()
+
+        h.serverInfo = { ...h.serverInfo!, startup_mode: "signaling" }
+        const sigView = renderWizard()
         expect(screen.queryByRole("button", { name: /Desktop Permissions/ })).toBeNull()
         expect(screen.queryByRole("button", { name: /Outbound Connection/ })).toBeNull()
-        expect(screen.getByRole("button", { name: /AI & Approval Models/ })).toBeInTheDocument()
-        expect(screen.getByRole("button", { name: /TURN Relay/ })).toBeInTheDocument()
-        // signaling mode includes the AI Agent switch in the AI models step
         expect(await screen.findByRole("switch", { name: "Enable AI Agent" })).toBeInTheDocument()
-        view.unmount()
+        sigView.unmount()
 
         h.serverInfo = { ...h.serverInfo!, startup_mode: "desk-server" }
         renderWizard()
         fireEvent.click(screen.getByRole("button", { name: /Summary & Service/ }))
         expect(screen.queryByRole("link", { name: "Desk" })).toBeNull()
         expect(screen.queryByRole("link", { name: "AI Agent" })).toBeNull()
-        expect(screen.getByRole("link", { name: "System Settings" })).toBeInTheDocument()
+        expect(screen.queryByRole("link", { name: "System Settings" })).toBeNull()
     })
 
-    it("keeps service installation only in Summary step and shows OS notices (B3)", () => {
+    it("keeps service installation only in Summary step and exposes manual refresh on host readiness", async () => {
         const originalLocation = window.location
         Object.defineProperty(window, "location", {
             configurable: true,
@@ -266,6 +321,9 @@ describe("SetupWizard", () => {
             expect(screen.getByText("Open in a local browser")).toBeInTheDocument()
             expect(screen.queryByRole("button", { name: "Install Service" })).toBeNull()
 
+            fireEvent.click(screen.getByRole("button", { name: "Refresh status" }))
+            await waitFor(() => expect(h.refetchServerInfo).toHaveBeenCalledTimes(1))
+
             fireEvent.click(screen.getByRole("button", { name: /Summary & Service/ }))
             expect(screen.getByText(/migrates your saved config\.toml/)).toBeInTheDocument()
             expect(screen.getByRole("button", { name: "Install Service" })).toBeInTheDocument()
@@ -274,7 +332,54 @@ describe("SetupWizard", () => {
         }
     })
 
-    it("fences out-of-order probes, verifies saved token by revision, and confirms URL reuse (B1)", async () => {
+    it("saves require_secure_signaling immediately and supports standalone signaling verification and save", async () => {
+        h.outbound = {
+            ...h.outbound!,
+            signaling_url: "wss://sig-old.example.com/api/desk/signaling",
+            signaling_token_configured: true,
+            signaling_revision: "sig-9",
+        }
+        h.verifyConnection.mockResolvedValueOnce({
+            data: { ok: true, reached: true, auth_ok: true, secure: true },
+        })
+
+        renderWizard()
+        fireEvent.click(screen.getByRole("button", { name: /Outbound Connection/ }))
+
+        fireEvent.click(screen.getByRole("switch", { name: /Require TLS for public signaling/i }))
+        await waitFor(() =>
+            expect(h.updateOutbound).toHaveBeenCalledWith({
+                data: { require_secure_signaling: false },
+            }),
+        )
+
+        const sigCard = screen.getByText("Standalone Signaling Server").parentElement!.parentElement!
+        fireEvent.click(within(sigCard).getByRole("button", { name: "Verify connection" }))
+        await waitFor(() =>
+            expect(h.verifyConnection).toHaveBeenCalledWith({
+                data: { target: "signaling", expected_revision: "sig-9" },
+            }),
+        )
+
+        fireEvent.change(within(sigCard).getByLabelText("Remote Signaling Server URL"), {
+            target: { value: "wss://sig-new.example.com/api/desk/signaling" },
+        })
+        fireEvent.click(within(sigCard).getByRole("button", { name: "Save" }))
+        await waitFor(() => expect(h.confirm).toHaveBeenCalledTimes(1))
+        await waitFor(() =>
+            expect(h.updateOutbound).toHaveBeenLastCalledWith({
+                data: {
+                    signaling: {
+                        expected_revision: "sig-9",
+                        url: "wss://sig-new.example.com/api/desk/signaling",
+                        confirm_reuse: true,
+                    },
+                },
+            }),
+        )
+    })
+
+    it("fences out-of-order probes, verifies saved Manager token by revision, and confirms URL reuse", async () => {
         let resolveFirst!: (value: unknown) => void
         h.verifyConnection.mockImplementationOnce(
             () => new Promise((resolve) => { resolveFirst = resolve }),
@@ -293,22 +398,21 @@ describe("SetupWizard", () => {
 
         renderWizard()
         fireEvent.click(screen.getByRole("button", { name: /Outbound Connection/ }))
+        const mgrCard = screen.getByText("Enterprise Manager").parentElement!.parentElement!
 
-        // Unchanged URL + blank token verifies against saved revision
-        fireEvent.click(screen.getByRole("button", { name: "Verify connection" }))
+        fireEvent.click(within(mgrCard).getByRole("button", { name: "Verify connection" }))
         await waitFor(() => expect(h.verifyConnection).toHaveBeenCalledTimes(1))
         expect(h.verifyConnection).toHaveBeenLastCalledWith({
             data: { target: "manager", expected_revision: "rev-7" },
         })
 
-        // Out-of-order slow probe is discarded when domain changes
-        const domainInput = screen.getByLabelText("Manager domain")
+        const domainInput = within(mgrCard).getByLabelText("Manager domain")
         h.verifyConnection.mockReset()
         h.verifyConnection.mockImplementationOnce(
             () => new Promise((resolve) => { resolveFirst = resolve }),
         )
         fireEvent.change(domainInput, { target: { value: "slow.example.com" } })
-        fireEvent.click(screen.getByRole("button", { name: "Resolve" }))
+        fireEvent.click(within(mgrCard).getByRole("button", { name: "Resolve" }))
 
         fireEvent.change(domainInput, { target: { value: "fresh.example.com" } })
         await act(async () => {
@@ -322,7 +426,6 @@ describe("SetupWizard", () => {
             })
         })
 
-        // Immediately clicking Verify after editing domain must probe fresh.example.com, NOT old saved URL
         h.verifyConnection.mockResolvedValueOnce({
             data: {
                 ok: true,
@@ -334,18 +437,17 @@ describe("SetupWizard", () => {
                 resolved_url: "wss://fresh.example.com/api/desk/signaling",
             },
         })
-        fireEvent.click(screen.getByRole("button", { name: "Verify connection" }))
+        fireEvent.click(within(mgrCard).getByRole("button", { name: "Verify connection" }))
         await waitFor(() => expect(h.verifyConnection).toHaveBeenCalledTimes(2))
         expect(h.verifyConnection).toHaveBeenLastCalledWith({
             data: { target: "manager", input: "fresh.example.com", token: undefined },
         })
 
-        // Edit full URL without replacing token -> confirm reuse & send confirm_reuse: true
-        fireEvent.click(screen.getByRole("button", { name: /Advanced/ }))
-        fireEvent.change(screen.getByLabelText("Full connection URL"), {
+        fireEvent.click(within(mgrCard).getByRole("button", { name: /Advanced/ }))
+        fireEvent.change(within(mgrCard).getByLabelText("Full connection URL"), {
             target: { value: "wss://new.example.com/api/desk/signaling" },
         })
-        fireEvent.click(screen.getByRole("button", { name: "Save" }))
+        fireEvent.click(within(mgrCard).getByRole("button", { name: "Save" }))
         await waitFor(() => expect(h.confirm).toHaveBeenCalledTimes(1))
         await waitFor(() =>
             expect(h.updateOutbound).toHaveBeenCalledWith({
@@ -371,14 +473,15 @@ describe("SetupWizard", () => {
         })
         renderWizard()
         fireEvent.click(screen.getByRole("button", { name: /Outbound Connection/ }))
+        const mgrCard = screen.getByText("Enterprise Manager").parentElement!.parentElement!
 
-        fireEvent.change(screen.getByLabelText("Manager domain"), {
+        fireEvent.change(within(mgrCard).getByLabelText("Manager domain"), {
             target: { value: "brand-new.example.com" },
         })
-        fireEvent.change(screen.getByLabelText("API token"), {
+        fireEvent.change(within(mgrCard).getByLabelText("API token"), {
             target: { value: "new-secret" },
         })
-        fireEvent.click(screen.getByRole("button", { name: "Save" }))
+        fireEvent.click(within(mgrCard).getByRole("button", { name: "Save" }))
 
         await waitFor(() =>
             expect(h.verifyConnection).toHaveBeenCalledWith({
@@ -398,32 +501,25 @@ describe("SetupWizard", () => {
         )
     })
 
-    it("sends manager expected_revision when toggling only manager_enabled", async () => {
-        renderWizard()
-        fireEvent.click(screen.getByRole("button", { name: /Outbound Connection/ }))
-
-        fireEvent.click(screen.getByRole("switch", { name: "Enable manager connection" }))
-        fireEvent.click(screen.getByRole("button", { name: "Save" }))
-
-        await waitFor(() =>
-            expect(h.updateOutbound).toHaveBeenCalledWith({
-                data: {
-                    manager: { expected_revision: "rev-7" },
-                    manager_enabled: false,
-                },
-            }),
-        )
-    })
-
-    it("resets protocol-specific fields when switching main AI model to open_ai_responses", async () => {
+    it("requires re-entering api_key when switching main AI model protocol and resets protocol-specific fields", async () => {
         renderWizard()
         fireEvent.click(screen.getByRole("button", { name: /AI & Approval Models/ }))
+        const mainCard = screen.getByText("Main Conversation Model").closest("[class*='rounded-xl']")! as HTMLElement
 
-        // Change protocol via Radix Select trigger
-        fireEvent.click(screen.getByRole("combobox"))
+        // default mode also shows AI Agent toggle
+        expect(screen.getByRole("switch", { name: "Enable AI Agent" })).toBeInTheDocument()
+
+        fireEvent.click(within(mainCard).getByRole("combobox"))
         fireEvent.click(await screen.findByRole("option", { name: "OpenAI Responses" }))
 
-        fireEvent.click(screen.getByRole("button", { name: "Test connection" }))
+        expect(within(mainCard).getByText(/Re-enter the API key/i)).toBeInTheDocument()
+        expect(within(mainCard).getByRole("button", { name: "Save" })).toBeDisabled()
+        expect(within(mainCard).getByRole("button", { name: "Test connection" })).toBeDisabled()
+
+        fireEvent.change(within(mainCard).getByLabelText("API Key"), {
+            target: { value: "sk-new" },
+        })
+        fireEvent.click(within(mainCard).getByRole("button", { name: "Test connection" }))
         await waitFor(() => expect(h.testMainModel).toHaveBeenCalledTimes(1))
         expect(h.testMainModel).toHaveBeenCalledWith({
             data: expect.objectContaining({
@@ -433,11 +529,11 @@ describe("SetupWizard", () => {
                 reasoning_contract: "conservative",
                 anthropic_prefix_binding: false,
                 request_options: {},
+                api_key: "sk-new",
             }),
         })
 
-        // Save button lives on the main model card (first Save button on this step)
-        fireEvent.click(screen.getByRole("button", { name: "Save" }))
+        fireEvent.click(within(mainCard).getByRole("button", { name: "Save" }))
         await waitFor(() => expect(h.updateMainModel).toHaveBeenCalledTimes(1))
         expect(h.updateMainModel).toHaveBeenCalledWith({
             data: expect.objectContaining({
@@ -446,24 +542,60 @@ describe("SetupWizard", () => {
                 reasoning_contract: "conservative",
                 anthropic_prefix_binding: false,
                 request_options: {},
+                api_key: "sk-new",
             }),
         })
     })
 
-    it("preserves approval_timeout = 0 when saving security capabilities (B2)", async () => {
+    it("supports editing approval_timeout and configuring independent approval model with candidate_only hint", async () => {
         renderWizard()
         fireEvent.click(screen.getByRole("button", { name: /Security & AI Policy/ }))
+
         fireEvent.click(screen.getByRole("button", { name: "Allow all (unattended)" }))
-        fireEvent.click(screen.getByRole("button", { name: "Save" }))
+        fireEvent.click(screen.getByLabelText("Approval Timeout"))
+        fireEvent.click(await screen.findByRole("option", { name: "2m" }))
+        fireEvent.click(screen.getAllByRole("button", { name: "Save" })[0])
 
         await waitFor(() => expect(h.updateSecurity).toHaveBeenCalledTimes(1))
         expect(h.updateSecurity).toHaveBeenCalledWith({
             data: expect.objectContaining({
                 allow_remote_control: true,
                 allow_terminal: true,
-                approval_timeout: 0,
+                approval_timeout: 120,
             }),
         })
+
+        fireEvent.click(screen.getByRole("button", { name: /AI & Approval Models/ }))
+        fireEvent.click(screen.getByRole("button", { name: /Configure independent approval model/i }))
+        const approvalCard = screen.getByText("AI Approval Model").closest("[class*='rounded-xl']")! as HTMLElement
+        fireEvent.click(within(approvalCard).getByRole("button", { name: "Test connection" }))
+
+        await waitFor(() => expect(h.testApprovalModel).toHaveBeenCalledTimes(1))
+        await waitFor(() =>
+            expect(h.toast).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    description: expect.stringMatching(/do not record probe observations/i),
+                }),
+            ),
+        )
+    })
+
+    it("sends manager expected_revision when toggling only manager_enabled", async () => {
+        renderWizard()
+        fireEvent.click(screen.getByRole("button", { name: /Outbound Connection/ }))
+        const mgrCard = screen.getByText("Enterprise Manager").parentElement!.parentElement!
+
+        fireEvent.click(within(mgrCard).getByRole("switch", { name: "Enable manager connection" }))
+        fireEvent.click(within(mgrCard).getByRole("button", { name: "Save" }))
+
+        await waitFor(() =>
+            expect(h.updateOutbound).toHaveBeenCalledWith({
+                data: {
+                    manager: { expected_revision: "rev-7" },
+                    manager_enabled: false,
+                },
+            }),
+        )
     })
 
     it("prompts confirmation before reusing main model over existing approval config", async () => {
@@ -485,5 +617,41 @@ describe("SetupWizard", () => {
                 expected_source_profile_revision: "mp-1",
             },
         })
+    })
+
+    it("allows adding TURN interfaces inline and blocks reversed port ranges", async () => {
+        renderWizard()
+        fireEvent.click(screen.getByRole("button", { name: /TURN Relay/ }))
+
+        fireEvent.change(screen.getByLabelText("Relay Min Port"), { target: { value: "50100" } })
+        fireEvent.change(screen.getByLabelText("Relay Max Port"), { target: { value: "50050" } })
+        fireEvent.click(screen.getByRole("button", { name: "Save" }))
+        expect(await screen.findByText(/Minimum port cannot exceed maximum port/i)).toBeInTheDocument()
+        expect(h.updateTurnSettings).not.toHaveBeenCalled()
+
+        fireEvent.change(screen.getByLabelText("Relay Min Port"), { target: { value: "50000" } })
+        fireEvent.click(screen.getByRole("button", { name: /Add interface/i }))
+        fireEvent.change(screen.getByLabelText("External Address"), {
+            target: { value: "203.0.113.10:3478" },
+        })
+        fireEvent.click(screen.getByRole("button", { name: "Save" }))
+
+        await waitFor(() =>
+            expect(h.updateTurnSettings).toHaveBeenCalledWith({
+                data: {
+                    enable_turn: true,
+                    realm: "localhost",
+                    relay_min_port: 50000,
+                    relay_max_port: 50050,
+                    interfaces: [
+                        {
+                            transport: "udp",
+                            listen: "0.0.0.0:3478",
+                            external: "203.0.113.10:3478",
+                        },
+                    ],
+                },
+            }),
+        )
     })
 })
