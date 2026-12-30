@@ -3448,8 +3448,8 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                 let uses = if terminal { item.suggested_max_uses } else { 1 };
                 let body: PermissionDecisionBody = serde_json::from_value(json!({
                     "conversation":intent, "connection":connection, "requestId":request.request_id, "items":[{
-                        "itemId":item.item_id,"decision":"approve","resource_scope":item.resource_scope,
-                        "operation_scope":item.operation_scope,"ttl_seconds":60,"max_uses":uses
+                        "itemId":item.item_id,"decision":"approve","resourceScope":item.resource_scope,
+                        "operationScope":item.operation_scope,"maxUses":uses
                     }]
                 }))
                 .unwrap();
@@ -4258,8 +4258,8 @@ async fn targetless_web_decision_resumes_the_original_model_turn_without_a_host(
     };
     let body: PermissionDecisionBody = serde_json::from_value(json!({
         "conversation":intent, "requestId":request.request_id,
-        "items":[{"itemId":item.item_id,"decision":"approve","resource_scope":item.resource_scope,
-            "operation_scope":item.operation_scope,"ttl_seconds":60,"max_uses":1}],
+        "items":[{"itemId":item.item_id,"decision":"approve","resourceScope":item.resource_scope,
+            "operationScope":item.operation_scope,"maxUses":1}],
     }))
     .unwrap();
     let response = decide_permission_on(&db, connections, web::Json(body))
@@ -5472,8 +5472,8 @@ async fn selected_native_flow(automatic: bool, artifact: bool, fixed: bool, rest
         let item = &request.items[0];
         let decision: PermissionDecisionBody = serde_json::from_value(json!({
         "conversation":client, "connection":if fixed { Some(&connection_id) } else { None }, "requestId":request.request_id, "items":[{
-            "itemId":item.item_id, "decision":"approve","resource_scope":item.resource_scope,
-            "operation_scope":item.operation_scope,"ttl_seconds":60,"max_uses":1
+            "itemId":item.item_id, "decision":"approve","resourceScope":item.resource_scope,
+            "operationScope":item.operation_scope,"maxUses":1
         }]
     }))
     .unwrap();

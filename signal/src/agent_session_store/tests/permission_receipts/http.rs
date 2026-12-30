@@ -101,8 +101,8 @@ async fn controller_replays_before_readiness_and_rejects_changed_target_without_
     let payload = serde_json::json!({
         "connection":host, "session":"conversation-1", "requestId":"permission-1",
         "items":[{"itemId":"second", "decision":"deny"},
-            {"itemId":"first", "decision":"approve", "resource_scope":["target:device-1"],
-            "operation_scope":["observe"], "ttl_seconds":120,"max_uses":1}],
+            {"itemId":"first", "decision":"approve", "resourceScope":["target:device-1"],
+            "operationScope":["observe"], "maxUses":1}],
     });
     let saved = state(&store).await;
     for _ in 0..2 {
@@ -136,7 +136,7 @@ async fn controller_replays_before_readiness_and_rejects_changed_target_without_
         assert_eq!(state(&store).await, saved);
     }
     let mut changed = payload.clone();
-    changed["items"][1]["max_uses"] = serde_json::json!(2);
+    changed["items"][1]["maxUses"] = serde_json::json!(2);
     let response: serde_json::Value = actix_web::test::call_and_read_body_json(
         &app,
         actix_web::test::TestRequest::post()
