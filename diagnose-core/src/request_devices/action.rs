@@ -275,6 +275,20 @@ pub(crate) fn require_desktop_action_target(
     if requested.is_empty() || requested.iter().any(|r| r.token.starts_with("scope-")) {
         return Err(crate::application_ui::invalid());
     }
+    if input.get("target").is_some() && input.get("application").is_some() {
+        for step in
+            std::iter::once(input).chain(input["remaining_steps"].as_array().into_iter().flatten())
+        {
+            let target = crate::object_lifetime::parse_object_ref(&step["target"])
+                .ok_or_else(crate::application_ui::invalid)?;
+            let app = crate::object_lifetime::parse_object_ref(&step["application"])
+                .ok_or_else(crate::application_ui::invalid)?;
+            if session.ui_references.action_owner(&target, device).as_ref() != Some(&app) {
+                return Err(crate::application_ui::invalid());
+            }
+            requested.retain(|item| item != &app);
+        }
+    }
     if requested
         .iter()
         .all(|reference| session.ui_references.desktop_observed(reference, device))

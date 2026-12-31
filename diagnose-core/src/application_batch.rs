@@ -43,13 +43,13 @@ fn invalid(path: &str, detail: impl std::fmt::Display) -> AgentError {
 fn invalid_for_tool(tool_name: &str, path: &str, detail: impl std::fmt::Display) -> AgentError {
     let format_hint = match tool_name {
         "desktop_send_background_input" => format!(
-            "Background format (1–{MAX_BACKGROUND_STEPS} steps): {{\"application_id\":\"<app>\",\"window_id\":\"<window>\",\"steps\":[{{\"kind\":\"type_text\",\"text\":\"hello\"}}]}}."
+            "Background format (1–{MAX_BACKGROUND_STEPS} steps): {{\"window_id\":\"<window>\",\"steps\":[{{\"kind\":\"type_text\",\"text\":\"hello\"}}]}}."
         ),
         "desktop_run_ui_actions" => format!(
-            "Required UI format (1–{MAX_UI_STEPS} steps): {{\"application_id\":\"<app>\",\"steps\":[{{\"element_id\":\"<control>\",\"action\":{{\"kind\":\"invoke\"}}}}]}}."
+            "Required UI format (1–{MAX_UI_STEPS} steps): {{\"steps\":[{{\"element_id\":\"<control>\",\"action\":{{\"kind\":\"invoke\"}}}}]}}."
         ),
         _ => format!(
-            "Required UI format (1–{MAX_UI_STEPS} steps): {{\"application_id\":\"<app>\",\"steps\":[{{\"element_id\":\"<control>\",\"action\":{{\"kind\":\"invoke\"}}}}]}}. Background format (1–{MAX_BACKGROUND_STEPS} steps): {{\"application_id\":\"<app>\",\"window_id\":\"<window>\",\"steps\":[{{\"kind\":\"type_text\",\"text\":\"hello\"}}]}}."
+            "Required UI format (1–{MAX_UI_STEPS} steps): {{\"steps\":[{{\"element_id\":\"<control>\",\"action\":{{\"kind\":\"invoke\"}}}}]}}. Background format (1–{MAX_BACKGROUND_STEPS} steps): {{\"window_id\":\"<window>\",\"steps\":[{{\"kind\":\"type_text\",\"text\":\"hello\"}}]}}."
         ),
     };
     AgentError {
@@ -282,25 +282,25 @@ pub fn project_schema(tool: &mut ToolSpec) {
     } else {
         json!({"type":"array","minItems":1,"maxItems":max_steps,"items":{"type":"object","properties":{"element_id":p["element_id"],"action":p["action"]},"required":["element_id","action"],"additionalProperties":false}})
     };
-    let mut properties = json!({"application_id":p["application_id"],"steps":steps_schema});
+    let mut properties = json!({"steps":steps_schema});
     if let Some(selector) = p.get("target_ref") {
         properties["target_ref"] = selector.clone();
     }
-    let mut required = vec!["application_id", "steps"];
+    let mut required = vec!["steps"];
     if background {
         properties["window_id"] = p["window_id"].clone();
         required.push("window_id");
     }
     tool.parameters_schema = json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
     tool.description = format!(
-        "Execute {} steps in order in one approved app. Use steps even for one action. {} application_scope must cover ALL actions. One grant use and one writer lease per batch. No rollback or write retries. Preflight rejection runs nothing. Otherwise receive completed count or first failed step/error. Stop on error, cancellation or unknown outcome. Earlier steps completed, later ones did not. Dispatch alone cannot verify application effects. For new windows, layout or async dependencies split the batch and inspect before continuing. Never invent IDs or demand failure acknowledgement. {}",
+        "Execute {} steps in order in one approved app. The host derives the app from the observed targets. Use steps even for one action. {} application_scope must cover ALL actions. One grant use and one writer lease per batch. No rollback or write retries. Preflight rejection runs nothing. Otherwise receive completed count or first failed step/error. Stop on error, cancellation or unknown outcome. Earlier steps completed, later ones did not. Dispatch alone cannot verify application effects. For new windows, layout or async dependencies split the batch and inspect before continuing. Never invent IDs or demand failure acknowledgement. {}",
         if background {
             "background mouse/keyboard"
         } else {
             "semantic UI"
         },
         if background {
-            "First inspect controls by localized/English name or role. Window discovery alone is insufficient. Prefer desktop_run_ui_actions with observed element_id for invoke/select/set_value. Use background input only when semantic actions are unavailable or impractical, with a fresh desktop_capture_screen window_id screenshot. Keyboard needs the app's input window. Never activate the app or move the real cursor."
+            "First inspect controls by localized/English name or role. Window discovery alone is insufficient. Prefer desktop_run_ui_actions with observed element_id for invoke/select/set_value. Use background input only when semantic actions are unavailable or impractical, using window_id. Coordinates require a fresh desktop_capture_screen window screenshot. Keyboard needs the app's input window. Never activate the app or move the real cursor."
         } else {
             "Use observed element_id per step. Use full names from unquoted + flags only (i invoke, t toggle, s select, v set_value, r scroll, f focus, n set_range_value, x set_expanded). For +itf use invoke to activate, toggle to set a state or focus to request focus. select requires s even for a choice or selected item. Split the batch and inspect again if a step depends on changed focus. Prefer semantic UI over background input. Local checks cover set_value, set_range_value, set_expanded, toggle, focus and select at that step only. Do not recheck matched or already_satisfied fields without a new reason. Mismatch or unavailable stops later steps. Inspect only uncertain targets before replanning. Verify save and other effects separately."
         },

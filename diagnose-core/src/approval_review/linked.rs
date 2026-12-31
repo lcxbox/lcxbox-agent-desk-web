@@ -335,15 +335,13 @@ impl Selection<'_> {
         let Ok(application) = serde_json::from_value::<ObjectRef>(app.clone()) else {
             return;
         };
-        let Some(a) = refs.projected_alias(app) else {
-            return;
-        };
-        let Some((source, _)) = refs.desktop_review_source(&application, self.device) else {
-            return;
-        };
-        if let Some(name) = refs
-            .application_label(&application, self.device)
-            .filter(|n| n.len() <= 256)
+        let app_alias = refs.projected_alias(app);
+        let a = app_alias.unwrap_or("target-owner");
+        if let Some(a) = app_alias
+            && let Some((source, _)) = refs.desktop_review_source(&application, self.device)
+            && let Some(name) = refs
+                .application_label(&application, self.device)
+                .filter(|n| n.len() <= 256)
         {
             self.add(
                 json!({"application":a,"name":name}),
@@ -403,10 +401,10 @@ impl Selection<'_> {
                     }
                 }
             }
-            let aliases = vec![
-                (a.into(), application.token.clone()),
-                (alias.into(), reference.token.clone()),
-            ];
+            let mut aliases = vec![(alias.into(), reference.token.clone())];
+            if let Some(a) = app_alias {
+                aliases.push((a.into(), application.token.clone()));
+            }
             self.add(observation, &[id], None, None, aliases);
             if i == 0 {
                 if reference.object_kind == desk_agent_protocol::computer_use::ObjectKind::Window {
@@ -520,16 +518,13 @@ impl Selection<'_> {
                 Some(id)
             };
             let mut returned = vec![];
-            let mut aliases = vec![
-                (
-                    application.into(),
-                    app["token"].as_str().unwrap_or_default().into(),
-                ),
-                (
-                    window.into(),
-                    target["token"].as_str().unwrap_or_default().into(),
-                ),
-            ];
+            let mut aliases = vec![(
+                window.into(),
+                target["token"].as_str().unwrap_or_default().into(),
+            )];
+            if let Some(a) = refs.projected_alias(app) {
+                aliases.push((a.into(), app["token"].as_str().unwrap_or_default().into()));
+            }
             if let Some(root_alias) = root_alias
                 && root_alias != window
                 && root_alias != application
@@ -987,6 +982,29 @@ mod tests {
             links: Default::default(),
         }
     }
+    #[test]
+    fn target_only_evidence_does_not_require_a_synthetic_alias() {
+        let (mut session, input) = desktop();
+        let mut body: Value = serde_json::from_str(&session.conversation[2].text).unwrap();
+        body["ReadContext"]["DesktopUiInspect"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .remove(0);
+        session.conversation[2].text = body.to_string();
+        session.ui_references = Default::default();
+        session
+            .ui_references
+            .observe(&session.conversation)
+            .unwrap();
+        let mut sel = selection(&session);
+        sel.desktop(&input);
+        let linked = sel.links;
+        assert_eq!(json!(linked.observations())[0]["target"], "w1");
+        linked.require_current(&session).unwrap();
+        session.conversation[2].text.clear();
+        assert!(linked.require_current(&session).is_err());
+    }
+
     #[test]
     fn background_target_uses_original_focus_query_and_never_a_control_value() {
         let (mut s, input) = desktop();

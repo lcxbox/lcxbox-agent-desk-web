@@ -27,6 +27,10 @@ struct Fact {
     source: ReferenceSource,
     device: String,
     application: Option<String>,
+    #[serde(default)]
+    explicit_owner: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    window: Option<String>,
     name: Option<String>,
     enabled: UiEnabledState,
     protected: bool,
@@ -80,13 +84,7 @@ impl UiReferenceState {
         let identity_epoch = self.desktop.device_epochs.get(device).copied().unwrap_or(0);
         let mut changed = false;
         let ui = &body["DesktopUiInspect"];
-        let nodes = ui["nodes"].as_array().map_or(&[][..], Vec::as_slice);
-        let application = ui["application_token"].as_str().or_else(|| {
-            nodes
-                .iter()
-                .find(|node| node["object_ref"]["object_kind"] == "application")
-                .and_then(|node| node["object_ref"]["token"].as_str())
-        });
+        let application = ui["application_token"].as_str().filter(|s| !s.is_empty());
         let adapter = serde_json::from_value(ui["adapter"]["kind"].clone()).ok();
         let mut save = |reference: &Value, node: &Value, name: &Value| {
             let Some((prefix, token)) = native_reference(reference) else {
@@ -120,6 +118,10 @@ impl UiReferenceState {
                     source: source.clone(),
                     device: device.into(),
                     application: application.map(str::to_owned),
+                    explicit_owner: application.is_some(),
+                    window: node["location"]["window"]["token"]
+                        .as_str()
+                        .map(str::to_owned),
                     name: (prefix == "a")
                         .then(|| name.as_str().map(str::to_owned))
                         .flatten(),
@@ -368,6 +370,31 @@ impl UiReferenceState {
             })
     }
 
+    /// The worker issues the application, controls and windows in one identity generation.
+    /// This evidence applies to this target only, never to a standalone application grant.
+    pub(crate) fn action_owner(&self, target: &ObjectRef, device: &str) -> Option<ObjectRef> {
+        if !matches!(
+            target.object_kind,
+            ObjectKind::UiElement | ObjectKind::Window
+        ) || target.token.starts_with("scope-")
+        {
+            return None;
+        }
+        let fact = self.fact(target, device)?;
+        let owner = ObjectRef {
+            object_kind: ObjectKind::Application,
+            token: fact.application.clone()?,
+            snapshot_id: target.snapshot_id.clone(),
+        };
+        fact.explicit_owner.then_some(owner)
+    }
+
+    pub(crate) fn in_window(&self, target: &ObjectRef, window: &ObjectRef, device: &str) -> bool {
+        self.fact(target, device)
+            .is_some_and(|f| f.window.as_ref() == Some(&window.token))
+            && target.snapshot_id == window.snapshot_id
+    }
+
     pub(crate) fn desktop_observed(&self, reference: &ObjectRef, device: &str) -> bool {
         self.fact(reference, device).is_some()
     }
@@ -401,13 +428,10 @@ impl UiReferenceState {
                     index + 1
                 )))
             };
-            let app = self
-                .fact(&application, device)
-                .ok_or_else(|| reject("Application observation is missing or stale"))?;
             let node = self
                 .fact(&step.target, device)
                 .ok_or_else(|| reject("Control observation is missing or stale"))?;
-            if node.device != app.device || node.application.as_ref() != Some(&application.token) {
+            if self.action_owner(&step.target, device).as_ref() != Some(&application) {
                 return Err(reject(
                     "Control does not belong to this observed application",
                 ));

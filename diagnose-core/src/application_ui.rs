@@ -161,7 +161,8 @@ pub(crate) fn bind_observed_request(
                     }
                 })
         }
-        .ok_or_else(invalid)?;
+        .filter(|name|!name.trim().is_empty())
+        .ok_or_else(|| AgentError{message:"Application scope needs an observed name for this exact application. Inspect the active application with desktop_inspect_session (include_active_application=true) or inspect the application list, then retry the original action only if the same application is identified. No permission or action was created.".into(),..invalid()})?;
         scope.application_name = Some(name);
         let canonical = crate::permission_tools::canonical_permission_input_json(
             serde_json::to_value(PermissionInput {
@@ -199,7 +200,8 @@ mod tests {
             "2026-09-11T03:09:00Z".into(),
         )
         .unwrap();
-        assert!(bind_request(&mut request, &[]).is_err());
+        let missing = bind_request(&mut request, &[]).unwrap_err();
+        assert!(missing.message.contains("desktop_inspect_session"));
         let observation = ChatMessage::tool_result("result","inspect",json!({"ReadContext":{"DesktopSessionInspect":{"session":{"token":"session","snapshot_id":"apps","object_kind":"desktop_session"},"os":"macos","active_application":app,"active_application_name":"Calendar"}}}).to_string());
         bind_request(&mut request, &[observation]).unwrap();
         let scope = from_canonical(

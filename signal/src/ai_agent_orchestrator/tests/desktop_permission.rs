@@ -199,7 +199,7 @@ async fn run_desktop_history_case(
         );
         let ui_input = {
             let mut input = serde_json::json!({
-                "application_id":"a1", "steps":[{"element_id":"e1", "action":{"kind":"select"}}]
+                "steps":[{"element_id":"e1", "action":{"kind":"select"}}]
             });
             // A model in a multi-device conversation copies the device
             // selector from the device tools; it must name the same device.
@@ -711,7 +711,7 @@ async fn run_desktop_history_case(
             output.outcome = AgentOutcome::Ok(desk_agent_protocol::OperationOutput::ReadContext(
                 desk_agent_protocol::ReadContextOutput::DesktopUiInspect(UiInspectOutput {
                     retirements: vec![],
-                    application_token: None,
+                    application_token: concrete.then(|| "calendar".into()),
                     wait: None,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::MacosAccessibility,

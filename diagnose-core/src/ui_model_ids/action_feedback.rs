@@ -187,7 +187,7 @@ mod tests {
         let call = ToolCall {
             id: "write".into(),
             name: "desktop_run_ui_actions".into(),
-            arguments_json: json!({"application_id":"a1","steps":[
+            arguments_json: json!({"steps":[
                 {"element_id":"e1","action":{"kind":"focus"}},
                 {"element_id":"e1","action":{"kind":"select"}},
             ]})
@@ -343,7 +343,8 @@ mod tests {
             let mut item =
                 json!({"item_id":"act","tool_name":"desktop_run_ui_actions","reason":"Act"});
             if exact {
-                item["exact_input"] = json!({"application_id":"a1","steps":[{"element_id":"e1","action":{"kind":"select"}}]});
+                item["exact_input"] =
+                    json!({"steps":[{"element_id":"e1","action":{"kind":"select"}}]});
             } else {
                 item["application_scope"] = json!({"application_id":"a1","actions":["select"]});
             }

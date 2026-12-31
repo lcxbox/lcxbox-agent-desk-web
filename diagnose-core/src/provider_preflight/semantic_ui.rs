@@ -30,7 +30,7 @@ pub fn ui_action_from_call(call: &ToolCall) -> Result<(ObjectRef, UiSemanticActi
     let input: Input = serde_json::from_str(&call.arguments_json).map_err(|_| {
         error(
             AgentErrorKind::InvalidInput,
-            r#"Invalid semantic UI input. Required shape: {"application_id":"<observed application ID>","element_id":"<observed control ID>","action":{"kind":"set_value","params":{"value":"text"}}}. invoke/select/focus use {"kind":"invoke"}; toggle or set_expanded uses params.desired (boolean). set_range_value uses params.value (number). Put value/desired inside action.params. This format error does not mean the target expired. The server resolves references; never supply reference metadata. No action was executed."#,
+            r#"Invalid semantic UI input. Required shape: {"steps":[{"element_id":"<observed control ID>","action":{"kind":"set_value","params":{"value":"text"}}}]}. invoke/select/focus use {"kind":"invoke"}; toggle or set_expanded uses params.desired (boolean). set_range_value uses params.value (number). Put value/desired inside action.params. This format error does not mean the target expired. The server resolves references; never supply reference metadata. No action was executed."#,
             false,
             true,
         )

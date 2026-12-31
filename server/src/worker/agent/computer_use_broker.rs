@@ -3374,6 +3374,13 @@ impl ComputerUseBroker {
                 context,
             );
         }
+        if application_ref.snapshot_id != self.identity_snapshot() {
+            return Err(error(
+                AgentErrorKind::SessionUnavailable,
+                "UI identity changed during inspection",
+                true,
+            ));
+        }
         Ok(ReadContextOutput::DesktopUiInspect(output))
     }
 
@@ -5730,9 +5737,41 @@ mod tests {
             assert_eq!(issue(1, window), first);
         }
         assert_eq!(broker.objects.lock().unwrap().len(), 1);
+        let window = broker
+            .issue_ref(
+                "read-1",
+                "session",
+                ObjectKind::Window,
+                ResolvedObject::Window {
+                    process_id: 42,
+                    scoped_window_id: None,
+                    image_path: "/app".into(),
+                    fingerprint: "window".into(),
+                },
+            )
+            .unwrap();
+        let element = broker
+            .issue_ref(
+                "read-2",
+                "session",
+                ObjectKind::UiElement,
+                ResolvedObject::UiElement {
+                    process_id: 42,
+                    scoped_window_id: None,
+                    image_path: "/app".into(),
+                    fingerprint: "button".into(),
+                },
+            )
+            .unwrap();
+        for reference in [&first, &window, &element] {
+            assert_eq!(reference.snapshot_id, first.snapshot_id);
+            broker.resolve_ref(reference).unwrap();
+        }
         assert_ne!(issue(2, 10).token, first.token);
         broker.reset_worker_incarnation();
         assert!(broker.resolve_ref(&first).is_err());
+        assert!(broker.resolve_ref(&element).is_err());
+        assert!(broker.resolve_ref(&window).is_err());
     }
 
     #[test]

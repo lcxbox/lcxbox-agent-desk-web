@@ -405,13 +405,19 @@ async fn pure_action_preview_completes_without_a_device_executor_on_both_entries
             "desktop_inspect_ui",
             "ui-read",
             serde_json::json!({"query":"Calendar"}),
-            serde_json::json!({"ReadContext":{"DesktopUiInspect":{"snapshot_id":"ui","adapter":{"kind":"macos_accessibility","version":crate::ai_agent::MACOS_ACCESSIBILITY_ADAPTER_VERSION},"nodes":[node(app,"application"),node(target,"button")],"truncated":false}}}),
+            serde_json::json!({"ReadContext":{"DesktopUiInspect":{"snapshot_id":"ui","application_token":"app","adapter":{"kind":"macos_accessibility","version":crate::ai_agent::MACOS_ACCESSIBILITY_ADAPTER_VERSION},"nodes":[node(app,"application"),node(target,"button")],"truncated":false}}}),
         );
         for message in &mut seed.conversation {
             if message.role == ChatRole::Assistant {
                 message.replay_disposition = tool_meta().replay;
             } else if message.role == ChatRole::Tool {
                 message.tool_ok = Some(true);
+                message
+                    .data_envelope
+                    .as_mut()
+                    .unwrap()
+                    .provenance
+                    .source_object_id = Some(format!("{device}:ui-read"));
             }
             if let Some(label) = message.data_envelope.as_mut() {
                 label.allowed_destinations = vec![
@@ -427,7 +433,7 @@ async fn pure_action_preview_completes_without_a_device_executor_on_both_entries
         seed.ui_references.observe(&seed.conversation).unwrap();
         *sessions.inner.borrow_mut() = Some(seed);
         let mut preview = tool_use("preview", crate::tool_names::DESKTOP_PREVIEW_ACTION);
-        preview.tool_calls[0].arguments_json = serde_json::json!({"risk":"low","reversible":true,"data_egress":false,"actions":[{"target_id":"e1","action":{"adapter":"ui_in_application","action":{"application_id":"a1","action":{"kind":"invoke"}}},"before_summary":"Button observed","after_intent":"requested change","verification":"Read panel state"}]}).to_string();
+        preview.tool_calls[0].arguments_json = serde_json::json!({"risk":"low","reversible":true,"data_egress":false,"actions":[{"target_id":"e1","action":{"adapter":"ui_in_application","action":{"action":{"kind":"invoke"}}},"before_summary":"Button observed","after_intent":"requested change","verification":"Read panel state"}]}).to_string();
         let model = SkillModel(ScriptModel {
             turns: RefCell::new([preview, answer("done")].into()),
             requests: Rc::new(RefCell::new(vec![])),
@@ -515,7 +521,7 @@ async fn pure_action_preview_skips_grant_disclosure_and_never_proposes_permissio
         "desktop_inspect_ui",
         "ui-read",
         serde_json::json!({"query":"Allow"}),
-        serde_json::json!({"ReadContext":{"DesktopUiInspect":{"snapshot_id":"ui","adapter":{"kind":"macos_accessibility","version":crate::ai_agent::MACOS_ACCESSIBILITY_ADAPTER_VERSION},"nodes":[node(app,"application"),node(target,"button")],"truncated":false}}}),
+        serde_json::json!({"ReadContext":{"DesktopUiInspect":{"snapshot_id":"ui","application_token":"app","adapter":{"kind":"macos_accessibility","version":crate::ai_agent::MACOS_ACCESSIBILITY_ADAPTER_VERSION},"nodes":[node(app,"application"),node(target,"button")],"truncated":false}}}),
     );
     for message in &mut seed.conversation {
         if message.role == ChatRole::Assistant {
@@ -545,7 +551,7 @@ async fn pure_action_preview_skips_grant_disclosure_and_never_proposes_permissio
         "data_egress": false,
         "actions": [{
             "target_id": "e1",
-            "action": {"adapter": "ui_in_application", "action": {"application_id": "a1", "action": {"kind": "invoke"}}},
+            "action": {"adapter": "ui_in_application", "action": {"action": {"kind": "invoke"}}},
             "before_summary": "Dialog visible",
             "after_intent": "Click Allow",
             "verification": "Dialog closes"

@@ -6,6 +6,10 @@ const UI: &str = "desktop_run_ui_actions";
 const NOW: &str = "2026-06-20T00:00:09Z";
 
 fn observed_session() -> PersistedAgentSession {
+    observed_controls(true)
+}
+
+fn observed_controls(include_app: bool) -> PersistedAgentSession {
     let mut session = PersistedAgentSession::new("conv", "actor", "device", 1, exec_scope(), NOW);
     let reference = |kind: &str, token: &str| {
         json!({
@@ -30,6 +34,15 @@ fn observed_session() -> PersistedAgentSession {
             {"object_ref":reference("ui_element","alert"),"role":"button","enabled":"enabled","is_protected":false,"supported_actions":["toggle"]}
         ]}}
     }).to_string()));
+    if !include_app {
+        let message = &mut session.conversation[1];
+        let mut body: serde_json::Value = serde_json::from_str(&message.text).unwrap();
+        body["ReadContext"]["DesktopUiInspect"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .remove(0);
+        message.text = body.to_string();
+    }
     session
         .ui_references
         .observe(&session.conversation)
@@ -41,10 +54,94 @@ fn write(id: &str, element: &str, action: serde_json::Value) -> ToolCall {
     ToolCall {
         id: id.into(),
         name: UI.into(),
-        arguments_json:
-            json!({"application_id":"a1","steps":[{"element_id":element,"action":action}]})
-                .to_string(),
+        arguments_json: json!({"steps":[{"element_id":element,"action":action}]}).to_string(),
     }
+}
+
+#[test]
+fn controls_bind_to_the_observed_owner_without_an_application_alias() {
+    let session = observed_controls(false);
+    let resolve = |call: &ToolCall| {
+        crate::ui_model_ids::resolve_session_call_with_context(call, &session, 0, None)
+    };
+    let mut call = write("click", "e2", json!({"kind":"invoke"}));
+    let native = resolve(&call).unwrap();
+    assert!(native.arguments_json.contains("button"));
+    assert!(native.arguments_json.contains(r#""token":"app""#));
+    for supplied in ["app", "a1", "w1", "e2"] {
+        let mut value: serde_json::Value = serde_json::from_str(&call.arguments_json).unwrap();
+        value["application_id"] = json!(supplied);
+        assert!(
+            resolve(&ToolCall {
+                arguments_json: value.to_string(),
+                ..call.clone()
+            })
+            .is_err()
+        );
+    }
+    call.arguments_json = call.arguments_json.replace("e2", "w1");
+    assert!(resolve(&call).is_err());
+}
+
+#[test]
+fn window_input_uses_only_the_observed_window_and_checks_every_step() {
+    let mut session = observed_controls(false);
+    let msg = &mut session.conversation[1];
+    let mut body: serde_json::Value = serde_json::from_str(&msg.text).unwrap();
+    let window = |id: &str| json!({"token":id,"snapshot_id":"desktop","object_kind":"window"});
+    let ui = &mut body["ReadContext"]["DesktopUiInspect"];
+    ui["nodes"][1]["location"] = json!({"window":window("window")});
+    ui["owner_selectable_windows"] =
+        json!([{"object_ref":window("window")},{"object_ref":window("other")}]);
+    msg.text = body.to_string();
+    session.ui_references = Default::default();
+    session
+        .ui_references
+        .observe(&session.conversation)
+        .unwrap();
+    let resolve = |id: &str, steps: serde_json::Value| {
+        let call = ToolCall {
+            id: "input".into(),
+            name: "desktop_send_background_input".into(),
+            arguments_json: json!({"window_id":id,"steps":steps}).to_string(),
+        };
+        crate::ui_model_ids::resolve_session_call_with_context(&call, &session, 0, None)
+    };
+    let steps = json!([{"kind":"type_text","text":"2"},{"kind":"click","element_id":"e2"}]);
+    let native = resolve("w1", steps.clone()).unwrap();
+    assert_eq!(crate::application_batch::actions(&native).unwrap().len(), 2);
+    assert!(resolve("w2", steps).is_err());
+    let missing = resolve(
+        "w1",
+        json!([{"kind":"type_text","text":"2"},{"kind":"click","position":{"x":3,"y":2}}]),
+    )
+    .unwrap_err();
+    assert!(missing.message.contains("screenshot"));
+}
+
+#[test]
+fn recorded_application_alias_replays_only_in_history() {
+    let session = observed_session();
+    let call = write("invoke", "e2", json!({"kind":"invoke"}));
+    let legacy = ToolCall {
+        arguments_json:
+            json!({"application_id":"a1","steps":[{"element_id":"e2","action":{"kind":"invoke"}}]})
+                .to_string(),
+        ..call.clone()
+    };
+    let resolved =
+        crate::ui_model_ids::resolve_session_call_with_context(&call, &session, 0, None).unwrap();
+    assert_eq!(
+        resolved,
+        crate::ui_model_ids::resolve_recorded_call(&legacy, &session).unwrap()
+    );
+    assert_eq!(
+        resolved,
+        crate::ui_model_ids::resolve_recorded_call(&call, &session).unwrap()
+    );
+    assert!(
+        crate::ui_model_ids::resolve_session_call_with_context(&legacy, &session, 0, None).is_err()
+    );
 }
 
 fn completed(id: &str, body: serde_json::Value, failed: bool) -> ExecOutcome {
@@ -428,7 +525,6 @@ async fn a_three_field_batch_needs_no_separate_read_or_extra_model_round() {
         "fields",
         UI,
         &json!({
-            "application_id":"a1",
             "steps":[
                 {"element_id":"e1","action":{"kind":"set_value","params":{"value":"Review"}}},
                 {"element_id":"e3","action":{"kind":"set_value","params":{"value":"15:00"}}},
@@ -507,7 +603,6 @@ async fn unsupported_second_step_runs_nothing_and_only_repeats_visible_actions()
             "invalid-step",
             UI,
             &json!({
-                "application_id":"a1",
                 "steps":[
                     {"element_id":"e1","action":{"kind":"set_value","params":{"value":"private-value"}}},
                     {"element_id":"e2","action":{"kind":"select"}}

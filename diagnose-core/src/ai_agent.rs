@@ -1110,7 +1110,7 @@ fn preview_tool() -> RegisteredTool {
     RegisteredTool {
         spec: ToolSpec {
             name: crate::tool_names::DESKTOP_PREVIEW_ACTION.into(),
-            description: "Create a typed UI preview that never executes. For application UI use actions[].target_id from an observed control and action.adapter=ui_in_application; action.action contains the observed application_id and a semantic action (invoke, toggle, select, set_value, set_range_value, set_expanded, scroll or focus). Obtain control and application IDs with desktop_inspect_ui. Never invent application or target identities.".into(),
+            description: "Create a typed UI preview that never executes. For application UI use actions[].target_id from an observed control and action.adapter=ui_in_application; action.action contains a semantic action (invoke, toggle, select, set_value, set_range_value, set_expanded, scroll or focus). Obtain control IDs with desktop_inspect_ui. The host derives the app. Never invent application or target identities.".into(),
             parameters_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1187,7 +1187,7 @@ fn execute_ui_actions_tool() -> RegisteredTool {
     RegisteredTool {
         spec: ToolSpec {
             name: crate::tool_names::DESKTOP_RUN_UI_ACTIONS.into(),
-            description: "Execute ordered semantic UI steps in one application using application_id and steps with observed element_id/action pairs. Prefer semantic UI over background input. The device compares only each approved set_value, set_range_value, set_expanded, toggle, focus or select target locally, even without separate inspect permission. Checks contain no values. Stop on failure or unconfirmed prerequisites. Never replay. Split asynchronous changes into separate batches.".into(),
+            description: "Execute ordered semantic UI steps in one application using steps with observed element_id/action pairs. Prefer semantic UI over background input. The device compares only each approved set_value, set_range_value, set_expanded, toggle, focus or select target locally, even without separate inspect permission. Checks contain no values. Stop on failure or unconfirmed prerequisites. Never replay. Split asynchronous changes into separate batches.".into(),
             parameters_schema: json!({
                 "type": "object",
                 "properties": {

@@ -2363,15 +2363,7 @@ fn calendar_actions_route_through_both_ingress_paths() {
         messages[1].message_id = format!("read-{id}");
         session.conversation.extend(messages.into_iter().skip(1));
     };
-    observe(
-        "a",
-        "desktop_inspect_session",
-        "apps",
-        json!({"DesktopSessionInspect":{
-            "session":object("session","desktop_session"),"os":"macos",
-            "active_application":object("calendar","application"),"active_application_name":"Calendar"
-        }}),
-    );
+    // Neither device has issued a public application alias.
     for device in ["a", "b"] {
         observe(
             device,
@@ -2402,11 +2394,11 @@ fn calendar_actions_route_through_both_ingress_paths() {
         for (name, args) in [
             (
                 "desktop_run_ui_actions",
-                json!({"application_id":"a1","steps":[{"element_id":"e1","action":{"kind":"invoke"}}]}),
+                json!({"steps":[{"element_id":"e1","action":{"kind":"invoke"}}]}),
             ),
             (
                 "desktop_send_background_input",
-                json!({"application_id":"a1","window_id":"w1","steps":[{"kind":"scroll","position":{"x":400,"y":300},"horizontal_pixels":0,"vertical_pixels":-400}]}),
+                json!({"window_id":"w1","steps":[{"kind":"scroll","position":{"x":400,"y":300},"horizontal_pixels":0,"vertical_pixels":-400}]}),
             ),
         ] {
             let mut request =

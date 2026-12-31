@@ -351,9 +351,7 @@ pub(crate) fn resolve_with_references(
                     action
                         .pointer_mut("/action/action")
                         .and_then(Value::as_object_mut)
-                        .ok_or_else(|| {
-                            invalid("UI preview needs an application and semantic action")
-                        })?,
+                        .ok_or_else(|| invalid("UI preview needs a control and semantic action"))?,
                     "application",
                     "application_id",
                     history,
@@ -454,7 +452,8 @@ pub(crate) fn project_arguments(tool: &str, value: &mut Value) {
                     .and_then(|value| value.get_mut("action"))
                     .and_then(Value::as_object_mut)
                 {
-                    project_field(application, "application", "application_id");
+                    application.remove("application");
+                    application.remove("application_id");
                 }
             }
         }
@@ -536,7 +535,12 @@ pub(crate) fn project_tool(tool: &mut ToolSpec) {
         {
             for variant in variants {
                 if let Some(body) = variant.pointer_mut("/properties/action") {
-                    project_schema_field(body, "application", "application_id");
+                    if let Some(properties) = body["properties"].as_object_mut() {
+                        properties.remove("application");
+                    }
+                    if let Some(required) = body["required"].as_array_mut() {
+                        required.retain(|key| key != "application");
+                    }
                 }
             }
         }
@@ -618,7 +622,7 @@ mod tests {
         let target = json!({"token":"button","snapshot_id":"ui","object_kind":"ui_element"});
         let adapter = json!({"kind":"macos_accessibility","version":crate::ai_agent::MACOS_ACCESSIBILITY_ADAPTER_VERSION});
         let node = |reference: Value, role: &str| json!({"object_ref":reference,"parent_index":null,"role":role,"name":"Calendar","value":null,"is_protected":false,"enabled":"enabled","supported_actions":["invoke"],"location":{"status":"unavailable"}});
-        let output = json!({"ReadContext":{"DesktopUiInspect":{"snapshot_id":"ui","adapter":adapter,"nodes":[node(app,"application"),node(target,"button")],"truncated":false}}});
+        let output = json!({"ReadContext":{"DesktopUiInspect":{"snapshot_id":"ui","application_token":"app","adapter":adapter,"nodes":[node(app,"application"),node(target,"button")],"truncated":false}}});
         session.conversation = crate::result_model_ids::tests::evidence(
             "desktop_inspect_ui",
             "ui-read",
@@ -629,7 +633,7 @@ mod tests {
             .ui_references
             .observe(&session.conversation)
             .unwrap();
-        let input = json!({"risk":"low","reversible":true,"data_egress":false,"actions":[{"target_id":"e1","action":{"adapter":"ui_in_application","action":{"application_id":"a1","action":{"kind":"invoke"}}},"before_summary":"Button observed","after_intent":"Open requested panel","verification":"Read panel state"}]});
+        let input = json!({"risk":"low","reversible":true,"data_egress":false,"actions":[{"target_id":"e1","action":{"adapter":"ui_in_application","action":{"action":{"kind":"invoke"}}},"before_summary":"Button observed","after_intent":"Open requested panel","verification":"Read panel state"}]});
         let call = ToolCall {
             id: "preview".into(),
             name: "desktop_preview_action".into(),

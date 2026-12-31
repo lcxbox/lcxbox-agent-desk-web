@@ -35,7 +35,7 @@ pub fn background_input_from_call(
     let mut input: Input = serde_json::from_str(&call.arguments_json).map_err(|_| {
         error(
             AgentErrorKind::InvalidInput,
-            r#"Invalid background input. Required: {"application_id":"<app>","window_id":"<window>","steps":[{"kind":"type_text","text":"hello"}]}. Mouse: {"kind":"click","position":{"x":500,"y":500}} or {"kind":"click","element_id":"<control>"}, exactly one locator. Coordinates are pixels in the original window screenshot, origin top-left (0,0), x < screenshot width and y < screenshot height. They are not percentages or normalized coordinates. Keys: {"kind":"key_press","key":"ArrowLeft","modifiers":["Command"]}. No input was dispatched."#,
+            r#"Invalid background input. Required: {"window_id":"<window>","steps":[{"kind":"type_text","text":"hello"}]}. Mouse: {"kind":"click","position":{"x":500,"y":500}} or {"kind":"click","element_id":"<control>"}, exactly one locator. Coordinates are pixels in the original window screenshot, origin top-left (0,0), x < screenshot width and y < screenshot height. They are not percentages or normalized coordinates. Keys: {"kind":"key_press","key":"ArrowLeft","modifiers":["Command"]}. No input was dispatched."#,
             false,
             true,
         )
@@ -307,7 +307,7 @@ mod tests {
             background_input_from_call(&broken)
                 .unwrap_err()
                 .message
-                .contains("application_id")
+                .contains("window_id")
         );
     }
 

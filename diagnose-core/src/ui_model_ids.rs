@@ -172,7 +172,7 @@ pub fn resolve_recorded_call(
     session
         .ui_references
         .expand_arguments(&call.name, &mut value, &mut expected)?;
-    let expanded = ToolCall {
+    let mut expanded = ToolCall {
         arguments_json: value.to_string(),
         ..call.clone()
     };
@@ -192,6 +192,13 @@ pub fn resolve_recorded_call(
         .map_or(session.conversation.as_slice(), |index| {
             &session.conversation[..=index]
         });
+    if crate::application_batch::supports(&call.name)
+        || call.name == crate::tool_names::DESKTOP_PREVIEW_ACTION
+    {
+        let mut frozen = crate::ui_references::UiReferenceState::default();
+        frozen.observe(history)?;
+        bind_action_owners(&mut expanded, &mut expected, &frozen, "", true)?;
+    }
     resolve_call_with_references(&expanded, history, 0, &expected)
 }
 
@@ -346,13 +353,135 @@ pub(crate) fn resolve_routed<'a>(
 
 /// Resolve both a direct model call and the corresponding exact permission input
 /// through the same device and immutable receipt checks.
+fn bind_action_owners(
+    call: &mut ToolCall,
+    expected: &mut Vec<Value>,
+    refs: &crate::ui_references::UiReferenceState,
+    device: &str,
+    recorded: bool,
+) -> Result<(), AgentError> {
+    if !crate::application_batch::supports(&call.name)
+        && call.name != crate::tool_names::DESKTOP_PREVIEW_ACTION
+    {
+        return Ok(());
+    }
+    let mut input: Value =
+        serde_json::from_str(&call.arguments_json).map_err(|_| invalid("Invalid UI arguments"))?;
+    let target = |id: &Value, index: usize| -> Result<(ObjectRef, ObjectRef), AgentError> {
+        let missing = || {
+            invalid(format!(
+                "Step {}: inspect the control or window on this device again to identify its owning application. No steps ran.",
+                index + 1
+            ))
+        };
+        let id = id.as_str().ok_or_else(missing)?;
+        let mut found = expected.iter().filter(|v| v["token"] == id);
+        let reference = found.next().ok_or_else(missing)?;
+        if found.any(|other| other != reference) {
+            return Err(missing());
+        }
+        let reference: ObjectRef =
+            serde_json::from_value(reference.clone()).map_err(|_| missing())?;
+        let owner = refs.action_owner(&reference, device).ok_or_else(missing)?;
+        Ok((reference, owner))
+    };
+    let mut owners = vec![];
+    if call.name == crate::tool_names::DESKTOP_PREVIEW_ACTION {
+        for (index, step) in input
+            .get_mut("actions")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            if step["action"]["adapter"] != "ui_in_application" {
+                continue;
+            }
+            if step.pointer("/action/action/application_id").is_some() {
+                if recorded {
+                    continue;
+                }
+                return Err(invalid(
+                    "Supply only target_id for UI previews. The host resolves the application.",
+                ));
+            }
+            let (_, owner) = target(&step["target_id"], index)?;
+            let body = step
+                .pointer_mut("/action/action")
+                .and_then(Value::as_object_mut)
+                .ok_or_else(|| invalid("Missing preview action"))?;
+            body.insert("application_id".into(), json!(owner.token));
+            owners.push(json!(owner));
+        }
+    } else {
+        if input.get("application_id").is_some() {
+            return if recorded {
+                Ok(())
+            } else {
+                Err(invalid(
+                    "Omit application_id. The host resolves the application from the control or window.",
+                ))
+            };
+        }
+        let background = call.name == "desktop_send_background_input";
+        let steps = input["steps"]
+            .as_array()
+            .filter(|s| {
+                !s.is_empty() && s.len() <= crate::application_batch::max_steps_for_tool(&call.name)
+            })
+            .ok_or_else(|| invalid("Supply a nonempty steps array within the tool limit."))?;
+        let owner = if background {
+            let (window, owner) = target(&input["window_id"], 0)?;
+            for (index, step) in steps.iter().enumerate() {
+                if let Some(id) = step.get("element_id") {
+                    let (control, app) = target(id, index)?;
+                    if app != owner || !refs.in_window(&control, &window, device) {
+                        return Err(invalid(format!(
+                            "Step {}: inspect a control in the selected window. No steps ran.",
+                            index + 1
+                        )));
+                    }
+                }
+            }
+            owner
+        } else {
+            let (_, owner) = target(&steps[0]["element_id"], 0)?;
+            for (index, step) in steps.iter().enumerate().skip(1) {
+                if target(&step["element_id"], index)?.1 != owner {
+                    return Err(invalid(format!(
+                        "Step {} belongs to another application. Split the batch. No steps ran.",
+                        index + 1
+                    )));
+                }
+            }
+            owner
+        };
+        input["application_id"] = json!(owner.token);
+        owners.push(json!(owner));
+    }
+    expected.extend(owners);
+    call.arguments_json = input.to_string();
+    Ok(())
+}
+
 fn resolve_device_input<'a>(
     call: &ToolCall,
     session: &'a crate::session::PersistedAgentSession,
     device: &str,
     now: u64,
 ) -> Result<Value, ResolutionFailure<'a>> {
-    let (mut expanded, expected) = session.ui_references.expand_call(call)?;
+    let (mut expanded, mut expected) = session.ui_references.expand_call(call)?;
+    bind_action_owners(
+        &mut expanded,
+        &mut expected,
+        &session.ui_references,
+        if session.uses_request_device_tools() {
+            device
+        } else {
+            ""
+        },
+        false,
+    )?;
     if crate::file_model_input::uses_handles(&expanded.name) {
         let mut value = serde_json::from_str(&expanded.arguments_json)
             .map_err(|_| invalid("File arguments must be a JSON object."))?;
@@ -511,7 +640,7 @@ pub(crate) fn resolve_single_call_with_references(
         && (!object.contains_key("application") || !object.contains_key("target"))
     {
         return Err(invalid(
-            r#"Required shape: {"application_id":"<application ID>","element_id":"<control ID>","action":{"kind":"invoke"}}. set_value uses {"kind":"set_value","params":{"value":"text"}}. No action was executed."#,
+            r#"Required shape: {"steps":[{"element_id":"<control ID>","action":{"kind":"invoke"}}]}. set_value uses {"kind":"set_value","params":{"value":"text"}}. No action was executed."#,
         ));
     }
     if call.name == "desktop_send_background_input" {
@@ -555,6 +684,26 @@ pub(crate) fn resolve_single_call_with_references(
             {
                 geometry = frame.get("window_geometry").cloned().unwrap_or(Value::Null);
                 break;
+            }
+        }
+        if let Some(position) = object["action"].get("position").filter(|v| !v.is_null()) {
+            let valid = serde_json::from_value::<
+                desk_agent_protocol::background_input::WindowInputGeometry,
+            >(geometry.clone())
+            .is_ok_and(|g| {
+                g.width_millipoints > 0
+                    && g.height_millipoints > 0
+                    && position["x"]
+                        .as_u64()
+                        .is_some_and(|x| x < u64::from(g.width_pixels))
+                    && position["y"]
+                        .as_u64()
+                        .is_some_and(|y| y < u64::from(g.height_pixels))
+            });
+            if !valid {
+                return Err(invalid(
+                    "Capture this window and select pixels inside its current screenshot. No input was dispatched.",
+                ));
             }
         }
         object.insert("geometry".into(), geometry);
@@ -632,7 +781,7 @@ fn project_arguments_indexed(
         for item in &mut all {
             project_arguments_indexed(tool, item, locator_index);
         }
-        let mut result = json!({"application_id":all[0]["application_id"],"steps":[]});
+        let mut result = json!({"steps":[]});
         if tool == "desktop_send_background_input" {
             result["window_id"] = all[0]["window_id"].clone();
         }
@@ -672,6 +821,10 @@ fn project_arguments_indexed(
     }
 
     if let Some(object) = value.as_object_mut() {
+        if crate::application_batch::supports(tool) {
+            object.remove("application");
+            object.remove("application_id");
+        }
         for (internal, model) in fields(tool) {
             if let Some(reference) = object.remove(*internal) {
                 object.insert(
@@ -1601,7 +1754,17 @@ fn project_review_message(
             }
         }
         if candidate["input_kind"] == "concrete_call" {
+            // Review evidence may name an independently observed app, but the acting model never supplies it.
+            let app = action["application"]["token"]
+                .as_str()
+                .filter(|id| references.is_some_and(|refs| refs.observed_reference(id).is_some()))
+                .map(str::to_owned);
             project_arguments(&tool, &mut action, locators);
+            if crate::application_batch::supports(&tool)
+                && let Some(id) = app
+            {
+                action["application_id"] = json!(id);
+            }
             crate::file_model_input::project_handles(&tool, &mut action, references);
             crate::model_input::project_protocol_versions(&tool, &mut action);
         }
@@ -2418,10 +2581,7 @@ mod tests {
             .iter()
             .find(|t| t.name == "desktop_run_ui_actions")
             .unwrap();
-        assert_eq!(
-            action.parameters_schema["required"],
-            json!(["application_id", "steps"])
-        );
+        assert_eq!(action.parameters_schema["required"], json!(["steps"]));
         assert_eq!(
             serde_json::to_string(&project_request(&projected).messages).unwrap(),
             text
@@ -2497,15 +2657,11 @@ mod tests {
     #[test]
     fn window_capture_and_exact_fallback_use_server_resolved_ids() {
         let mut messages = history();
-        let window = reference(
-            "window",
-            "window-snapshot",
-            "window",
-            "2030-01-01T00:00:00Z",
-        );
+        let window = reference("window", "desktop", "window", "2030-01-01T00:00:00Z");
         let mut value: Value = serde_json::from_str(&messages[2].text).unwrap();
         value["ReadContext"]["DesktopUiInspect"]["owner_selectable_windows"] =
             json!([{"object_ref":window}]);
+        value["ReadContext"]["DesktopUiInspect"]["application_token"] = json!("calendar");
         messages[2].text = value.to_string();
         let screenshot = resolve_call(
             &call("desktop_capture_screen", json!({"window_id":"window"})),
@@ -2596,24 +2752,16 @@ mod tests {
         let (mut session, _) = crate::action_result::tests::prepared();
         let mut proposal = session.conversation.pop().unwrap();
         let mut messages = history();
-        let window = reference(
-            "window",
-            "window-snapshot",
-            "window",
-            "2030-01-01T00:00:00Z",
-        );
+        let window = reference("window", "desktop", "window", "2030-01-01T00:00:00Z");
         let mut value: Value = serde_json::from_str(&messages[2].text).unwrap();
         value["ReadContext"]["DesktopUiInspect"]["owner_selectable_windows"] =
             json!([{"object_ref":window}]);
+        value["ReadContext"]["DesktopUiInspect"]["application_token"] = json!("calendar");
         messages[2].text = value.to_string();
         session.conversation.extend(messages);
         session
             .ui_references
             .observe(&session.conversation)
-            .unwrap();
-        let application = session
-            .ui_references
-            .unique_alias(&["a"], "calendar")
             .unwrap();
         let window = session
             .ui_references
@@ -2621,7 +2769,7 @@ mod tests {
             .unwrap();
         let original = call(
             "desktop_send_background_input",
-            json!({"application_id":application,"window_id":window,
+            json!({"window_id":window,
             "steps":[{"kind":"key_press","key":"Return"},{"kind":"key_press","key":"Tab"}]}),
         );
         proposal.tool_calls = vec![original.to_ref()];
@@ -2769,6 +2917,7 @@ mod tests {
             json!({"application_id":"calendar","window_id":"window","action":{"kind":"scroll","position":{"x":400,"y":300},"horizontal_pixels":0,"vertical_pixels":-400}}),
         );
         assert!(resolve_call(&scroll, &messages, 1).is_ok());
+        assert!(resolve_call(&scroll, &messages[..messages.len() - 2], 1).is_err());
         let original = call(
             "desktop_send_background_input",
             json!({"application_id":"calendar","window_id":"window","action":{"kind":"click","element_id":"date"}}),
@@ -2992,7 +3141,7 @@ mod tests {
         let ui: Value = serde_json::from_str(&calls[2].arguments_json).unwrap();
         assert!(ui.get("application").is_none());
         assert!(ui.get("target").is_none());
-        assert_eq!(ui["application_id"], "app-1");
+        assert!(ui.get("application_id").is_none());
         assert_eq!(ui["element_id"], "el-1");
     }
 

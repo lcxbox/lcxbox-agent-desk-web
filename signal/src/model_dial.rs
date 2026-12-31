@@ -3049,7 +3049,24 @@ mod tests {
             assert!(wire.contains("task1"));
             assert!(wire.contains("opaque-provider-call"));
             assert!(!wire.contains("result_locators"));
-            assert!(wire.contains("application_id"));
+            let action = body["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| {
+                    entry["name"] == "desktop_run_ui_actions"
+                        || entry["function"]["name"] == "desktop_run_ui_actions"
+                })
+                .unwrap();
+            let schema = action
+                .get("input_schema")
+                .unwrap_or(&action["function"]["parameters"]);
+            assert!(schema["properties"].get("application_id").is_none());
+            assert!(
+                schema["properties"]["steps"]["items"]["properties"]
+                    .get("element_id")
+                    .is_some()
+            );
             assert!(wire.contains("element_id"));
         }
         assert!(request.messages[1].text.contains("private-snapshot"));
