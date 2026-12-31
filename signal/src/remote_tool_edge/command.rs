@@ -93,6 +93,19 @@ impl SignalAiAgentTools {
             .await
         })
         .await?;
+        if exemption == Some(desk_agent_protocol::exec::ApprovalExemption::CommandTemplate)
+            && !crate::desktop_assistance::allows_command_template_exemption_for_session(
+                &session,
+                policy.commands_enabled,
+            )
+        {
+            return Err(error(
+                AgentErrorKind::PermissionDenied,
+                "command template exemption is not allowed in the current collaboration scope",
+                false,
+                true,
+            ));
+        }
         policy.revalidate(&confirmation, &canonical_input_json, session.input_revision)?;
         let validation_input = confirmation.validation_input.clone();
 
@@ -218,8 +231,11 @@ impl SignalAiAgentTools {
         } else {
             {
                 let grants = desk_diagnose_core::future::boxed(|| async {
-                    store
+                    let grants = store
                         .list_for_subject(&self.run_id, &self.actor_id, &self.target_device_id)
+                        .await?;
+                    store
+                        .filter_live_ai_parents(&self.run_id, grants, call_authority.now_unix_ms)
                         .await
                 })
                 .await

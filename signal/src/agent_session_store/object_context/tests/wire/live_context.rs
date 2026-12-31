@@ -199,6 +199,8 @@ async fn live_wire_replays_first_receipts_and_returns_correlated_rejections() {
                 interactive_session_incarnation: "live-worker".into(),
                 local_ceiling_revision: 1,
                 unattended_command_execution: false,
+                unattended_desktop_actions: false,
+                unattended_output_input: false,
                 capabilities: [
                     Capability::DesktopInspectSession,
                     Capability::DesktopInspectUi,

@@ -8,6 +8,7 @@ mod activation;
 fn input(message_id: &str, text: &str) -> FrozenRequestInput {
     FrozenRequestInput {
         issue_source: None,
+        collaboration: None,
         ask: AiAgentAsk {
             question: text.into(),
             client_message_id: message_id.into(),

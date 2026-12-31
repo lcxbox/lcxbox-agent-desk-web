@@ -11480,6 +11480,225 @@ async fn active_context_attachment_promotes_matching_callable_tool_in_tier5() {
 }
 
 #[tokio::test]
+async fn collaboration_roots_proactively_advertise_callable_desktop_tools_by_scope() {
+    use desk_agent_protocol::capability_provider::CapabilityBlockedReason;
+    use desk_agent_protocol::desktop_assistance::CollaborationExecutionScope;
+
+    async fn advertised_for(
+        scope: CollaborationExecutionScope,
+        max_context_tokens: usize,
+    ) -> Vec<String> {
+        struct CollabBudgetModel {
+            inner: ScriptModel,
+            max_context_tokens: usize,
+        }
+
+        #[async_trait(?Send)]
+        impl ModelSeam for CollabBudgetModel {
+            fn model_output_token_limit(&self, request: &ModelRequest) -> Result<i64, AgentError> {
+                self.inner.model_output_token_limit(request)
+            }
+
+            async fn context_policy(
+                &self,
+                _requirements: crate::model_capability::ModelRequirements,
+            ) -> Result<crate::model_context::PinnedContextPolicy, AgentError> {
+                crate::model_context::PinnedContextPolicy::new(
+                    SourceContextKey::derive(
+                        WireProtocol::OpenAiChatCompletions,
+                        "test",
+                        "test",
+                        "test",
+                    ),
+                    1,
+                    self.max_context_tokens,
+                )
+                .map_err(model_context_error)
+            }
+
+            async fn call(
+                &self,
+                request: ModelRequest,
+                sink: &mut dyn TurnSink,
+            ) -> Result<ModelTurn, AgentError> {
+                self.inner.call(request, sink).await
+            }
+        }
+
+        let providers = crate::ai_agent::ai_agent_provider_registry();
+        let ready_tools = [
+            crate::tool_names::COMMAND_RUN,
+            crate::tool_names::APP_LIST,
+            crate::tool_names::APP_LAUNCH,
+            crate::tool_names::DESKTOP_INSPECT_SESSION,
+            crate::tool_names::DESKTOP_INSPECT_UI,
+            crate::tool_names::DESKTOP_RUN_UI_ACTIONS,
+            crate::tool_names::DESKTOP_CAPTURE_SCREEN,
+            crate::tool_names::SYSTEM_LIST_PROCESSES,
+            crate::tool_names::BROWSER_NAVIGATE,
+        ];
+        let inventory = providers
+            .providers()
+            .flat_map(|provider| {
+                provider.capabilities.iter().map(|capability| {
+                    let ready = ready_tools.contains(&capability.tool_spec.name.as_str());
+                    crate::capability_availability::CapabilityAvailability {
+                        provider_id: provider.wire.provider_id.clone(),
+                        capability_id: capability.wire.capability_id.clone(),
+                        tool_name: capability.tool_spec.name.clone(),
+                        compiled: true,
+                        enabled: true,
+                        connected: ready,
+                        ready,
+                        reason: (!ready).then_some(CapabilityBlockedReason::AdapterUnavailable),
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+
+        let mut session = PersistedAgentSession::new(
+            "collab:actor:device:1",
+            "actor",
+            "device",
+            1,
+            AgentScope {
+                granted: vec![
+                    Capability::CommandRunConfirmed,
+                    Capability::AppList,
+                    Capability::AppLaunchConfirmed,
+                    Capability::DesktopInspectSession,
+                    Capability::DesktopInspectUi,
+                    Capability::DesktopRunUiActionsConfirmed,
+                    Capability::DesktopCaptureScreen,
+                    Capability::SystemListProcesses,
+                    Capability::BrowserObserve,
+                ],
+                expires_at: None,
+                policy_name: None,
+            },
+            "2026-12-30T00:00:00Z",
+        );
+        session.surface = AgentSessionSurface::AiAgent;
+        session.collaboration_root = Some(crate::session::CollaborationRootMeta {
+            device_id: "device".into(),
+            execution_scope: scope,
+            mode_revision: 1,
+            start_generation: 1,
+            confirmed_no_review_id: Some("nr-1".into()),
+        });
+
+        let mut turn_claim = claim();
+        turn_claim.current_pdp_scope = session.scope_snapshot.clone();
+        let sess = MemSession {
+            inner: RefCell::new(Some(session)),
+            ..Default::default()
+        };
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let model = CollabBudgetModel {
+            inner: ScriptModel {
+                turns: RefCell::new([answer("done")].into()),
+                requests: requests.clone(),
+            },
+            max_context_tokens,
+        };
+        let tools = RecordingTools {
+            calls: Rc::new(RefCell::new(Vec::new())),
+            reply: "unused".into(),
+        };
+        let mut registry = crate::capability_disclosure::capability_discovery_tool_registry();
+        for name in ready_tools {
+            registry.push(
+                providers
+                    .capability_for_tool(name)
+                    .unwrap_or_else(|| panic!("missing provider capability {name}"))
+                    .registered_tool(),
+            );
+        }
+        let clock = || "2026-12-30T00:00:01Z".to_string();
+        let mut loop_deps = deps(&sess, &model, &tools, &registry, &clock);
+        loop_deps.provider_registry = Some(&providers);
+        loop_deps.capability_inventory = Some(&inventory);
+
+        let outcome = run_agent_turn(
+            &loop_deps,
+            turn_claim,
+            ChatMessage::text("cur", ChatRole::User, "open calculator"),
+            &mut NullTurnSink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, LoopOutcome::Answered("done".into()));
+        let reqs = requests.borrow();
+        reqs[0].tools.iter().map(|t| t.name.clone()).collect()
+    }
+
+    // Realistic 128K context window fits all proactive desktop collaboration tools.
+    let executable = advertised_for(CollaborationExecutionScope::Executable, 128_000).await;
+    for expected in [
+        crate::tool_names::COMMAND_RUN,
+        crate::tool_names::APP_LIST,
+        crate::tool_names::APP_LAUNCH,
+        crate::tool_names::DESKTOP_INSPECT_SESSION,
+        crate::tool_names::DESKTOP_INSPECT_UI,
+        crate::tool_names::DESKTOP_RUN_UI_ACTIONS,
+        crate::tool_names::DESKTOP_CAPTURE_SCREEN,
+        crate::tool_names::SYSTEM_LIST_PROCESSES,
+    ] {
+        assert!(
+            executable.iter().any(|name| name == expected),
+            "Executable collab root should advertise {expected} without describe_tools: {executable:?}"
+        );
+    }
+    assert!(
+        !executable
+            .iter()
+            .any(|name| name == crate::tool_names::BROWSER_NAVIGATE),
+        "unrelated tool must stay deferred: {executable:?}"
+    );
+
+    // Tight 32K context window still enforces the 1/8 proactive budget cap cleanly.
+    let tight = advertised_for(
+        CollaborationExecutionScope::Executable,
+        TEST_MODEL_CONTEXT_BYTES,
+    )
+    .await;
+    assert!(
+        tight
+            .iter()
+            .any(|name| name == crate::tool_names::COMMAND_RUN),
+        "tight budget should still advertise core command_run: {tight:?}"
+    );
+    assert!(
+        tight.len() < executable.len(),
+        "tight 32K budget must cap proactive tools instead of bypassing select_definitions: tight={tight:?} full={executable:?}"
+    );
+
+    let explain = advertised_for(CollaborationExecutionScope::ExplainOnly, 128_000).await;
+    for expected in [
+        crate::tool_names::DESKTOP_INSPECT_SESSION,
+        crate::tool_names::DESKTOP_INSPECT_UI,
+        crate::tool_names::DESKTOP_CAPTURE_SCREEN,
+        crate::tool_names::APP_LIST,
+        crate::tool_names::SYSTEM_LIST_PROCESSES,
+    ] {
+        assert!(
+            explain.iter().any(|name| name == expected),
+            "ExplainOnly collab root should advertise {expected}: {explain:?}"
+        );
+    }
+    for forbidden in [
+        crate::tool_names::COMMAND_RUN,
+        crate::tool_names::APP_LAUNCH,
+        crate::tool_names::DESKTOP_RUN_UI_ACTIONS,
+    ] {
+        assert!(
+            !explain.iter().any(|name| name == forbidden),
+            "ExplainOnly collab root must omit mutating tool {forbidden}: {explain:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn deferred_builtin_tools_enforce_eligibility_cross_phase_pruning_clock_and_delegation() {
     use desk_agent_protocol::capability_provider::CapabilityBlockedReason;
 

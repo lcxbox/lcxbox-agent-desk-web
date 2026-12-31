@@ -993,7 +993,21 @@ fn project_with_visibility(
     original: &crate::seam::ModelRequest,
     visible: &mut VisibleUi,
 ) -> crate::seam::ModelRequest {
-    let mut request = original.clone();
+    project_with_visibility_opts(original, visible, true)
+}
+
+fn project_with_visibility_opts(
+    original: &crate::seam::ModelRequest,
+    visible: &mut VisibleUi,
+    include_tools: bool,
+) -> crate::seam::ModelRequest {
+    let mut request = if include_tools {
+        original.clone()
+    } else {
+        let mut cloned = original.clone();
+        cloned.tools.clear();
+        cloned
+    };
     let locators = if request.result_locators.is_empty() {
         crate::result_model_ids::locators(&request.messages)
     } else {
@@ -1090,7 +1104,9 @@ fn project_with_visibility(
         }
     }
     project_terminal_inputs(&mut request.messages);
-    project_outbound_tools(&mut request.tools, &custom);
+    if include_tools {
+        project_outbound_tools(&mut request.tools, &custom);
+    }
     crate::openui::annotate(&mut request, original);
     request
 }
@@ -1200,9 +1216,9 @@ pub(crate) fn collect_first_sent_projection<'a>(
         }
     }
     let projected = if targets.is_empty() {
-        project_request(request)
+        project_with_visibility_opts(request, &mut Default::default(), false)
     } else {
-        project_with_visibility(request, &mut visible)
+        project_with_visibility_opts(request, &mut visible, false)
     };
     (projected, targets, visible)
 }
@@ -1308,13 +1324,55 @@ pub(crate) fn project_advertised_tool(tool: &mut crate::chat::ToolSpec) {
     }
 }
 
+const TOOL_PROJECTION_CACHE_CAP: usize = 4;
+
+struct CachedToolProjection {
+    custom: std::sync::Arc<crate::redaction::CustomRules>,
+    raw: Vec<crate::chat::ToolSpec>,
+    projected: Vec<crate::chat::ToolSpec>,
+}
+
+static TOOL_PROJECTION_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<CachedToolProjection>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
+
 pub(crate) fn project_outbound_tools(
     tools: &mut [crate::chat::ToolSpec],
-    custom: &crate::redaction::CustomRules,
+    custom: &std::sync::Arc<crate::redaction::CustomRules>,
 ) {
-    for tool in tools {
+    if tools.is_empty() {
+        return;
+    }
+    if let Ok(mut cache) = TOOL_PROJECTION_CACHE.lock()
+        && let Some(pos) = cache.iter().position(|entry| {
+            std::sync::Arc::ptr_eq(&entry.custom, custom) && entry.raw.as_slice() == tools
+        })
+    {
+        let hit = cache.remove(pos);
+        let projected = hit.projected.clone();
+        cache.insert(0, hit);
+        drop(cache);
+        tools.clone_from_slice(&projected);
+        return;
+    }
+    let raw = tools.to_vec();
+    for tool in tools.iter_mut() {
         project_advertised_tool(tool);
         redact_tool_descriptions(tool, custom);
+    }
+    if let Ok(mut cache) = TOOL_PROJECTION_CACHE.lock() {
+        cache.retain(|entry| {
+            !(std::sync::Arc::ptr_eq(&entry.custom, custom)
+                && entry.raw.as_slice() == raw.as_slice())
+        });
+        cache.insert(
+            0,
+            CachedToolProjection {
+                custom: std::sync::Arc::clone(custom),
+                raw,
+                projected: tools.to_vec(),
+            },
+        );
+        cache.truncate(TOOL_PROJECTION_CACHE_CAP);
     }
 }
 
@@ -2936,5 +2994,54 @@ mod tests {
         assert!(ui.get("target").is_none());
         assert_eq!(ui["application_id"], "app-1");
         assert_eq!(ui["element_id"], "el-1");
+    }
+
+    #[test]
+    fn outbound_tool_projection_cache_reuses_and_invalidates_on_rule_or_schema_change() {
+        let base = vec![crate::chat::ToolSpec {
+            name: "demo_tool".into(),
+            description: "token=sk-1234567890abcdefghijklmnop".into(),
+            parameters_schema: json!({
+                "type": "object",
+                "properties": {
+                    "key": { "type": "string", "description": "acme_secret_12345678" }
+                }
+            }),
+        }];
+        let rules_none = crate::redaction::CustomRules::none();
+        let mut first = base.clone();
+        project_outbound_tools(&mut first, &rules_none);
+        let mut second = base.clone();
+        project_outbound_tools(&mut second, &rules_none);
+        assert_eq!(first, second);
+
+        let rules_custom = std::sync::Arc::new(
+            crate::redaction::CustomRules::compile(
+                1,
+                &[crate::redaction::CustomRule {
+                    kind: "acme_key".into(),
+                    matcher: crate::redaction::CustomMatcher::Pattern(
+                        r"acme_secret_[0-9]{8}".into(),
+                    ),
+                }],
+            )
+            .unwrap(),
+        );
+        let mut third = base.clone();
+        project_outbound_tools(&mut third, &rules_custom);
+        assert_ne!(third, first);
+        assert_eq!(
+            third[0].parameters_schema["properties"]["key"]["description"],
+            "<redacted:acme_key>"
+        );
+
+        let mut changed_schema = base.clone();
+        changed_schema[0].description = "updated description".into();
+        project_outbound_tools(&mut changed_schema, &rules_custom);
+        assert!(
+            changed_schema[0]
+                .description
+                .starts_with("updated description")
+        );
     }
 }

@@ -800,6 +800,8 @@ async fn target_version_gates_block_all_edge_entries_and_allow_central_and_targe
                 interactive_session_incarnation: "inc-1".into(),
                 local_ceiling_revision: 1,
                 unattended_command_execution: false,
+                unattended_desktop_actions: false,
+                unattended_output_input: false,
                 capabilities: ready_capabilities,
                 context_references: Vec::new(),
             },

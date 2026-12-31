@@ -39,6 +39,8 @@ pub(super) fn ready(connection: &str) {
                 interactive_session_incarnation: "periodic-worker".into(),
                 local_ceiling_revision: 1,
                 unattended_command_execution: false,
+                unattended_desktop_actions: false,
+                unattended_output_input: false,
                 capabilities: vec![ComputerUseCapabilityReadiness {
                     capability: desk_agent_protocol::Capability::SystemReadInfo,
                     adapter: ComputerUseAdapterRef {

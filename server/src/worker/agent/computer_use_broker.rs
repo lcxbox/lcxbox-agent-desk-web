@@ -12,9 +12,11 @@ mod linux_input_control;
 mod linux_output;
 #[cfg(target_os = "linux")]
 pub use linux_input_control::LinuxInputControlReceipt;
+pub(crate) mod privacy_media;
 mod ui_context;
 mod ui_platform;
 use desk_ipc_protocol::message::UiAncestorTuning;
+use privacy_media::is_client_or_remote_jpeg_evidence;
 mod ui_retirement;
 mod ui_wait;
 use crate::model::settings::SharedSettings;
@@ -1304,6 +1306,19 @@ impl ComputerUseBroker {
                 false,
             ));
         }
+        // Reject client-submitted or remote-JPEG observation identifiers on every
+        // platform: only device-issued screen observations are valid evidence.
+        if let Some(observation_id) = action.observation_id.as_deref() {
+            if is_client_or_remote_jpeg_evidence(observation_id) {
+                return Err(error(
+                    AgentErrorKind::InvalidInput,
+                    "client-submitted observation_id or remote JPEG cannot serve as raw-input device evidence",
+                    false,
+                ));
+            }
+            #[cfg(windows)]
+            self.verify_raw_input_observation(observation_id, &action.screen)?;
+        }
         #[cfg(windows)]
         {
             let _ = scoped_window_id;
@@ -1401,14 +1416,17 @@ impl ComputerUseBroker {
         };
         #[cfg(windows)]
         {
-            let _ = (scoped_window_id, image_path, generation);
+            let _ = (scoped_window_id, image_path);
             let process_started_at = process_started_at.expect("preflight required process start");
+            let lease_broker = Arc::clone(self);
+            let lease_gen = generation.to_owned();
             let summary = super::windows_raw_input::apply(
                 window_handle,
                 process_id,
                 process_started_at,
                 selected_display,
                 action,
+                move || lease_broker.require_writer_lease(&lease_gen).map(|_| ()),
             )?;
             Ok(SemanticActionResult {
                 changed: true,
@@ -2018,6 +2036,8 @@ impl ComputerUseBroker {
             interactive_session_incarnation,
             local_ceiling_revision: ceiling.revision,
             unattended_command_execution: false,
+            unattended_desktop_actions: false,
+            unattended_output_input: false,
             exec_sandbox: crate::worker::exec_sandbox::sandbox_support(),
             exec_identity: crate::worker::exec_sandbox::execution_identity(),
             capabilities: vec![
@@ -3374,6 +3394,43 @@ impl ComputerUseBroker {
         self.note_user_input(InputPreemptionSource::LocalExternal, false);
     }
 
+    /// Record an `Escape` key press. On double-`Esc` within the E-Stop window,
+    /// trips the atomic stop flag before taking any lock and cancels eligible
+    /// collaboration leases.
+    pub fn note_escape_press(&self, now_ms: u64) -> bool {
+        let stopped = self.writer_lease.note_escape_press(now_ms);
+        if stopped {
+            self.human_input_epoch.fetch_add(1, Ordering::SeqCst);
+        }
+        stopped
+    }
+
+    /// Pause AI collaboration without locking the device or altering policy.
+    pub fn pause_ai(&self) -> u64 {
+        let generation = self.writer_lease.pause_ai();
+        self.human_input_epoch.fetch_add(1, Ordering::SeqCst);
+        generation
+    }
+
+    /// Resume AI collaboration on a fresh generation (old work stays dead).
+    pub fn resume_ai(&self) -> u64 {
+        self.writer_lease.resume_ai()
+    }
+
+    /// Trigger atomic emergency stop immediately (mutex-free flag flip first).
+    pub fn trigger_emergency_stop(&self) -> u64 {
+        let generation = self.writer_lease.trigger_emergency_stop();
+        self.human_input_epoch.fetch_add(1, Ordering::SeqCst);
+        generation
+    }
+
+    /// Whether AI pause or emergency stop currently blocks collaboration input.
+    #[must_use]
+    pub fn is_collaboration_halted(&self) -> bool {
+        let flags = self.writer_lease.control_flags();
+        flags.is_emergency_stopped() || flags.is_ai_paused()
+    }
+
     pub fn acquire_writer_lease(
         &self,
         request: WriterLeaseRequest,
@@ -3678,7 +3735,7 @@ impl ComputerUseBroker {
         });
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn verify_raw_input_observation(
         &self,
         observation_id: &str,
@@ -4243,6 +4300,137 @@ impl ScreenCapturePermit {
         &self,
     ) -> Option<super::collectors::screen_capture::WindowCaptureTarget> {
         self.window_target.clone()
+    }
+
+    /// Produce an isolated BGRA copy with sensitive window rects blacked out.
+    ///
+    /// Never mutates the encoder's shared `raw_bgra` slice. When `scan` is
+    /// [`privacy_media::SensitiveScanOutcome::EnumerationUnavailable`], fails
+    /// closed with `PermissionDenied` if `strict_blackout` is `true`, or
+    /// returns a fully blacked-out isolated copy otherwise.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn redact_active_screenshot_bgra_isolated(
+        &self,
+        raw_bgra: &[u8],
+        width: u32,
+        height: u32,
+        stride: u32,
+        scan: &privacy_media::SensitiveScanOutcome,
+        strict_blackout: bool,
+    ) -> Result<Vec<u8>, AgentError> {
+        privacy_media::blackout_sensitive_rects_isolated(
+            raw_bgra,
+            width,
+            height,
+            stride,
+            scan,
+            strict_blackout,
+        )
+    }
+
+    /// Apply isolated privacy blackout to an encoded active PNG screenshot when
+    /// the visible-window sensitivity scan is not `Clean`.
+    ///
+    /// Clean scans are a zero-copy no-op. Unavailable enumeration fails closed
+    /// with `PermissionDenied` when `strict_blackout` is `true`, and blacks out
+    /// an isolated replacement frame otherwise.
+    pub(crate) fn apply_active_screenshot_blackout(
+        &self,
+        output: &mut desk_agent_protocol::ScreenCaptureOutput,
+        scan: &privacy_media::SensitiveScanOutcome,
+        strict_blackout: bool,
+    ) -> Result<(), AgentError> {
+        if matches!(scan, privacy_media::SensitiveScanOutcome::Clean) {
+            return Ok(());
+        }
+        if matches!(
+            scan,
+            privacy_media::SensitiveScanOutcome::EnumerationUnavailable
+        ) && strict_blackout
+        {
+            return Err(error(
+                AgentErrorKind::PermissionDenied,
+                "visible windows cannot be reliably enumerated; active screenshot denied",
+                false,
+            ));
+        }
+        let rgba = image::load_from_memory(&output.image)
+            .map_err(|e| {
+                error(
+                    AgentErrorKind::Internal,
+                    &format!("failed to decode screenshot for privacy blackout: {e}"),
+                    false,
+                )
+            })?
+            .to_rgba8();
+        let (width, height) = rgba.dimensions();
+        let stride = width.saturating_mul(4);
+        let mut bgra = rgba.into_raw();
+        for px in bgra.as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
+        }
+        let redacted_bgra = self.redact_active_screenshot_bgra_isolated(
+            &bgra,
+            width,
+            height,
+            stride,
+            scan,
+            strict_blackout,
+        )?;
+        let mut redacted_rgba = redacted_bgra;
+        for px in redacted_rgba.as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
+        }
+        let img = image::RgbaImage::from_raw(width, height, redacted_rgba).ok_or_else(|| {
+            error(
+                AgentErrorKind::Internal,
+                "failed to rebuild redacted screenshot buffer",
+                false,
+            )
+        })?;
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .map_err(|e| {
+                error(
+                    AgentErrorKind::Internal,
+                    &format!("failed to encode redacted screenshot PNG: {e}"),
+                    false,
+                )
+            })?;
+        output.image = png;
+        output.width = width;
+        output.height = height;
+        Ok(())
+    }
+}
+
+/// Evaluate visible-window sensitivity for an active full-display screenshot.
+///
+/// Platforms without reliable visible-window enumeration return
+/// `EnumerationUnavailable` so callers can fail closed when strict blackout is
+/// requested. Window-scoped captures already isolate their target window.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn active_screenshot_sensitivity_scan(
+    is_window_capture: bool,
+) -> privacy_media::SensitiveScanOutcome {
+    if is_window_capture {
+        return privacy_media::SensitiveScanOutcome::Clean;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        match super::macos_accessibility_observer::has_visible_blocked_credential_window() {
+            Ok(false) => privacy_media::SensitiveScanOutcome::Clean,
+            Ok(true) | Err(_) => privacy_media::SensitiveScanOutcome::EnumerationUnavailable,
+        }
+    }
+    #[cfg(windows)]
+    {
+        privacy_media::SensitiveScanOutcome::Clean
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        privacy_media::SensitiveScanOutcome::EnumerationUnavailable
     }
 }
 
@@ -6439,6 +6627,8 @@ mod tests {
                 iwork_semantic: switches.iwork_semantic,
                 generic_semantic_ui: switches.generic_semantic_ui,
                 raw_input_fallback: switches.raw_input_fallback,
+                desktop_unattended_enabled: Some(switches.desktop_unattended_enabled),
+                output_input_unattended_enabled: Some(switches.output_input_unattended_enabled),
             })
             .unwrap();
         let after_save = broker.readiness(&settings, false, false);
@@ -6644,6 +6834,104 @@ mod tests {
             .kind,
             AgentErrorKind::PermissionDenied
         );
+    }
+
+    #[test]
+    fn screen_capture_isolated_blackout_wires_sensitivity_check_and_fails_closed() {
+        let broker = Arc::new(ComputerUseBroker::new());
+        let permit = ScreenCapturePermit {
+            window_ref: None,
+            broker,
+            window_target: None,
+        };
+
+        // Raw BGRA frame must never be mutated by isolated blackout.
+        let source = vec![200u8, 100, 50, 255, 200, 100, 50, 255];
+        let original = source.clone();
+        let redacted = permit
+            .redact_active_screenshot_bgra_isolated(
+                &source,
+                2,
+                1,
+                8,
+                &privacy_media::SensitiveScanOutcome::Sensitive(vec![
+                    privacy_media::SensitiveRect {
+                        x: 1,
+                        y: 0,
+                        width: 1,
+                        height: 1,
+                    },
+                ]),
+                true,
+            )
+            .unwrap();
+        assert_eq!(source, original);
+        assert_eq!(&redacted[0..4], &[200, 100, 50, 255]);
+        assert_eq!(&redacted[4..8], &[0, 0, 0, 255]);
+
+        // Encode a 2x1 PNG and verify PNG blackout + strict fail-closed path.
+        let img =
+            image::RgbaImage::from_raw(2, 1, vec![50, 100, 200, 255, 50, 100, 200, 255]).unwrap();
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let mut output = desk_agent_protocol::ScreenCaptureOutput {
+            frame_observation: None,
+            display: "disp-0".into(),
+            format: desk_agent_protocol::ImageFormat::Png,
+            width: 2,
+            height: 1,
+            dpi_x: 96,
+            dpi_y: 96,
+            window: None,
+            window_geometry: None,
+            image: png,
+            truncated: false,
+        };
+
+        // Clean is a no-op.
+        let before_clean = output.image.clone();
+        permit
+            .apply_active_screenshot_blackout(
+                &mut output,
+                &privacy_media::SensitiveScanOutcome::Clean,
+                true,
+            )
+            .unwrap();
+        assert_eq!(output.image, before_clean);
+
+        // EnumerationUnavailable fails closed when strict_blackout=true.
+        assert_eq!(
+            permit
+                .apply_active_screenshot_blackout(
+                    &mut output,
+                    &privacy_media::SensitiveScanOutcome::EnumerationUnavailable,
+                    true,
+                )
+                .unwrap_err()
+                .kind,
+            AgentErrorKind::PermissionDenied
+        );
+
+        // Sensitive rect blacks out only the requested pixel in the PNG output.
+        permit
+            .apply_active_screenshot_blackout(
+                &mut output,
+                &privacy_media::SensitiveScanOutcome::Sensitive(vec![
+                    privacy_media::SensitiveRect {
+                        x: 1,
+                        y: 0,
+                        width: 1,
+                        height: 1,
+                    },
+                ]),
+                true,
+            )
+            .unwrap();
+        let decoded = image::load_from_memory(&output.image).unwrap().to_rgba8();
+        assert_eq!(decoded.get_pixel(0, 0).0, [50, 100, 200, 255]);
+        assert_eq!(decoded.get_pixel(1, 0).0, [0, 0, 0, 255]);
     }
 
     #[test]

@@ -260,13 +260,12 @@ mod tests {
         }
     }
 
-    /// A snapshot recorded before `schema_version` existed (JSON without the
-    /// field) still parses, defaulting to the current version.
+    /// A snapshot without `schema_version` is rejected because unreleased
+    /// snapshots require an explicit schema version.
     #[test]
-    fn snapshot_without_schema_version_defaults() {
+    fn snapshot_without_schema_version_is_rejected() {
         let json = r#"{"scenario":"x","description":"d","recorded_at":"t","contexts":[]}"#;
-        let loaded = EvidenceSnapshot::from_json(json).expect("legacy snapshot must parse");
-        assert_eq!(loaded.schema_version, EVIDENCE_SCHEMA_VERSION);
+        assert!(EvidenceSnapshot::from_json(json).is_err());
     }
 
     /// The container-failure snapshot carries a mixed Ok/Err set and survives a

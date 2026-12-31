@@ -221,10 +221,20 @@ pub struct SignalModelSeam {
     api_key: String,
     model: String,
     capabilities: ModelCapabilities,
+    require_collaboration_image_input: bool,
     protocol: WireProtocol,
     profile: ModelRequestProfile,
     source_context_key: SourceContextKey,
     configuration_source: ModelConfigurationSource,
+    last_prepared: std::cell::RefCell<Option<CachedPreparedBody>>,
+}
+
+struct CachedPreparedBody {
+    key: desk_diagnose_core::model_preparation::ModelRequestWireKey,
+    maximum_input_tokens: usize,
+    projected: ProjectedBody,
+    prepared: desk_diagnose_core::model_preparation::ModelRequestPreparation,
+    body_bytes: Vec<u8>,
 }
 
 impl SignalModelSeam {
@@ -312,6 +322,8 @@ impl SignalModelSeam {
             profile,
             source_context_key,
             configuration_source,
+            require_collaboration_image_input: false,
+            last_prepared: std::cell::RefCell::new(None),
         })
     }
 
@@ -367,6 +379,13 @@ impl SignalModelSeam {
     /// Use the same token as the scheduled run's paired lease heartbeat.
     pub fn with_cancellation(mut self, cancel: tokio_util::sync::CancellationToken) -> Self {
         self.cancel = cancel;
+        self
+    }
+
+    /// Explicitly merge `ModelRequirements::IMAGE_INPUT` during context policy
+    /// preflight whenever a collaboration frame is attached to this turn.
+    pub fn with_collaboration_image_input(mut self, required: bool) -> Self {
+        self.require_collaboration_image_input = required;
         self
     }
 
@@ -546,13 +565,6 @@ impl SignalModelSeam {
             }
             config_error(format!("model request failed: {e}"))
         })?;
-        let projected = self.projected_body(request).inspect_err(|_| {
-            if let Some(preflight) = preflight.as_deref_mut() {
-                preflight.reason(
-                    desk_diagnose_core::model_observability::NotStartedReason::RequestValidation,
-                );
-            }
-        })?;
         let maximum_input_tokens = self.profile.default_input_token_limit().map_err(|error| {
             if let Some(preflight) = preflight.as_deref_mut() {
                 preflight.reason(
@@ -561,19 +573,45 @@ impl SignalModelSeam {
             }
             config_error(error.to_string())
         })?;
-        let (measurement, body_bytes) =
-            desk_diagnose_core::model_preparation::ModelRequestPreparation::verify_send_and_encode(
-                &projected.body,
-                request,
-                maximum_input_tokens,
-            )
-            .inspect_err(|_| {
-                if let Some(preflight) = preflight {
-                    preflight.reason(
-                        desk_diagnose_core::model_observability::NotStartedReason::RequestValidation,
-                    );
-                }
-            })?;
+        let cached = self.last_prepared.borrow_mut().take();
+        let (projected, measurement, body_bytes) = match cached {
+            Some(entry)
+                if entry.maximum_input_tokens == maximum_input_tokens
+                    && entry.key.matches(request) =>
+            {
+                entry.prepared.verify_request(request).inspect_err(|_| {
+                    if let Some(preflight) = preflight.as_deref_mut() {
+                        preflight.reason(
+                            desk_diagnose_core::model_observability::NotStartedReason::RequestValidation,
+                        );
+                    }
+                })?;
+                (entry.projected, entry.prepared, entry.body_bytes)
+            }
+            _ => {
+                let projected = self.projected_body(request).inspect_err(|_| {
+                    if let Some(preflight) = preflight.as_deref_mut() {
+                        preflight.reason(
+                            desk_diagnose_core::model_observability::NotStartedReason::RequestValidation,
+                        );
+                    }
+                })?;
+                let (measurement, body_bytes) =
+                    desk_diagnose_core::model_preparation::ModelRequestPreparation::verify_send_and_encode(
+                        &projected.body,
+                        request,
+                        maximum_input_tokens,
+                    )
+                    .inspect_err(|_| {
+                        if let Some(preflight) = preflight {
+                            preflight.reason(
+                                desk_diagnose_core::model_observability::NotStartedReason::RequestValidation,
+                            );
+                        }
+                    })?;
+                (projected, measurement, body_bytes)
+            }
+        };
         let output_limit = self
             .profile
             .output_limit_field
@@ -1101,15 +1139,25 @@ impl ModelSeam for SignalModelSeam {
         request: &ModelRequest,
     ) -> Result<Option<desk_diagnose_core::model_preparation::ModelRequestPreparation>, AgentError>
     {
-        let body = self.build_body(request)?;
-        desk_diagnose_core::model_preparation::ModelRequestPreparation::measure(
-            &body,
-            request,
-            self.profile
-                .default_input_token_limit()
-                .map_err(|error| config_error(error.to_string()))?,
-        )
-        .map(Some)
+        let projected = self.projected_body(request)?;
+        let maximum_input_tokens = self
+            .profile
+            .default_input_token_limit()
+            .map_err(|error| config_error(error.to_string()))?;
+        let (prepared, body_bytes) =
+            desk_diagnose_core::model_preparation::ModelRequestPreparation::measure_and_encode(
+                &projected.body,
+                request,
+                maximum_input_tokens,
+            )?;
+        self.last_prepared.replace(Some(CachedPreparedBody {
+            key: desk_diagnose_core::model_preparation::ModelRequestWireKey::capture(request),
+            maximum_input_tokens,
+            projected,
+            prepared: prepared.clone(),
+            body_bytes,
+        }));
+        Ok(Some(prepared))
     }
     fn context_planning_options(
         &self,
@@ -1220,10 +1268,27 @@ impl ModelSeam for SignalModelSeam {
         &self,
         requirements: ModelRequirements,
     ) -> Result<desk_diagnose_core::model_context::PinnedContextPolicy, AgentError> {
+        let requirements = merge_collaboration_image_requirement(
+            requirements,
+            self.require_collaboration_image_input,
+        );
         if !self.capabilities.satisfies(requirements) {
-            return Err(config_error(
-                "the selected AI model does not satisfy the request capabilities",
-            ));
+            let error_code = if requirements.image_input && !self.capabilities.image_input {
+                Some(desk_utils::error::DeskErrorCode::AI_MODEL_IMAGE_INPUT_UNSUPPORTED.code())
+            } else {
+                None
+            };
+            return Err(AgentError {
+                kind: AgentErrorKind::ModelRejected,
+                message: if error_code.is_some() {
+                    "The selected AI model does not support image input.".into()
+                } else {
+                    "the selected AI model does not satisfy the request capabilities".into()
+                },
+                retryable: false,
+                safe_for_model: true,
+                error_code,
+            });
         }
         self.context_policy
             .get_or_try_init(|| async {
@@ -2470,6 +2535,17 @@ fn sent_subagent_tasks(
     sent_tasks(request, results.into_iter())
 }
 
+pub(crate) fn merge_collaboration_image_requirement(
+    requirements: ModelRequirements,
+    has_collaboration_frame: bool,
+) -> ModelRequirements {
+    if has_collaboration_frame {
+        requirements.union(ModelRequirements::IMAGE_INPUT)
+    } else {
+        requirements
+    }
+}
+
 #[cfg(test)]
 mod tests {
     mod desktop_poc {
@@ -2824,6 +2900,41 @@ mod tests {
             assert!(seam.model_output_token_limit(&request).unwrap() > 0);
             assert!(seam.compression_call_key.borrow().is_none());
         }
+    }
+
+    #[test]
+    fn prepare_dispatch_reuses_cached_body_and_rejects_mutated_request() {
+        let config = ModelProviderConfig {
+            base_url: Some("https://example.test".into()),
+            api_key: Some("test-key".into()),
+            model: Some("test-model".into()),
+            wire_protocol: Some(WireProtocol::OpenAiChatCompletions),
+            runtime_max_output_tokens: 1024,
+            max_context_tokens: Some(16384),
+            ..Default::default()
+        };
+        let seam = SignalModelSeam::from_config(&config).unwrap();
+        let mut request = ModelRequest::text_only(
+            vec![ChatMessage::text("m1", ChatRole::User, "hello")],
+            ResponseFormatSpec::None,
+        );
+        let prepared = seam.prepare_request(&request).unwrap().unwrap();
+        request.preparation = Some(Box::new(prepared));
+        assert!(seam.last_prepared.borrow().is_some());
+        let expected_bytes = serde_json::to_vec(&seam.build_body(&request).unwrap()).unwrap();
+        let dispatched = seam.prepare_dispatch(&request, None).unwrap();
+        assert!(seam.last_prepared.borrow().is_none());
+        assert_eq!(dispatched.body_bytes, expected_bytes);
+
+        let prepared_again = seam.prepare_request(&request).unwrap().unwrap();
+        request.preparation = Some(Box::new(prepared_again));
+        let mut tampered = request.clone();
+        tampered.messages[0].text = "tampered after prepare".into();
+        let err = seam.prepare_dispatch(&tampered, None).err().unwrap();
+        assert_eq!(
+            err.error_code,
+            Some(desk_utils::error::DeskErrorCode::PRECONDITION_FAILED.code())
+        );
     }
 
     #[test]

@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { computeVideoContentRectInOverlay } from '../video-content-rect';
 import {
     ASK_ONCE_MAX_LOCAL_TTL_MS,
+    clampAnnotationLabelOffset,
     computeAskOnceLocalTtlMs,
+    focusRegionFromOverlayDrag,
     generationMatches,
+    isValidFocusRegion,
     mapAnnotationToRect,
     stripSecretPlaceholders,
     type CaptureGeneration,
@@ -101,5 +104,25 @@ describe('desktop-assistance annotation state', () => {
             width: 240,
             height: 90,
         });
+    });
+
+    it('clamps annotation labels inside the viewport rect', () => {
+        const rect = { offsetX: 10, offsetY: 20, width: 400, height: 300 };
+        const rightEdge = clampAnnotationLabelOffset({ x: 390, y: 20, width: 10, height: 10 }, rect, 200, 24);
+        expect(rightEdge.left).toBe(10 + 400 - 200 - 4);
+        expect(rightEdge.top).toBeGreaterThanOrEqual(20);
+        const topEdge = clampAnnotationLabelOffset({ x: 0, y: 15, width: 20, height: 20 }, rect, 200, 24);
+        expect(topEdge.left).toBe(14);
+        expect(topEdge.top).toBeGreaterThanOrEqual(20);
+    });
+
+    it('converts drag gestures into normalized 0..=1000 focus regions and validates bounds', () => {
+        const rect = { offsetX: 100, offsetY: 50, width: 800, height: 400 };
+        const region = focusRegionFromOverlayDrag({ x: 180, y: 90 }, { x: 580, y: 290 }, rect);
+        expect(region).toEqual({ x: 100, y: 100, width: 500, height: 500 });
+        expect(isValidFocusRegion(region)).toBe(true);
+        expect(focusRegionFromOverlayDrag({ x: 100, y: 100 }, { x: 104, y: 104 }, rect)).toBeNull();
+        expect(isValidFocusRegion({ x: 900, y: 0, width: 200, height: 100 })).toBe(false);
+        expect(isValidFocusRegion({ x: 0, y: 0, width: 0, height: 100 })).toBe(false);
     });
 });

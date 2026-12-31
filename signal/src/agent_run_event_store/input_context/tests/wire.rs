@@ -206,6 +206,8 @@ async fn real_object_read_transport_keeps_original_refs_bounds_and_lineage_and_r
                     interactive_session_incarnation: "worker".into(),
                     local_ceiling_revision: 1,
                     unattended_command_execution: false,
+                    unattended_desktop_actions: false,
+                    unattended_output_input: false,
                     capabilities: vec![ComputerUseCapabilityReadiness {
                         capability: Capability::TerminalReadOutput,
                         adapter: desk_agent_protocol::computer_use::ComputerUseAdapterRef {

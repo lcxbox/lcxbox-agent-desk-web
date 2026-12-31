@@ -32,6 +32,11 @@ pub(super) async fn issue_on(
     request: &PrepareCapabilityCall<'_>,
     exemption: ApprovalExemption,
 ) -> Result<(), DbErr> {
+    if exemption == ApprovalExemption::CommandTemplate
+        && !crate::desktop_assistance::allows_command_template_exemption_for_session(session, true)
+    {
+        return Err(invalid());
+    }
     let call = &request.call;
     let recorded = session.unclosed_tool_call_ids().iter().any(|id| {
         desk_diagnose_core::native_ids::background_action(

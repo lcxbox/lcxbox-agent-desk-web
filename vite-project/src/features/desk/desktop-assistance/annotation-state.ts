@@ -14,11 +14,12 @@ export interface DesktopAssistanceAnnotation {
     height: number;
 }
 
-export interface DesktopAssistanceHandoffProposal {
-    summary: string;
-    instruction: string;
-    target_hint?: string | null;
-    annotation_order?: number | null;
+/** Normalized permille focus rectangle drawn by the owner (`0..=1000`). */
+export interface DesktopAssistanceFocusRegion {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
 }
 
 export interface CaptureGeneration {
@@ -98,6 +99,59 @@ export function mapAnnotationToRect(
     return { x, y, width, height };
 }
 
+/** Clamp a mapped annotation label position so it stays inside the viewport rect. */
+export function clampAnnotationLabelOffset(
+    mapped: { x: number; y: number; width: number; height: number },
+    rect: VideoContentRect,
+    labelWidth = 200,
+    labelHeight = 24,
+): { left: number; top: number; placeAbove: boolean } {
+    const minLeft = rect.offsetX + 4;
+    const maxLeft = Math.max(minLeft, rect.offsetX + rect.width - labelWidth - 4);
+    const left = Math.min(maxLeft, Math.max(minLeft, mapped.x));
+    const placeAbove = mapped.y >= rect.offsetY + labelHeight + 6
+        || mapped.y + mapped.height + labelHeight + 6 > rect.offsetY + rect.height;
+    const top = placeAbove
+        ? Math.max(rect.offsetY + 2, mapped.y - labelHeight - 4)
+        : Math.min(rect.offsetY + rect.height - labelHeight - 2, mapped.y + mapped.height + 4);
+    return { left, top, placeAbove };
+}
+
+/** Convert a pointer drag rectangle (overlay coordinates) into a clamped `0..=1000` permille focus region. */
+export function focusRegionFromOverlayDrag(
+    start: { x: number; y: number },
+    end: { x: number; y: number },
+    rect: VideoContentRect,
+): DesktopAssistanceFocusRegion | null {
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const leftPx = Math.max(rect.offsetX, Math.min(start.x, end.x));
+    const topPx = Math.max(rect.offsetY, Math.min(start.y, end.y));
+    const rightPx = Math.min(rect.offsetX + rect.width, Math.max(start.x, end.x));
+    const bottomPx = Math.min(rect.offsetY + rect.height, Math.max(start.y, end.y));
+    if (rightPx - leftPx < 8 || bottomPx - topPx < 8) return null;
+
+    const x = Math.min(999, Math.max(0, Math.round(((leftPx - rect.offsetX) / rect.width) * 1000)));
+    const y = Math.min(999, Math.max(0, Math.round(((topPx - rect.offsetY) / rect.height) * 1000)));
+    const width = Math.min(1000 - x, Math.max(1, Math.round(((rightPx - leftPx) / rect.width) * 1000)));
+    const height = Math.min(1000 - y, Math.max(1, Math.round(((bottomPx - topPx) / rect.height) * 1000)));
+    return { x, y, width, height };
+}
+
+export function isValidFocusRegion(region: DesktopAssistanceFocusRegion | null | undefined): boolean {
+    if (!region) return false;
+    return (
+        region.width > 0
+        && region.height > 0
+        && region.x >= 0
+        && region.y >= 0
+        && region.x <= 1000
+        && region.y <= 1000
+        && region.x + region.width <= 1000
+        && region.y + region.height <= 1000
+    );
+}
+
+/** Retained for standalone `AiAgentWorkspace` compatibility. */
 export interface IncomingAgentHandoff {
     handoffId: string;
     accountKey: string;

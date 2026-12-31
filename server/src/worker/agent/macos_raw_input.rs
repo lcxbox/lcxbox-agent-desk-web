@@ -18,7 +18,8 @@ use core_graphics::{
     geometry::{CGPoint, CGRect},
 };
 use desk_agent_protocol::computer_use::{
-    RawInputAction, RawInputKey, RawInputMouseButton, RawInputScreenContext, RawInputStep,
+    RawInputAction, RawInputKey, RawInputModifier, RawInputMouseButton, RawInputScreenContext,
+    RawInputStep,
 };
 use desk_agent_protocol::{AgentError, AgentErrorKind};
 use desk_input_injection::macos_event::post_ai_input_event;
@@ -34,6 +35,81 @@ use super::macos_background_input::{TYPE_TEXT_CHUNK_MAX_UTF16, chunk_type_text};
 use super::native_ui_identity::NativeElement;
 
 const STEP_EVENT_DELAY: Duration = Duration::from_millis(5);
+const DRAG_INTERPOLATION_STEPS: usize = 4;
+
+/// Real effective DPI derived from a macOS display's backing scale factor.
+/// Keeps raw pixel dimensions strictly separate from logical Quartz points.
+pub(super) fn compute_backing_dpi(pixel_width: f64, logical_width: f64) -> (u32, u32) {
+    if !pixel_width.is_finite()
+        || !logical_width.is_finite()
+        || logical_width <= 0.0
+        || pixel_width <= 0.0
+    {
+        return (96, 96);
+    }
+    let backing_scale = (pixel_width / logical_width).clamp(1.0, 4.0);
+    let dpi = (backing_scale * 96.0).round() as u32;
+    (dpi, dpi)
+}
+
+/// Reject dangerous OS-level shortcuts while allowing bounded app hotkeys.
+pub(super) fn validate_hotkey(
+    modifiers: &[RawInputModifier],
+    key: &RawInputKey,
+) -> Result<CGEventFlags, AgentError> {
+    if modifiers.is_empty() || modifiers.len() > 3 {
+        return Err(failure(
+            AgentErrorKind::InvalidInput,
+            "raw input hotkey requires between 1 and 3 modifiers",
+            false,
+        ));
+    }
+    let has_meta = modifiers.contains(&RawInputModifier::Meta);
+    let has_alt = modifiers.contains(&RawInputModifier::Alt);
+    let has_ctrl = modifiers.contains(&RawInputModifier::Ctrl);
+    if has_meta && has_alt && matches!(key, RawInputKey::Escape) {
+        return Err(failure(
+            AgentErrorKind::PermissionDenied,
+            "system force-quit hotkey is blocked",
+            false,
+        ));
+    }
+    if has_meta && matches!(key, RawInputKey::Tab) {
+        return Err(failure(
+            AgentErrorKind::PermissionDenied,
+            "system application-switcher hotkey is blocked",
+            false,
+        ));
+    }
+    if has_ctrl && has_alt && matches!(key, RawInputKey::Delete) {
+        return Err(failure(
+            AgentErrorKind::PermissionDenied,
+            "system secure-attention hotkey is blocked",
+            false,
+        ));
+    }
+    let mut flags = CGEventFlags::empty();
+    for modifier in modifiers {
+        flags |= match modifier {
+            RawInputModifier::Ctrl => CGEventFlags::CGEventFlagControl,
+            RawInputModifier::Alt => CGEventFlags::CGEventFlagAlternate,
+            RawInputModifier::Shift => CGEventFlags::CGEventFlagShift,
+            RawInputModifier::Meta => CGEventFlags::CGEventFlagCommand,
+        };
+    }
+    Ok(flags)
+}
+
+/// Compute bounded linear interpolation points for a drag gesture.
+pub(super) fn drag_points(from: CGPoint, to: CGPoint, steps: usize) -> Vec<CGPoint> {
+    let steps = steps.max(1);
+    (1..=steps)
+        .map(|i| {
+            let t = i as f64 / steps as f64;
+            CGPoint::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t)
+        })
+        .collect()
+}
 
 fn failure(kind: AgentErrorKind, message: impl Into<String>, retryable: bool) -> AgentError {
     AgentError {
@@ -104,10 +180,14 @@ fn resolve_display(screen: &RawInputScreenContext) -> Result<(u32, CGRect), Agen
     }
     let expected_w = bounds.size.width.round() as u32;
     let expected_h = bounds.size.height.round() as u32;
+    let (expected_dpi_x, expected_dpi_y) = CGDisplay::new(display_id)
+        .display_mode()
+        .map(|mode| compute_backing_dpi(mode.pixel_width() as f64, bounds.size.width))
+        .unwrap_or((96, 96));
     if expected_w != screen.width
         || expected_h != screen.height
-        || screen.dpi_x != 96
-        || screen.dpi_y != 96
+        || screen.dpi_x != expected_dpi_x
+        || screen.dpi_y != expected_dpi_y
     {
         return Err(failure(
             AgentErrorKind::InvalidInput,
@@ -371,10 +451,17 @@ pub(super) fn check_branch_supported_step(
     scoped_window_id: Option<u32>,
     step: &RawInputStep,
 ) -> Result<(), AgentError> {
-    if scoped_window_id.is_some() && !matches!(step, RawInputStep::Click { .. }) {
+    if scoped_window_id.is_some()
+        && !matches!(
+            step,
+            RawInputStep::Click { .. }
+                | RawInputStep::DoubleClick { .. }
+                | RawInputStep::Hover { .. }
+        )
+    {
         return Err(failure(
             AgentErrorKind::UnsupportedCapability,
-            "scoped non-Regular macOS dialog raw input supports Click only",
+            "scoped non-Regular macOS dialog raw input supports Click, DoubleClick, and Hover only",
             false,
         ));
     }
@@ -479,6 +566,249 @@ pub(super) fn apply(
                 Ok(format!(
                     "dispatched one macOS HID mouse click at ({}, {}); outcome is unverified",
                     x, y
+                ))
+            }
+            RawInputStep::DoubleClick { x, y, button } => {
+                let (_, bounds) = resolve_display(&action.screen)?;
+                let point =
+                    map_display_point(bounds, *x, *y, action.screen.width, action.screen.height)?;
+                verify_point_target(
+                    expected_process_id,
+                    scoped_window_id,
+                    bounds,
+                    point.x,
+                    point.y,
+                )?;
+                let moved = CGEvent::new_mouse_event(
+                    source.clone(),
+                    CGEventType::MouseMoved,
+                    point,
+                    CGMouseButton::Left,
+                )
+                .map_err(|_| {
+                    failure(
+                        AgentErrorKind::Internal,
+                        "cannot create MouseMoved event",
+                        false,
+                    )
+                })?;
+                check_lease()?;
+                post_ai_input_event(&moved);
+                std::thread::sleep(STEP_EVENT_DELAY);
+
+                verify_point_target(
+                    expected_process_id,
+                    scoped_window_id,
+                    bounds,
+                    point.x,
+                    point.y,
+                )?;
+                let (down_type, up_type, cg_button) = match button {
+                    RawInputMouseButton::Primary => (
+                        CGEventType::LeftMouseDown,
+                        CGEventType::LeftMouseUp,
+                        CGMouseButton::Left,
+                    ),
+                    RawInputMouseButton::Secondary => (
+                        CGEventType::RightMouseDown,
+                        CGEventType::RightMouseUp,
+                        CGMouseButton::Right,
+                    ),
+                };
+                for click_state in [1i64, 2i64] {
+                    let down =
+                        CGEvent::new_mouse_event(source.clone(), down_type, point, cg_button)
+                            .map_err(|_| {
+                                failure(
+                                    AgentErrorKind::Internal,
+                                    "cannot create MouseDown event",
+                                    false,
+                                )
+                            })?;
+                    let up = CGEvent::new_mouse_event(source.clone(), up_type, point, cg_button)
+                        .map_err(|_| {
+                            failure(
+                                AgentErrorKind::Internal,
+                                "cannot create MouseUp event",
+                                false,
+                            )
+                        })?;
+                    down.set_integer_value_field(
+                        core_graphics::event::EventField::MOUSE_EVENT_CLICK_STATE,
+                        click_state,
+                    );
+                    up.set_integer_value_field(
+                        core_graphics::event::EventField::MOUSE_EVENT_CLICK_STATE,
+                        click_state,
+                    );
+                    check_lease()?;
+                    post_ai_input_event(&down);
+                    std::thread::sleep(STEP_EVENT_DELAY);
+                    post_ai_input_event(&up);
+                    if click_state == 1 {
+                        std::thread::sleep(STEP_EVENT_DELAY);
+                    }
+                }
+                Ok(format!(
+                    "dispatched one macOS HID mouse double-click at ({}, {}); outcome is unverified",
+                    x, y
+                ))
+            }
+            RawInputStep::Hover { x, y } => {
+                let (_, bounds) = resolve_display(&action.screen)?;
+                let point =
+                    map_display_point(bounds, *x, *y, action.screen.width, action.screen.height)?;
+                verify_point_target(
+                    expected_process_id,
+                    scoped_window_id,
+                    bounds,
+                    point.x,
+                    point.y,
+                )?;
+                let moved = CGEvent::new_mouse_event(
+                    source,
+                    CGEventType::MouseMoved,
+                    point,
+                    CGMouseButton::Left,
+                )
+                .map_err(|_| {
+                    failure(
+                        AgentErrorKind::Internal,
+                        "cannot create MouseMoved event",
+                        false,
+                    )
+                })?;
+                check_lease()?;
+                post_ai_input_event(&moved);
+                Ok(format!(
+                    "dispatched one macOS HID mouse hover at ({}, {}); outcome is unverified",
+                    x, y
+                ))
+            }
+            RawInputStep::Drag {
+                from_x,
+                from_y,
+                to_x,
+                to_y,
+                button,
+            } => {
+                let (_, bounds) = resolve_display(&action.screen)?;
+                let from = map_display_point(
+                    bounds,
+                    *from_x,
+                    *from_y,
+                    action.screen.width,
+                    action.screen.height,
+                )?;
+                let to = map_display_point(
+                    bounds,
+                    *to_x,
+                    *to_y,
+                    action.screen.width,
+                    action.screen.height,
+                )?;
+                verify_point_target(
+                    expected_process_id,
+                    scoped_window_id,
+                    bounds,
+                    from.x,
+                    from.y,
+                )?;
+                let (down_type, drag_type, up_type, cg_button) = match button {
+                    RawInputMouseButton::Primary => (
+                        CGEventType::LeftMouseDown,
+                        CGEventType::LeftMouseDragged,
+                        CGEventType::LeftMouseUp,
+                        CGMouseButton::Left,
+                    ),
+                    RawInputMouseButton::Secondary => (
+                        CGEventType::RightMouseDown,
+                        CGEventType::RightMouseDragged,
+                        CGEventType::RightMouseUp,
+                        CGMouseButton::Right,
+                    ),
+                };
+                let move_to_start = CGEvent::new_mouse_event(
+                    source.clone(),
+                    CGEventType::MouseMoved,
+                    from,
+                    cg_button,
+                )
+                .map_err(|_| {
+                    failure(
+                        AgentErrorKind::Internal,
+                        "cannot create MouseMoved event",
+                        false,
+                    )
+                })?;
+                check_lease()?;
+                post_ai_input_event(&move_to_start);
+                std::thread::sleep(STEP_EVENT_DELAY);
+                verify_point_target(
+                    expected_process_id,
+                    scoped_window_id,
+                    bounds,
+                    from.x,
+                    from.y,
+                )?;
+                let down = CGEvent::new_mouse_event(source.clone(), down_type, from, cg_button)
+                    .map_err(|_| {
+                        failure(
+                            AgentErrorKind::Internal,
+                            "cannot create MouseDown event",
+                            false,
+                        )
+                    })?;
+                check_lease()?;
+                post_ai_input_event(&down);
+                std::thread::sleep(STEP_EVENT_DELAY);
+                let mut last = from;
+                for pt in drag_points(from, to, DRAG_INTERPOLATION_STEPS) {
+                    if check_lease().is_err() {
+                        break;
+                    }
+                    if let Ok(drag) =
+                        CGEvent::new_mouse_event(source.clone(), drag_type, pt, cg_button)
+                    {
+                        post_ai_input_event(&drag);
+                        last = pt;
+                        std::thread::sleep(STEP_EVENT_DELAY);
+                    }
+                }
+                if let Ok(up) = CGEvent::new_mouse_event(source, up_type, last, cg_button) {
+                    post_ai_input_event(&up);
+                }
+                Ok(format!(
+                    "dispatched one bounded macOS HID mouse drag ({from_x}, {from_y}) -> ({to_x}, {to_y}); outcome is unverified"
+                ))
+            }
+            RawInputStep::Hotkey { modifiers, key } => {
+                let flags = validate_hotkey(modifiers, key)?;
+                let _ = verify_focused_unprotected_control(
+                    expected_process_id,
+                    &expected_image_path,
+                    expected_process_started_at,
+                )?;
+                let code = macos_key_code(key);
+                let down =
+                    CGEvent::new_keyboard_event(source.clone(), code, true).map_err(|_| {
+                        failure(
+                            AgentErrorKind::Internal,
+                            "cannot create KeyDown event",
+                            false,
+                        )
+                    })?;
+                let up = CGEvent::new_keyboard_event(source, code, false).map_err(|_| {
+                    failure(AgentErrorKind::Internal, "cannot create KeyUp event", false)
+                })?;
+                down.set_flags(flags);
+                up.set_flags(flags);
+                check_lease()?;
+                post_ai_input_event(&down);
+                std::thread::sleep(STEP_EVENT_DELAY);
+                post_ai_input_event(&up);
+                Ok(format!(
+                    "dispatched one macOS HID hotkey ({modifiers:?} + {key:?}); outcome is unverified"
                 ))
             }
             RawInputStep::Scroll {
@@ -707,5 +1037,28 @@ mod tests {
         assert_eq!(macos_key_code(&RawInputKey::Enter), 36);
         assert_eq!(macos_key_code(&RawInputKey::Escape), 53);
         assert_eq!(macos_key_code(&RawInputKey::PageDown), 121);
+    }
+
+    #[test]
+    fn backing_dpi_and_new_raw_input_step_guards() {
+        assert_eq!(compute_backing_dpi(2880.0, 1440.0), (192, 192));
+        assert_eq!(compute_backing_dpi(1920.0, 1920.0), (96, 96));
+        assert_eq!(compute_backing_dpi(0.0, 1440.0), (96, 96));
+
+        let pts = drag_points(CGPoint::new(0.0, 0.0), CGPoint::new(100.0, 200.0), 4);
+        assert_eq!(pts.len(), 4);
+        assert_eq!((pts[3].x, pts[3].y), (100.0, 200.0));
+
+        assert!(validate_hotkey(&[RawInputModifier::Meta], &RawInputKey::Tab).is_err());
+        assert!(
+            validate_hotkey(
+                &[RawInputModifier::Meta, RawInputModifier::Alt],
+                &RawInputKey::Escape
+            )
+            .is_err()
+        );
+        assert!(validate_hotkey(&[], &RawInputKey::Enter).is_err());
+        let ok = validate_hotkey(&[RawInputModifier::Meta], &RawInputKey::Enter).unwrap();
+        assert!(ok.contains(CGEventFlags::CGEventFlagCommand));
     }
 }

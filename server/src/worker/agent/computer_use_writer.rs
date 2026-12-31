@@ -9,6 +9,7 @@
 //! explicit cancellation, session changes and the lease deadline.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use desk_agent_protocol::{AgentError, AgentErrorKind};
 
@@ -74,8 +75,104 @@ pub struct WriterLeaseState {
     pub status: WriterLeaseStatus,
 }
 
+/// Atomic, mutex-free control flags for AI pause and emergency stop (H6).
+///
+/// Checked before acquiring any writer or injection mutex so double-`Esc` and
+/// local e-stop take effect immediately even if an adapter thread is blocked.
+pub struct AiControlFlags {
+    emergency_stopped: AtomicBool,
+    estop_generation: AtomicU64,
+    ai_paused: AtomicBool,
+    pause_generation: AtomicU64,
+    last_escape_ms: AtomicU64,
+}
+
+impl Default for AiControlFlags {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AiControlFlags {
+    pub const DOUBLE_ESC_WINDOW_MS: u64 = 600;
+
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            emergency_stopped: AtomicBool::new(false),
+            estop_generation: AtomicU64::new(0),
+            ai_paused: AtomicBool::new(false),
+            pause_generation: AtomicU64::new(0),
+            last_escape_ms: AtomicU64::new(0),
+        }
+    }
+
+    #[must_use]
+    pub fn is_emergency_stopped(&self) -> bool {
+        self.emergency_stopped.load(Ordering::Acquire)
+    }
+
+    #[must_use]
+    pub fn estop_generation(&self) -> u64 {
+        self.estop_generation.load(Ordering::Acquire)
+    }
+
+    #[must_use]
+    pub fn is_ai_paused(&self) -> bool {
+        self.ai_paused.load(Ordering::Acquire)
+    }
+
+    #[must_use]
+    pub fn pause_generation(&self) -> u64 {
+        self.pause_generation.load(Ordering::Acquire)
+    }
+
+    /// Flip the atomic stop flag first (no mutex required) and bump generation.
+    pub fn trigger_emergency_stop(&self) -> u64 {
+        self.emergency_stopped.store(true, Ordering::SeqCst);
+        self.estop_generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Clear the emergency-stop flag while advancing generation so prior work
+    /// can never be revived.
+    pub fn clear_emergency_stop(&self) -> u64 {
+        let generation = self.estop_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.emergency_stopped.store(false, Ordering::SeqCst);
+        generation
+    }
+
+    /// Pause AI collaboration without affecting device lock or stored policy.
+    pub fn pause_ai(&self) -> u64 {
+        self.ai_paused.store(true, Ordering::SeqCst);
+        self.pause_generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Resume AI collaboration. Always advances generation so paused or
+    /// cancelled work from an earlier generation can never resume.
+    pub fn resume_ai(&self) -> u64 {
+        let generation = self.pause_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.ai_paused.store(false, Ordering::SeqCst);
+        generation
+    }
+
+    /// Record an `Escape` key press timestamp in monotonic milliseconds.
+    /// Returns `true` and flips the atomic emergency-stop flag if two presses
+    /// arrive within [`Self::DOUBLE_ESC_WINDOW_MS`].
+    pub fn note_escape_press(&self, now_ms: u64) -> bool {
+        let prev = self.last_escape_ms.swap(now_ms, Ordering::SeqCst);
+        if prev != 0 && now_ms.saturating_sub(prev) <= Self::DOUBLE_ESC_WINDOW_MS {
+            self.last_escape_ms.store(0, Ordering::SeqCst);
+            self.trigger_emergency_stop();
+            true
+        } else {
+            false
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct WriterLeaseCoordinator {
+    control: AiControlFlags,
     state: Mutex<Option<WriterLeaseState>>,
 }
 
@@ -83,6 +180,84 @@ impl WriterLeaseCoordinator {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    #[must_use]
+    pub fn control_flags(&self) -> &AiControlFlags {
+        &self.control
+    }
+
+    /// Immediately trip the atomic emergency-stop flag before acquiring any
+    /// lock, then cancel active interactive or background UI leases.
+    pub fn trigger_emergency_stop(&self) -> u64 {
+        let generation = self.control.trigger_emergency_stop();
+        let mut slot = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(state) = slot.as_mut()
+            && state.status == WriterLeaseStatus::Active
+            && matches!(
+                state.request.scope,
+                WriterLeaseScope::InteractiveSession | WriterLeaseScope::BackgroundApplication
+            )
+        {
+            state.status = WriterLeaseStatus::Cancelled;
+        }
+        generation
+    }
+
+    /// Pause AI collaboration: flips atomic pause flag before taking the lock
+    /// and cancels eligible active collaboration UI leases without touching
+    /// device lock or policy.
+    pub fn pause_ai(&self) -> u64 {
+        let generation = self.control.pause_ai();
+        let mut slot = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(state) = slot.as_mut()
+            && state.status == WriterLeaseStatus::Active
+            && matches!(
+                state.request.scope,
+                WriterLeaseScope::InteractiveSession | WriterLeaseScope::BackgroundApplication
+            )
+        {
+            state.status = WriterLeaseStatus::Cancelled;
+        }
+        generation
+    }
+
+    /// Resume AI collaboration without reviving any old lease generation.
+    pub fn resume_ai(&self) -> u64 {
+        self.control.resume_ai()
+    }
+
+    /// Clear emergency stop without reviving any old lease generation.
+    pub fn clear_emergency_stop(&self) -> u64 {
+        self.control.clear_emergency_stop()
+    }
+
+    /// Record an `Escape` press and trip emergency stop on double-`Esc`.
+    pub fn note_escape_press(&self, now_ms: u64) -> bool {
+        if self.control.note_escape_press(now_ms) {
+            let mut slot = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(state) = slot.as_mut()
+                && state.status == WriterLeaseStatus::Active
+                && matches!(
+                    state.request.scope,
+                    WriterLeaseScope::InteractiveSession | WriterLeaseScope::BackgroundApplication
+                )
+            {
+                state.status = WriterLeaseStatus::Cancelled;
+            }
+            true
+        } else {
+            false
+        }
     }
 
     /// Acquire the worker's only AI writer slot. An exact duplicate dispatch is
@@ -93,6 +268,25 @@ impl WriterLeaseCoordinator {
         current_input_epoch: u64,
     ) -> Result<WriterLeaseState, AgentError> {
         validate_request(&request)?;
+        if matches!(
+            request.scope,
+            WriterLeaseScope::InteractiveSession | WriterLeaseScope::BackgroundApplication
+        ) {
+            if self.control.is_emergency_stopped() {
+                return Err(error(
+                    AgentErrorKind::Cancelled,
+                    "AI emergency stop is active",
+                    false,
+                ));
+            }
+            if self.control.is_ai_paused() {
+                return Err(error(
+                    AgentErrorKind::Cancelled,
+                    "AI collaboration is paused",
+                    false,
+                ));
+            }
+        }
         let now = jiff::Timestamp::now();
         if request.expires_at <= now {
             return Err(error(
@@ -131,6 +325,21 @@ impl WriterLeaseCoordinator {
         execution_generation: &str,
         current_input_epoch: u64,
     ) -> Result<WriterLeaseState, AgentError> {
+        // Atomic fast-fail check BEFORE acquiring any mutex (H6).
+        if self.control.is_emergency_stopped() {
+            return Err(error(
+                AgentErrorKind::Cancelled,
+                "AI emergency stop is active",
+                false,
+            ));
+        }
+        if self.control.is_ai_paused() {
+            return Err(error(
+                AgentErrorKind::Cancelled,
+                "AI collaboration is paused",
+                false,
+            ));
+        }
         let slot = self.state.lock().map_err(|_| unavailable())?;
         let Some(state) = slot.as_ref() else {
             return Err(error(
@@ -622,5 +831,59 @@ mod tests {
             .request
             .expires_at = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(1);
         assert!(leases.require_active("background", 10).is_err());
+    }
+
+    #[test]
+    fn pause_resume_and_double_esc_estop_fail_atomically_without_reviving_old_leases() {
+        let leases = WriterLeaseCoordinator::new();
+        leases.acquire(request("gen-1"), 0).unwrap();
+
+        let pause_gen = leases.pause_ai();
+        assert!(pause_gen > 0);
+        assert!(leases.control_flags().is_ai_paused());
+        assert_eq!(
+            leases.require_active("gen-1", 0).unwrap_err().kind,
+            AgentErrorKind::Cancelled
+        );
+        assert!(leases.acquire(request("gen-2"), 0).is_err());
+
+        let resume_gen = leases.resume_ai();
+        assert!(resume_gen > pause_gen);
+        assert!(!leases.control_flags().is_ai_paused());
+        assert!(leases.require_active("gen-1", 0).is_err());
+        leases.release("gen-1");
+
+        leases.acquire(request("gen-3"), 0).unwrap();
+        assert!(leases.require_active("gen-3", 0).is_ok());
+
+        assert!(!leases.note_escape_press(1_000));
+        assert!(!leases.control_flags().is_emergency_stopped());
+        assert!(leases.note_escape_press(1_400));
+        assert!(leases.control_flags().is_emergency_stopped());
+        assert_eq!(
+            leases.require_active("gen-3", 0).unwrap_err().kind,
+            AgentErrorKind::Cancelled
+        );
+
+        leases.clear_emergency_stop();
+        assert!(leases.require_active("gen-3", 0).is_err());
+    }
+
+    #[test]
+    fn estop_and_pause_flags_cancel_background_ui_but_preserve_file_worker() {
+        let leases = WriterLeaseCoordinator::new();
+        let mut bg = request("bg-1");
+        bg.scope = WriterLeaseScope::BackgroundApplication;
+        leases.acquire(bg, 0).unwrap();
+        leases.trigger_emergency_stop();
+        assert!(leases.require_active("bg-1", 0).is_err());
+        leases.release("bg-1");
+        leases.clear_emergency_stop();
+
+        let mut file = request("file-1");
+        file.scope = WriterLeaseScope::FileWorker;
+        leases.acquire(file, 0).unwrap();
+        leases.pause_ai();
+        assert_eq!(leases.snapshot().unwrap().status, WriterLeaseStatus::Active);
     }
 }

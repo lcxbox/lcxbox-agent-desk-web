@@ -256,6 +256,12 @@ pub enum HostControlMessage {
     /// Hide whiteboard overlay (data channel closed).
     WhiteboardHide { connection_id: String },
 
+    /// Deliver a validated read-only collaboration annotation overlay update
+    /// to the local Tauri shell. Strictly isolated from whiteboard commands.
+    CollaborationAnnotationDisplay {
+        payload: desk_agent_protocol::desktop_observation::DisplayCollaborationAnnotationPayload,
+    },
+
     /// Request the user to approve a security-sensitive operation.
     SecurityApprovalRequest {
         req_id: String,
@@ -410,6 +416,20 @@ mod tests {
             },
             HostControlMessage::WhiteboardHide {
                 connection_id: "c1".to_string(),
+            },
+            HostControlMessage::CollaborationAnnotationDisplay {
+                payload:
+                    desk_agent_protocol::desktop_observation::DisplayCollaborationAnnotationPayload {
+                        owner_user_id: "owner-1".to_string(),
+                        controller_connection_id: "ctrl-1".to_string(),
+                        connection_epoch: "epoch-1".to_string(),
+                        video_source_key: "DXGI:DISPLAY1".to_string(),
+                        display_key: "primary".to_string(),
+                        source_generation: 1,
+                        ttl_ms: 5000,
+                        annotations: Vec::new(),
+                        clear: true,
+                    },
             },
             HostControlMessage::SecurityApprovalRequest {
                 req_id: "r1".to_string(),

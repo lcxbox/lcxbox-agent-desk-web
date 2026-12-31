@@ -5,6 +5,79 @@ use desk_agent_protocol::{AgentError, AgentErrorKind};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+/// Exact equality key covering every `ModelRequest` field that can affect
+/// projection, dialect rendering, prompt-cache observation, or wire size
+/// measurement. Host-only lifecycle/telemetry fields (`timing`, `observation`,
+/// `preparation`, `agent_data`, `delegation_call`, `recovery_tools`,
+/// `issued_call_ids`, `authorization_history`, `speculative_input_permit`,
+/// `compression_identity`, `issue_reply`, `context_conversation_id`) are
+/// excluded so a prepared wire body can be reused directly at dispatch time
+/// after `ModelRequestPreparation::verify_request` confirms the receipt.
+#[derive(Debug, Clone)]
+pub struct ModelRequestWireKey {
+    messages: Vec<crate::chat::ChatMessage>,
+    tools: Vec<crate::chat::ToolSpec>,
+    tool_requirements: crate::model_capability::ModelRequirements,
+    tool_choice: crate::chat::ToolChoice,
+    response_format: crate::prompt::ResponseFormatSpec,
+    use_case: crate::model_profile::ModelUseCase,
+    caller_output_hard_cap: Option<i64>,
+    pinned_source_context_key: Option<crate::replay::SourceContextKey>,
+    ui_references: Option<crate::ui_references::UiReferenceState>,
+    ui_references_openui: Option<bool>,
+    result_locators: Vec<crate::result_model_ids::ResultLocator>,
+    thinking_prefix: Option<crate::thinking_context::ThinkingPrefixState>,
+    protected_replay_message_ids: std::collections::BTreeSet<String>,
+    native_tools: Option<Box<crate::native_tools::NativeTools>>,
+    previous_cache_projection: Option<crate::prompt_cache::WireObservation>,
+    custom_redaction: std::sync::Arc<crate::redaction::CustomRules>,
+    known_secrets: std::sync::Arc<crate::redaction::KnownSecrets>,
+}
+
+impl ModelRequestWireKey {
+    pub fn capture(request: &ModelRequest) -> Self {
+        Self {
+            messages: request.messages.clone(),
+            tools: request.tools.clone(),
+            tool_requirements: request.tool_requirements,
+            tool_choice: request.tool_choice,
+            response_format: request.response_format.clone(),
+            use_case: request.use_case,
+            caller_output_hard_cap: request.caller_output_hard_cap,
+            pinned_source_context_key: request.pinned_source_context_key.clone(),
+            ui_references: request.ui_references.clone(),
+            ui_references_openui: request.ui_references.as_ref().map(|refs| refs.openui),
+            result_locators: request.result_locators.clone(),
+            thinking_prefix: request.thinking_prefix.clone(),
+            protected_replay_message_ids: request.protected_replay_message_ids.clone(),
+            native_tools: request.native_tools.clone(),
+            previous_cache_projection: request.previous_cache_projection.clone(),
+            custom_redaction: std::sync::Arc::clone(&request.custom_redaction),
+            known_secrets: std::sync::Arc::clone(&request.known_secrets),
+        }
+    }
+
+    pub fn matches(&self, request: &ModelRequest) -> bool {
+        self.use_case == request.use_case
+            && self.tool_choice == request.tool_choice
+            && self.tool_requirements == request.tool_requirements
+            && self.caller_output_hard_cap == request.caller_output_hard_cap
+            && std::sync::Arc::ptr_eq(&self.custom_redaction, &request.custom_redaction)
+            && self.known_secrets == request.known_secrets
+            && self.response_format == request.response_format
+            && self.pinned_source_context_key == request.pinned_source_context_key
+            && self.previous_cache_projection == request.previous_cache_projection
+            && self.thinking_prefix == request.thinking_prefix
+            && self.native_tools == request.native_tools
+            && self.protected_replay_message_ids == request.protected_replay_message_ids
+            && self.result_locators == request.result_locators
+            && self.tools == request.tools
+            && self.messages == request.messages
+            && self.ui_references == request.ui_references
+            && self.ui_references_openui == request.ui_references.as_ref().map(|refs| refs.openui)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelRequestPreparation {
     /// Uncalibrated estimated input tokens derived from the exact wire body
@@ -230,6 +303,58 @@ mod tests {
         assert!(ModelRequestPreparation::verify_send(&changed, &request, 4096).is_err());
         request.messages.clear();
         assert!(ModelRequestPreparation::verify_send(&body, &request, 4096).is_err());
+    }
+
+    #[test]
+    fn wire_key_matches_after_attaching_preparation_and_rejects_wire_mutations() {
+        let mut request = ModelRequest::text_only(
+            vec![ChatMessage::text("m1", ChatRole::User, "hello")],
+            ResponseFormatSpec::None,
+        );
+        let key = ModelRequestWireKey::capture(&request);
+        assert!(key.matches(&request));
+
+        let body = serde_json::json!({"messages":[{"role":"user","content":"hello"}]});
+        request.preparation = Some(Box::new(
+            ModelRequestPreparation::measure(&body, &request, 4096).unwrap(),
+        ));
+        assert!(key.matches(&request));
+
+        let mut changed_msg = request.clone();
+        changed_msg.messages[0].text = "tampered".into();
+        assert!(!key.matches(&changed_msg));
+
+        let mut changed_cap = request.clone();
+        changed_cap.caller_output_hard_cap = Some(256);
+        assert!(!key.matches(&changed_cap));
+
+        let mut changed_tools = request.clone();
+        changed_tools.tools.push(crate::chat::ToolSpec {
+            name: "ping".into(),
+            description: "desc".into(),
+            parameters_schema: serde_json::json!({"type":"object"}),
+        });
+        assert!(!key.matches(&changed_tools));
+
+        let mut changed_rules = request.clone();
+        changed_rules.custom_redaction =
+            std::sync::Arc::new(crate::redaction::CustomRules::compile(1, &[]).unwrap());
+        assert!(!key.matches(&changed_rules));
+
+        let mut changed_secrets = request.clone();
+        changed_secrets.known_secrets =
+            std::sync::Arc::new(crate::redaction::KnownSecrets::new([(
+                "abcdefghijklmnop".into(),
+                "super-secret-value".into(),
+            )]));
+        assert!(!key.matches(&changed_secrets));
+
+        let mut openui_request = request.clone();
+        openui_request.ui_references = Some(crate::ui_references::UiReferenceState::default());
+        let openui_key = ModelRequestWireKey::capture(&openui_request);
+        assert!(openui_key.matches(&openui_request));
+        openui_request.ui_references.as_mut().unwrap().openui = true;
+        assert!(!openui_key.matches(&openui_request));
     }
 }
 

@@ -297,7 +297,7 @@ pub fn requires_original_read_context(
     })
 }
 
-pub fn bind_no_review_command_grant(
+pub fn bind_no_review_grant(
     session: &PersistedAgentSession,
     preference: &crate::agent_approval_mode::AgentApprovalPreference,
     decided: &crate::dynamic_run::PermissionDecidedEvent,
@@ -309,15 +309,40 @@ pub fn bind_no_review_command_grant(
         return Ok(());
     };
     let [grant] = grants else {
-        return Err(internal("unattended command requires one exact grant"));
+        return Err(internal("unattended action requires one exact grant"));
     };
     grant.issued_by = CapabilityGrantIssuer::OwnerNoReview(authorization.clone());
     if grant.validate().is_err() || !preference.matches_unattended_grant(session, decided, grant) {
-        return Err(internal(
-            "unattended command grant no longer matches its proposal",
-        ));
+        return Err(internal("unattended grant no longer matches its proposal"));
     }
     Ok(())
+}
+
+pub fn bind_no_review_command_grant(
+    session: &PersistedAgentSession,
+    preference: &crate::agent_approval_mode::AgentApprovalPreference,
+    decided: &crate::dynamic_run::PermissionDecidedEvent,
+    grants: &mut [CapabilityGrant],
+) -> Result<(), AgentError> {
+    bind_no_review_grant(session, preference, decided, grants)
+}
+
+/// Compile and bind a single `OneShotExact` grant issued under `OwnerNoReview`,
+/// permitting exact single-call UI action / background input / raw input /
+/// output input grants without expanding into multi-use application scope.
+pub fn build_no_review_permission_grants(
+    session: &PersistedAgentSession,
+    request: &crate::dynamic_run::PermissionRequest,
+    decisions: &[crate::dynamic_run::PermissionDecisionItem],
+    context: &PermissionGrantIssuanceContext<'_>,
+    original_reads: Option<&ReadContextSelection>,
+    preference: &crate::agent_approval_mode::AgentApprovalPreference,
+    decided: &crate::dynamic_run::PermissionDecidedEvent,
+) -> Result<Vec<CapabilityGrant>, AgentError> {
+    let mut grants =
+        compile_permission_grants(session, request, decisions, context, original_reads, true)?;
+    bind_no_review_grant(session, preference, decided, &mut grants)?;
+    Ok(grants)
 }
 
 pub struct PermissionGrantIssuanceContext<'a> {
@@ -342,6 +367,17 @@ pub fn build_permission_grants(
     decisions: &[crate::dynamic_run::PermissionDecisionItem],
     context: &PermissionGrantIssuanceContext<'_>,
     original_reads: Option<&ReadContextSelection>,
+) -> Result<Vec<CapabilityGrant>, AgentError> {
+    compile_permission_grants(session, request, decisions, context, original_reads, false)
+}
+
+fn compile_permission_grants(
+    session: &PersistedAgentSession,
+    request: &crate::dynamic_run::PermissionRequest,
+    decisions: &[crate::dynamic_run::PermissionDecisionItem],
+    context: &PermissionGrantIssuanceContext<'_>,
+    original_reads: Option<&ReadContextSelection>,
+    allow_exact_desktop_action: bool,
 ) -> Result<Vec<CapabilityGrant>, AgentError> {
     crate::agent_policy::require_current_policy(session.policy_revision)?;
     request
@@ -662,11 +698,23 @@ pub fn build_permission_grants(
             &requested.tool_name,
             requested.canonical_input_json.as_deref(),
         );
+        let exact_desktop_action = allow_exact_desktop_action
+            && matches!(
+                capability.required_capability,
+                desk_agent_protocol::Capability::DesktopRunUiActionsConfirmed
+                    | desk_agent_protocol::Capability::DesktopSendBackgroundInputConfirmed
+            )
+            && application_scope.is_none()
+            && *max_uses == 1
+            && requested.canonical_input_json.is_some()
+            && requested.canonical_input_digest_sha256.is_some()
+            && export_destinations.is_empty();
         if matches!(
             capability.required_capability,
             desk_agent_protocol::Capability::DesktopRunUiActionsConfirmed
                 | desk_agent_protocol::Capability::DesktopSendBackgroundInputConfirmed
         ) && application_scope.is_none()
+            && !exact_desktop_action
         {
             return Err(internal(
                 "native UI approval requires application_scope; exact target/action approvals are not supported",
@@ -716,6 +764,44 @@ pub fn build_permission_grants(
                 return Err(internal("application UI approval scope is invalid"));
             }
             expected
+        } else if exact_desktop_action {
+            let canonical = requested
+                .canonical_input_json
+                .as_deref()
+                .ok_or_else(|| internal("exact desktop action has no canonical input"))?;
+            let native = crate::chat::ToolCall {
+                id: requested.item_id.clone(),
+                name: requested.tool_name.clone(),
+                arguments_json: canonical.to_string(),
+            };
+            let application = match capability.required_capability {
+                desk_agent_protocol::Capability::DesktopRunUiActionsConfirmed => {
+                    crate::provider_preflight::ui_action_from_call(&native)
+                        .map_err(|_| internal("exact desktop action input is invalid"))?;
+                    crate::provider_preflight::ui_application_from_call(&native)
+                        .map_err(|_| internal("exact desktop action application is invalid"))?
+                }
+                desk_agent_protocol::Capability::DesktopSendBackgroundInputConfirmed => {
+                    crate::provider_preflight::background_input_from_call(&native)
+                        .map_err(|_| internal("exact desktop action input is invalid"))?;
+                    crate::provider_preflight::background_application_from_call(&native)
+                        .map_err(|_| internal("exact desktop action application is invalid"))?
+                }
+                _ => unreachable!(),
+            };
+            let steps = crate::application_batch::actions(&native)
+                .map_err(|_| internal("exact desktop action steps are invalid"))?;
+            let expected_resources = crate::application_ui::resource(&application);
+            let expected_ops = crate::application_batch::operation_scope(&steps);
+            if expected_resources != *resource_scope
+                || operation_scope.is_empty()
+                || operation_scope
+                    .iter()
+                    .any(|operation| !expected_ops.contains(operation))
+            {
+                return Err(internal("exact desktop action scope is invalid"));
+            }
+            expected_resources
         } else if exact_output_input {
             let call = crate::chat::ToolCall {
                 id: requested.item_id.clone(),
@@ -915,6 +1001,7 @@ pub fn build_permission_grants(
         } else if application_scope.is_some() {
             (CapabilityGrantUsePolicy::Reusable, None)
         } else if risk_tier == desk_agent_protocol::capability_grant::CapabilityRiskTier::R3
+            || exact_desktop_action
             || exact_raw_input
             || requested.operation_scope == [crate::permission_tools::UI_WAIT_OPERATION]
             || requested.tool_name == crate::tool_names::DIRECTORY_CREATE
@@ -944,7 +1031,7 @@ pub fn build_permission_grants(
             .filter(|destination| export_destinations.contains(destination))
             .cloned()
             .collect()
-        } else if exact_raw_input {
+        } else if exact_raw_input || exact_desktop_action {
             requested
                 .export_destinations
                 .iter()

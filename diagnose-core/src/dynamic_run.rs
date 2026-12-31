@@ -982,6 +982,26 @@ impl PermissionRequest {
             .flatten()
     }
 
+    pub(crate) fn is_unattended_eligible_shape(&self) -> bool {
+        let [item] = self.items.as_slice() else {
+            return false;
+        };
+        if item.tool_name == crate::tool_names::COMMAND_RUN {
+            self.exact_command()
+                .is_some_and(|command| !command.is_interactive())
+        } else if crate::agent_approval_mode::is_unattended_desktop_tool(&item.tool_name) {
+            item.canonical_input_json.is_some()
+                && item.canonical_input_digest_sha256.is_some()
+                && crate::application_ui::from_canonical(
+                    &item.tool_name,
+                    item.canonical_input_json.as_deref(),
+                )
+                .is_none()
+        } else {
+            crate::agent_approval_mode::is_unattended_desktop_read_tool(&item.tool_name)
+        }
+    }
+
     pub fn selected_device_target(&self) -> Option<&crate::request_devices::SelectedDeviceTarget> {
         let target = self.items.first()?.selected_device_target.as_ref()?;
         self.items
@@ -1322,9 +1342,7 @@ impl PermissionDecisionProjection {
             return Err(DynamicRunContractError::PermissionEventMismatch);
         }
         if self.actor == PermissionDecisionActor::OwnerNoReview
-            && (request
-                .exact_command()
-                .is_none_or(|command| command.is_interactive())
+            && (!request.is_unattended_eligible_shape()
                 || request.state != PermissionRequestState::Approved)
         {
             return Err(DynamicRunContractError::PermissionEventMismatch);
@@ -1414,8 +1432,9 @@ impl PermissionDecidedEvent {
                 || approved != 1
                 || self.items.len() != 1
                 || !matches!(&self.items[0].decision,
-                    PermissionItemDecision::Approve { max_uses: 1, export_destinations, .. }
-                    if export_destinations.is_empty()))
+                    PermissionItemDecision::Approve { max_uses, export_destinations, .. }
+                    if (1..=crate::permission_tools::MAX_REQUEST_USES).contains(max_uses)
+                        && export_destinations.is_empty()))
         {
             return Err(DynamicRunContractError::PermissionEventMismatch);
         }
@@ -1558,11 +1577,7 @@ impl PermissionRequestedEvent {
         if self.event.input_revision != self.request.input_revision
             || self.event.correlation_id.as_deref() != Some(self.request.request_id.as_str())
             || self.approval_mode_revision.is_some_and(|revision| {
-                revision <= 1
-                    || self
-                        .request
-                        .exact_command()
-                        .is_none_or(|command| command.is_interactive())
+                revision <= 1 || !self.request.is_unattended_eligible_shape()
             })
         {
             return Err(DynamicRunContractError::PermissionEventMismatch);

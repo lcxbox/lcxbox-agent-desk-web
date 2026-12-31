@@ -72,12 +72,13 @@ axiosInstance.interceptors.response.use(
 export const client: Client = <TData = unknown, _TError = unknown, TVariables = unknown>(
     config: RequestConfig<TVariables>
 ): Promise<Response<TData>> => {
-    return axiosInstance.request<TData, Response<TData>, TVariables>(config);
+    return axiosInstance.request<TData, Response<TData>, TVariables | FormData>(config);
 };
 
 export default client;
 
-export type RequestConfig<TData = unknown> = AxiosRequestConfig<TData>;
+// Kubb emits `data: formData as FormData` for multipart endpoints while typing `TData` as the schema object.
+export type RequestConfig<TData = unknown> = AxiosRequestConfig<TData | FormData>;
 export type Response<TData = unknown> = AxiosResponse<TData>;
 export type ResponseErrorConfig<TError = unknown> = AxiosError<TError>;
 export type Client = <TData = unknown, _TError = unknown, TVariables = unknown>(

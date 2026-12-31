@@ -1268,12 +1268,28 @@ impl WorkerSession {
                                 }
                                 ServiceToWorker::MouseMoveInput(payload) => {
                                     if interactive_route_active {
-                                        let client_time = input_dispatcher.dispatch_mouse_move(&payload);
+                                        let (client_time, should_preempt) =
+                                            input_dispatcher.dispatch_mouse_move_classified(&payload);
+                                        if should_preempt {
+                                            computer_use_broker.note_browser_input();
+                                        }
                                         register_input_echo(media_producer.as_deref(), &payload, client_time);
                                     }
                                 }
                                 ServiceToWorker::KeyboardInput(payload) => {
                                     if interactive_route_active {
+                                        if payload.data.windows(6).any(|w| w == b"Escape")
+                                            && payload.data.windows(7).any(|w| w == b"keydown")
+                                        {
+                                            let now_ms = std::time::SystemTime::now()
+                                                .duration_since(std::time::UNIX_EPOCH)
+                                                .map_or(0, |d| d.as_millis() as u64);
+                                            if computer_use_broker.note_escape_press(now_ms) {
+                                                log::warn!(
+                                                    "[E-Stop] double-Esc triggered atomic AI emergency stop"
+                                                );
+                                            }
+                                        }
                                         computer_use_broker.note_browser_input();
                                         let client_time = input_dispatcher.dispatch_keyboard(&payload);
                                         register_input_echo(media_producer.as_deref(), &payload, client_time);

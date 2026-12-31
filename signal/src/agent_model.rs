@@ -33,6 +33,77 @@ pub(crate) struct MeteredModel {
     pub(crate) permission_resume: bool,
     pub(crate) completed_compression_receipt: std::cell::RefCell<Option<String>>,
     pub(crate) model_call_ordinal: std::sync::atomic::AtomicU64,
+    pub(crate) collaboration:
+        Option<std::sync::Arc<crate::desktop_assistance::CollaborationTurnGuard>>,
+}
+
+impl MeteredModel {
+    fn verify_collaboration_egress(&self) -> Result<(), AgentError> {
+        let Some(collab) = self.collaboration.as_deref() else {
+            return Ok(());
+        };
+        crate::desktop_assistance::global_desktop_assistance()
+            .verify_checkpoint(
+                desk_agent_protocol::desktop_assistance::CollaborationBindingCheckpoint::ModelEgress,
+                &collab.binding,
+                &collab.ctx.request_id,
+                collab.frame_ref.as_ref(),
+            )
+            .map_err(|err| err.into_agent_error())
+    }
+
+    fn project_collaboration_request(
+        &self,
+        request: &ModelRequest,
+    ) -> Result<Option<ModelRequest>, AgentError> {
+        let Some(collab) = self.collaboration.as_deref() else {
+            return Ok(None);
+        };
+        if !collab.has_ephemeral_frame() {
+            return Ok(None);
+        }
+        let mut projected = request.clone();
+        collab.project_model_request(&mut projected)?;
+        Ok(Some(projected))
+    }
+
+    fn verify_collaboration_output(
+        &self,
+        turn: &desk_diagnose_core::chat::ModelTurn,
+    ) -> Result<(), AgentError> {
+        let Some(collab) = self.collaboration.as_deref() else {
+            return Ok(());
+        };
+        let status = collab
+            .frame_ref
+            .as_ref()
+            .and_then(|frame| {
+                crate::desktop_assistance::global_desktop_assistance()
+                    .frame_review_status(&frame.request_id)
+            })
+            .unwrap_or(desk_agent_data_store::main_request::FrameReviewStatus::Approved);
+        match collab.delivery_control.evaluate_output(
+            !turn.text.trim().is_empty(),
+            !turn.tool_calls.is_empty(),
+            status,
+        ) {
+            crate::desktop_assistance::DeliveryDecision::DeliverDirect => Ok(()),
+            crate::desktop_assistance::DeliveryDecision::HoldForReview => Err(AgentError {
+                kind: AgentErrorKind::PermissionDenied,
+                message: "collaboration output is pending safety review".into(),
+                retryable: false,
+                safe_for_model: false,
+                error_code: Some(desk_utils::error::DeskErrorCode::PRECONDITION_FAILED.code()),
+            }),
+            crate::desktop_assistance::DeliveryDecision::Block => Err(AgentError {
+                kind: AgentErrorKind::PermissionDenied,
+                message: "collaboration output blocked by safety policy".into(),
+                retryable: false,
+                safe_for_model: false,
+                error_code: Some(desk_utils::error::DeskErrorCode::AI_CONTENT_BLOCKED.code()),
+            }),
+        }
+    }
 }
 
 #[async_trait::async_trait(?Send)]
@@ -49,6 +120,8 @@ impl ModelSeam for MeteredModel {
         request: &ModelRequest,
     ) -> Result<Option<desk_diagnose_core::model_preparation::ModelRequestPreparation>, AgentError>
     {
+        let projected = self.project_collaboration_request(request)?;
+        let request = projected.as_ref().unwrap_or(request);
         let policy = self
             .model_egress_policy()?
             .ok_or_else(|| transport_error("AI agent model egress policy is unavailable"))?;
@@ -89,6 +162,8 @@ impl ModelSeam for MeteredModel {
         &self,
         request: &ModelRequest,
     ) -> Result<Option<u64>, AgentError> {
+        let projected = self.project_collaboration_request(request)?;
+        let request = projected.as_ref().unwrap_or(request);
         let policy = self
             .model_egress_policy()?
             .ok_or_else(|| transport_error("AI agent model egress policy is unavailable"))?;
@@ -245,6 +320,10 @@ impl ModelSeam for MeteredModel {
                 })?;
         preflight.reason(desk_diagnose_core::model_observability::NotStartedReason::Permission);
         request.timing.step("authorize");
+        self.verify_collaboration_egress()?;
+        if let Some(collab) = self.collaboration.as_deref() {
+            collab.project_model_request(&mut request)?;
+        }
         let policy = self
             .model_egress_policy()?
             .ok_or_else(|| transport_error("AI agent model egress policy is unavailable"))?;
@@ -483,6 +562,7 @@ impl ModelSeam for MeteredModel {
         if is_compression {
             *self.completed_compression_receipt.borrow_mut() = Some(receipt_id);
         }
+        self.verify_collaboration_output(&turn)?;
         turn.provider_meta.data_envelope = Some(output_envelope);
         crate::agent_runtime::record_metered(observation.as_ref());
         Ok(turn)

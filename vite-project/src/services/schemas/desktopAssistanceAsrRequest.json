@@ -1,1 +1,1 @@
-{"type":"object","required":["wav_base64"],"properties":{"filename":{"type":["string","null"]},"observation_id":{"type":["string","null"]},"wav_base64":{"type":"string"}},"x-readme-ref-name":"DesktopAssistanceAsrRequest"}
+{"type":"object","required":["wav_base64"],"properties":{"filename":{"type":["string","null"]},"observation_id":{"type":["string","null"]},"utterance_end_ms":{"type":["integer","null"],"format":"int64"},"utterance_start_ms":{"type":["integer","null"],"format":"int64"},"wav_base64":{"type":"string"}},"x-readme-ref-name":"DesktopAssistanceAsrRequest"}

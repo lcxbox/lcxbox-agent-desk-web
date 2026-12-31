@@ -742,3 +742,95 @@ async fn an_exempt_call_reopens_after_each_commit_like_an_approved_call() {
         reopened.close().await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn command_template_exemption_respects_collaboration_execution_scope() {
+    use desk_agent_protocol::desktop_assistance::CollaborationExecutionScope;
+
+    let confirmation = confirmation();
+    let resources = confirmation.resource_scope().unwrap();
+    let operations = vec!["command_run".to_string()];
+    let call_id = desk_diagnose_core::native_ids::background_action("run-1", "turn-1", "c1");
+    let grant_id = exemption_grant::identity("run-1", &call_id);
+
+    for (scope, should_succeed) in [
+        (CollaborationExecutionScope::ExplainOnly, false),
+        (CollaborationExecutionScope::Executable, true),
+    ] {
+        let db = crate::config::test_support::Database::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::initialize_schema(&db).await.unwrap();
+
+        let mut session = PersistedAgentSession::new(
+            "run-1",
+            "actor-1",
+            "device-1",
+            7,
+            AgentScope {
+                granted: Vec::new(),
+                expires_at: None,
+                policy_name: None,
+            },
+            "1970-01-01T00:00:00.100Z",
+        );
+        session.input_revision = 1;
+        session.latest_input_seq = 1;
+        session.collaboration_root = Some(desk_diagnose_core::session::CollaborationRootMeta {
+            device_id: "device-1".into(),
+            execution_scope: scope,
+            mode_revision: 1,
+            start_generation: 1,
+            confirmed_no_review_id: None,
+        });
+        session.conversation.push(ChatMessage::agent_tool_calls(
+            "m1",
+            "",
+            vec![ToolCallRef {
+                id: "c1".into(),
+                name: "command_run".into(),
+                arguments_json: CANONICAL.into(),
+            }],
+        ));
+        session.record_command_exemption("c1", ApprovalExemption::CommandTemplate, &confirmation);
+        agent_session::ActiveModel {
+            conversation_id: Set("run-1".into()),
+            actor_id: Set("actor-1".into()),
+            device_id: Set("device-1".into()),
+            state_json: Set(session.encode_json_for_storage().unwrap()),
+            version: Set(1),
+            lease_token: Set(0),
+            lease_deadline: Set(None),
+            created_at: Set(timestamp(100).unwrap()),
+            updated_at: Set(timestamp(100).unwrap()),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        let store = SignalCapabilityGrantStore::new(db.clone());
+        let registry = desk_diagnose_core::ai_agent::ai_agent_provider_registry();
+        let request = command_request(
+            &call_id,
+            &grant_id,
+            &confirmation.canonical_input_digest_sha256,
+            &resources,
+            &operations,
+        );
+        let result = store.prepare_outcome(request, &registry).await;
+        if should_succeed {
+            assert!(
+                matches!(result, Ok(CapabilityPreparation::Ready(_))),
+                "Executable collaboration session should allow template exemption"
+            );
+            assert_eq!(counts(&db).await, (1, 1, 1));
+        } else {
+            assert!(
+                result.is_err(),
+                "ExplainOnly collaboration session must reject template exemption"
+            );
+            assert_eq!(counts(&db).await, (0, 0, 0));
+        }
+    }
+}

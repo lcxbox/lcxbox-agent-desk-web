@@ -2045,6 +2045,12 @@ pub trait SessionSeam {
         crate::permission_tools::DEFAULT_APPLICATION_SCOPE_USES
     }
 
+    /// Returns whether the root conversation currently persists owner `NoReview`
+    /// mode and this session has a direct approval origin.
+    async fn session_no_review_active(&self, _session: &PersistedAgentSession) -> bool {
+        false
+    }
+
     /// Validate a scheduled run's per-call approval request against current run
     /// authority. Runtimes without run admission must not expose an approval card.
     async fn validate_task_permission_request(

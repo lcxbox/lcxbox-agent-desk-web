@@ -145,6 +145,7 @@ async fn fresh_task_gateway_accounts_usage_and_rejects_invalid_authority() {
             permission_resume: false,
             completed_compression_receipt: std::cell::RefCell::new(None),
             model_call_ordinal: AtomicU64::new(0),
+            collaboration: None,
             fresh_task: Some(FreshTaskModelContext {
                 run_id: run.run_id.clone(),
                 device_id: task.target_device_id.clone(),

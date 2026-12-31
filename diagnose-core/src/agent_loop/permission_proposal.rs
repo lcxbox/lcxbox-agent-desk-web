@@ -107,6 +107,7 @@ async fn propose<F: FnMut() -> String>(
     mint: &mut F,
     tool_observation: &crate::model_observability::tool::ToolObservation,
     sink: &mut dyn TurnSink,
+    allow_exact_desktop_action: bool,
 ) -> Result<Option<LoopOutcome>, AgentError> {
     let ProposalContext {
         remaining,
@@ -134,6 +135,7 @@ async fn propose<F: FnMut() -> String>(
         &created_at,
         context,
         false,
+        allow_exact_desktop_action,
     )
     .await;
     tool_observation.preflight_result(&request);
@@ -717,6 +719,7 @@ pub(super) async fn build_request(
     created_at: &str,
     context: ProposalContext<'_>,
     planning: bool,
+    allow_exact_desktop_action: bool,
 ) -> (
     Result<crate::dynamic_run::PermissionRequest, AgentError>,
     bool,
@@ -744,6 +747,7 @@ pub(super) async fn build_request(
             &request_id,
             &created_at,
             command_policy,
+            allow_exact_desktop_action,
         )
     })
     .await;
@@ -758,12 +762,13 @@ pub(super) async fn build_request(
                                 safe_for_model: false,
                                 error_code: None,
                             }).and_then(|registry| {
-                                crate::permission_tools::build_permission_request(
+                                crate::permission_tools::build_permission_request_with_exact_desktop(
                                     call,
                                     registry,
                                     request_id.clone(),
                                     session.input_revision,
                                     created_at.clone(),
+                                    allow_exact_desktop_action,
                                 )
                                 .inspect_err(|_| build_failed.set(true))
                             }).and_then(|mut request| {
@@ -799,7 +804,17 @@ pub(super) async fn build_request(
                                     });
                                 }
                                 crate::application_ui::bind_observed_request(&mut request, &session.conversation, &session.ui_references, "")?;
-                                crate::permission_tools::include_desktop_action_reads(&mut request, providers)?;
+                                let skip_bundled_reads = allow_exact_desktop_action
+                                    && request.items.len() == 1
+                                    && crate::agent_approval_mode::is_unattended_desktop_tool(&request.items[0].tool_name)
+                                    && crate::application_ui::from_canonical(
+                                        &request.items[0].tool_name,
+                                        request.items[0].canonical_input_json.as_deref(),
+                                    )
+                                    .is_none();
+                                if !skip_bundled_reads {
+                                    crate::permission_tools::include_desktop_action_reads(&mut request, providers)?;
+                                }
                                 validate_permission_request_availability(
                                     &session.agent_role,
                                     &session.conversation,
@@ -953,6 +968,7 @@ pub(super) async fn propose_call<F: FnMut() -> String>(
         return Ok(None);
     }
     let application_scope_uses = deps.session_seam.application_scope_default_uses().await;
+    let no_review_active = deps.session_seam.session_no_review_active(session).await;
     let planning = deps
         .provider_registry
         .ok_or_else(|| AgentError {
@@ -963,11 +979,12 @@ pub(super) async fn propose_call<F: FnMut() -> String>(
             error_code: None,
         })
         .and_then(|registry| {
-            crate::permission_tools::synthesize_request_call(
+            crate::permission_tools::synthesize_request_call_for_mode(
                 call,
                 registry,
                 &session.conversation,
                 application_scope_uses,
+                no_review_active,
             )
         });
     let planning = planning.and_then(|planning| bind_request_device(planning, call, session));
@@ -1002,6 +1019,7 @@ pub(super) async fn propose_call<F: FnMut() -> String>(
         mint,
         tool_observation,
         sink,
+        no_review_active,
     )
     .await
 }

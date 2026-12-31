@@ -975,6 +975,15 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 }
             }
         }
+        if let Some(collab_scope) = session.collaboration_execution_scope() {
+            for tool_name in crate::collaboration_scope::proactive_tools(collab_scope) {
+                if callable.iter().any(|c| c == tool_name)
+                    && !authorized.iter().any(|a| a == tool_name)
+                {
+                    authorized.push((*tool_name).to_owned());
+                }
+            }
+        }
         let extra_recent_names = eligible_deferred_builtins
             .iter()
             .map(|tool| tool.name())
@@ -2213,6 +2222,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                 ))
                             },
                             &request,
+                            base_preparation.as_ref(),
                             &unavailable_attachment_ids,
                             sink,
                         )

@@ -163,3 +163,112 @@ fn a_scheduled_binding_holds_owner_input_and_goal_starts() {
         desk_agent_protocol::AgentErrorKind::SessionUnavailable
     );
 }
+
+#[test]
+fn collaboration_checkpoint_enforces_binding_and_pending_review_guard() {
+    use desk_agent_protocol::desktop_assistance::{
+        CollaborationBinding, CollaborationBindingCheckpoint as Cp, EphemeralCollaborationFrameRef,
+    };
+
+    let binding = CollaborationBinding {
+        owner_user_id: "owner-1".into(),
+        device_id: "dev-1".into(),
+        root_conversation_id: "root-1".into(),
+        controller_connection_id: "ctrl-1".into(),
+        connection_epoch: "ep-1".into(),
+        device_connection_generation: 2,
+        observation_id: "obs-1".into(),
+        source_generation: 3,
+        execution_generation: 4,
+        mode_revision: 1,
+        request_id: "req-1".into(),
+    };
+    let frame = EphemeralCollaborationFrameRef {
+        frame_ref_id: "frame-1".into(),
+        observation_id: "obs-1".into(),
+        frame_seq: 7,
+        width: 1280,
+        height: 720,
+        video_source_key: Some("display-0".into()),
+        expires_at_unix_ms: 10_000,
+        request_id: "req-1".into(),
+    };
+
+    for cp in [Cp::Admit, Cp::QueueActivate] {
+        assert_eq!(
+            verify_collaboration_checkpoint(
+                cp,
+                &binding,
+                &binding,
+                Some(&frame),
+                Some(FrameReviewStatus::PendingReview),
+                5_000
+            ),
+            Ok(())
+        );
+    }
+    for cp in [
+        Cp::ModelEgress,
+        Cp::ToolDispatch,
+        Cp::ApprovalResume,
+        Cp::FinalDelivery,
+    ] {
+        assert_eq!(
+            verify_collaboration_checkpoint(
+                cp,
+                &binding,
+                &binding,
+                Some(&frame),
+                Some(FrameReviewStatus::PendingReview),
+                5_000
+            ),
+            Err(CollaborationCheckError::FramePendingReview)
+        );
+        assert_eq!(
+            verify_collaboration_checkpoint(
+                cp,
+                &binding,
+                &binding,
+                Some(&frame),
+                Some(FrameReviewStatus::Approved),
+                5_000
+            ),
+            Ok(())
+        );
+    }
+    assert_eq!(
+        verify_collaboration_checkpoint(
+            Cp::ModelEgress,
+            &binding,
+            &binding,
+            Some(&frame),
+            Some(FrameReviewStatus::Blocked),
+            5_000
+        ),
+        Err(CollaborationCheckError::FrameNotApproved)
+    );
+    assert_eq!(
+        verify_collaboration_checkpoint(
+            Cp::ModelEgress,
+            &binding,
+            &binding,
+            Some(&frame),
+            Some(FrameReviewStatus::Approved),
+            10_000
+        ),
+        Err(CollaborationCheckError::FrameExpired)
+    );
+    let mut mismatched = binding.clone();
+    mismatched.mode_revision = 2;
+    assert_eq!(
+        verify_collaboration_checkpoint(
+            Cp::ToolDispatch,
+            &mismatched,
+            &binding,
+            Some(&frame),
+            Some(FrameReviewStatus::Approved),
+            5_000
+        ),
+        Err(CollaborationCheckError::BindingMismatch(Cp::ToolDispatch))
+    );
+}

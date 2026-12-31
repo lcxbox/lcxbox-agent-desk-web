@@ -1,0 +1,1 @@
+{"type":"string","description":"Modifier keys accepted in bounded [`RawInputStep::Hotkey`] actions.","enum":["ctrl","alt","shift","meta"],"x-readme-ref-name":"RawInputModifier"}

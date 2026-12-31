@@ -722,6 +722,7 @@ pub(crate) async fn plan_device_permission(
 ) -> Option<Result<PermissionRequest, AgentError>> {
     plan_device_permission_with(
         tools, providers, surface, session, devices, reads, call, request_id, created_at, None,
+        false,
     )
     .await
 }
@@ -741,6 +742,7 @@ pub(crate) async fn plan_device_permission_with(
     request_id: &str,
     created_at: &str,
     command_policy: Option<&crate::command_confirmation::CommandPolicyContext>,
+    allow_exact_desktop_action: bool,
 ) -> Option<Result<PermissionRequest, AgentError>> {
     let mut input: serde_json::Value = serde_json::from_str(&call.arguments_json).ok()?;
     let reference = input.as_object_mut()?.remove("target_ref")?;
@@ -800,6 +802,7 @@ pub(crate) async fn plan_device_permission_with(
                     request_id,
                     created_at,
                     now,
+                    allow_exact_desktop_action,
                 );
             }
             let [item] = items.as_slice() else {

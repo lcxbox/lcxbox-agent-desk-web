@@ -434,3 +434,32 @@ current_memory_page_size = 64
 在开源服务的 **工单连接** 页面添加 Gitea 或 GitHub 连接。填写 HTTPS 实例和 MCP 服务地址，提供可访问目标工单的令牌并启用。测试连接时核对读工单、发评论工具及实际账号。保存的连接位于 `config.toml` 的 `issue_connections` 配置，订阅及任务状态保存在运行数据库。
 
 从 **AI 智能体 → 超级智能体** 创建主 Agent，再在 **订阅** 选择连接、仓库和可触发的人员账号。可限定一个工单，并授权以表单展示的账号自动回复原工单。**设置** 中的设备列表供需要设备的任务使用。**任务** 显示处理进展和送达回执，**待处理** 提供答复和审批入口。
+
+## 语音网关 `[speech_gateway]` {#speech-gateway}
+
+开源 `signal` 在 `config.toml` 中通过独立的 `[speech_gateway]` 段保存远控 **AI 协作** 的语音识别（ASR）与语音合成（TTS）配置，与 `[ai_gateway]`（严格拒绝未知字段）隔离，且 `api_key` 不会回传浏览器或写入调试日志：
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `enabled` | `false` | 语音网关总开关 |
+| `asr_enabled` / `tts_enabled` | `false` | 分别开关语音识别与语音合成 |
+| `speech_wire_protocol` | 无 | 闭合协议枚举：`deepseek_speech_v1`（`DeepseekSpeechV1`）或 `openai_compatible_v1`（`OpenaiCompatibleV1`，支持分别指定 ASR/TTS 模型与格式并统一计量） |
+| `base_url` | 无 | 语音服务基础地址（HTTPS） |
+| `api_key` | 无 | 服务端密钥；公开 DTO 仅返回 `api_key_set` |
+| `voice` | 无 | 默认合成音色（最长 128 字节） |
+| `request_timeout_ms` | `30000` | 请求超时，范围 `1000`–`120000` ms |
+| `connection_revision` / `configuration_revision` | `1` | 乐观并发修订号；手工修改对应字段时自动递增 |
+
+```toml
+[speech_gateway]
+enabled = true
+asr_enabled = true
+tts_enabled = true
+speech_wire_protocol = "openai_compatible_v1"
+base_url = "https://api.example.com/v1"
+api_key = "your-speech-api-key"
+voice = "voice-a"
+request_timeout_ms = 30000
+```
+
+浏览器端实时语音活动检测（VAD）需要通过静态路径 `/vad/` 提供对应模型与工作线程资源。如果部署的反向代理或静态服务导致 `/vad/` 返回 `404`，客户端会降级提示语音检测不可用，文字协作不受影响。

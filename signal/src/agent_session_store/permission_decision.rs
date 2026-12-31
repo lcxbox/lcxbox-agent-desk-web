@@ -89,7 +89,7 @@ impl SignalAgentSessionStore {
         subject: PermissionDecisionSubject<'_>,
         request_id: &str,
         context: PermissionGrantIssuanceContext<'_>,
-        device_allows_unattended: bool,
+        policy: desk_diagnose_core::agent_approval_mode::UnattendedCapabilityPolicy,
         now: &str,
     ) -> Result<PermissionDecisionOutcome, AgentError> {
         self.decide_permission_request_with_authority(
@@ -99,9 +99,7 @@ impl SignalAgentSessionStore {
             context,
             now,
             None,
-            PermissionDecisionAuthority::NoReview {
-                device_allows_unattended,
-            },
+            PermissionDecisionAuthority::NoReview { policy },
         )
         .await
     }
@@ -252,19 +250,56 @@ impl SignalAgentSessionStore {
                 "permission-decision",
                 &format!("{}:{}:{}", session.conversation_id, event_seq, request_id),
             );
+            if session.is_collaboration_root()
+                && session
+                    .collaboration_execution_scope()
+                    .is_some_and(|scope| {
+                        !desk_diagnose_core::collaboration_scope::allows_permission_candidates(
+                            scope,
+                        )
+                    })
+            {
+                txn.rollback().await.ok();
+                return Err(internal(
+                    "collaboration explain_only session cannot decide permission requests",
+                ));
+            }
+            if session.is_collaboration_root()
+                && let Some(meta) = session.collaboration_root.as_ref()
+            {
+                let live_binding = crate::desktop_assistance::global_desktop_assistance()
+                    .require_live_binding(&session.conversation_id)
+                    .map_err(|err| match err {
+                        crate::desktop_assistance::DesktopAssistanceError::Coded(_, msg) => {
+                            internal(msg)
+                        }
+                    })?;
+                if !desk_diagnose_core::collaboration_scope::can_dispatch_for_mode_revision(
+                    live_binding.mode_revision,
+                    meta.mode_revision,
+                ) {
+                    txn.rollback().await.ok();
+                    return Err(internal(
+                        "collaboration mode revision changed before permission decision",
+                    ));
+                }
+            }
             let (mut decision_items, mut decision_source) = match &authority {
                 PermissionDecisionAuthority::Owner { .. } => (
                     decisions.clone(),
                     desk_diagnose_core::dynamic_run::PermissionDecisionSource::UserDecision,
                 ),
-                PermissionDecisionAuthority::NoReview {
-                    device_allows_unattended,
-                } => {
+                PermissionDecisionAuthority::NoReview { policy } => {
                     let commands_enabled =
                         desk_diagnose_core::future::boxed(|| crate::model_provider::load(&txn))
                             .await
                             .map_err(|_| internal("unattended command host switch is unavailable"))?
                             .exec_enabled;
+                    let effective_policy =
+                        desk_diagnose_core::agent_approval_mode::UnattendedCapabilityPolicy {
+                            host_allows_commands: commands_enabled && policy.host_allows_commands,
+                            ..*policy
+                        };
                     let device = permission_device_id(&session, &requested);
                     no_review_preference
                         .as_ref()
@@ -273,12 +308,11 @@ impl SignalAgentSessionStore {
                                 &session,
                                 &proposal,
                                 device,
-                                commands_enabled,
-                                *device_allows_unattended,
+                                effective_policy,
                                 decision_event_id.clone(),
                             )
                         })
-                        .ok_or_else(|| internal("unattended command mode is no longer current"))?
+                        .ok_or_else(|| internal("unattended action mode is no longer current"))?
                 }
                 PermissionDecisionAuthority::Ai { .. } => {
                     let batch = reviewed
@@ -321,43 +355,49 @@ impl SignalAgentSessionStore {
                 );
             }
             // A stale target issues nothing: the decision is a refusal either way.
-            let mut grants = match if stale_target.is_some() {
-                Ok(Vec::new())
+            // Unattended grants are compiled and bound together via
+            // `build_no_review_permission_grants` once the decision event exists.
+            let mut grants = if matches!(&authority, PermissionDecisionAuthority::NoReview { .. }) {
+                Vec::new()
             } else {
-                build_permission_grants(
-                    &session,
-                    &requested,
-                    &decision_items,
-                    &grant_context,
-                    original_reads.as_ref(),
-                )
-            } {
-                Ok(grants) => grants,
-                Err(error)
-                    if desk_diagnose_core::permission_grant::apply_automatic_grant_failure(
-                        &mut decision_items,
-                        &mut decision_source,
-                        &error,
-                    ) =>
-                {
-                    Vec::new()
-                }
-                Err(error)
-                    if matches!(authority, PermissionDecisionAuthority::Owner { .. })
-                        && desk_diagnose_core::permission_grant::record_outdated_owner_approval(
+                match if stale_target.is_some() {
+                    Ok(Vec::new())
+                } else {
+                    build_permission_grants(
+                        &session,
+                        &requested,
+                        &decision_items,
+                        &grant_context,
+                        original_reads.as_ref(),
+                    )
+                } {
+                    Ok(grants) => grants,
+                    Err(error)
+                        if desk_diagnose_core::permission_grant::apply_automatic_grant_failure(
                             &mut decision_items,
                             &mut decision_source,
                             &error,
                         ) =>
-                {
-                    log::info!(
-                        "[ai-agent] owner approval of permission request {request_id} recorded as a system refusal: {}",
-                        error.message
-                    );
-                    Vec::new()
-                }
-                Err(error) => {
-                    return Err(error);
+                    {
+                        Vec::new()
+                    }
+                    Err(error)
+                        if matches!(authority, PermissionDecisionAuthority::Owner { .. })
+                            && desk_diagnose_core::permission_grant::record_outdated_owner_approval(
+                                &mut decision_items,
+                                &mut decision_source,
+                                &error,
+                            ) =>
+                    {
+                        log::info!(
+                            "[ai-agent] owner approval of permission request {request_id} recorded as a system refusal: {}",
+                            error.message
+                        );
+                        Vec::new()
+                    }
+                    Err(error) => {
+                        return Err(error);
+                    }
                 }
             };
             let resulting_state = session.permission_requests[request_index]
@@ -418,11 +458,14 @@ impl SignalAgentSessionStore {
             }
 
             if let Some(preference) = &no_review_preference {
-                desk_diagnose_core::permission_grant::bind_no_review_command_grant(
+                grants = desk_diagnose_core::permission_grant::build_no_review_permission_grants(
                     &session,
+                    &requested,
+                    &decision_items,
+                    &grant_context,
+                    original_reads.as_ref(),
                     preference,
                     &event,
-                    &mut grants,
                 )?;
             }
             // A grouped request issues its grants only with the decision that

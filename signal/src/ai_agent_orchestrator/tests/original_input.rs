@@ -1454,6 +1454,8 @@ async fn run_selected_command(finish: SelectedCommandFinish) {
                     interactive_session_incarnation: "desktop:worker".into(),
                     local_ceiling_revision: 1,
                     unattended_command_execution: no_review,
+                    unattended_desktop_actions: false,
+                    unattended_output_input: false,
                     capabilities: vec![ComputerUseCapabilityReadiness {
                         capability: Capability::CommandRunConfirmed,
                         adapter: ComputerUseAdapterRef {
@@ -2145,6 +2147,8 @@ async fn run_exempt_command(mode: desk_agent_protocol::ai_agent::approval_mode::
                 interactive_session_incarnation: "desktop:worker".into(),
                 local_ceiling_revision: 1,
                 unattended_command_execution: mode == AgentApprovalMode::NoReview,
+                unattended_desktop_actions: false,
+                unattended_output_input: false,
                 capabilities: vec![ComputerUseCapabilityReadiness {
                     capability: Capability::CommandRunConfirmed,
                     adapter: ComputerUseAdapterRef {
@@ -2560,6 +2564,8 @@ async fn personal_input_reads_selected_devices_then_runs_the_queued_followup() {
                     interactive_session_incarnation: "selected-read-worker".into(),
                     local_ceiling_revision: 1,
                     unattended_command_execution: false,
+                    unattended_desktop_actions: false,
+                    unattended_output_input: false,
                     capabilities: vec![ComputerUseCapabilityReadiness {
                         capability: Capability::SystemReadInfo,
                         adapter: ComputerUseAdapterRef {
@@ -2864,6 +2870,8 @@ fn cache_selected_device_readiness(
                 interactive_session_incarnation: "selected-desktop-worker".into(),
                 local_ceiling_revision: 1,
                 unattended_command_execution: false,
+                unattended_desktop_actions: false,
+                unattended_output_input: false,
                 capabilities,
                 context_references: live
                     .then(|| ComputerUseContextReference {
@@ -5216,6 +5224,8 @@ async fn selected_native_flow(automatic: bool, artifact: bool, fixed: bool, rest
                 interactive_session_incarnation: "browser-worker".into(),
                 local_ceiling_revision: 1,
                 unattended_command_execution: false,
+                unattended_desktop_actions: false,
+                unattended_output_input: false,
                 capabilities: [
                     Capability::BrowserObserve,
                     Capability::BrowserNavigateConfirmed,
@@ -5987,6 +5997,8 @@ async fn scheduler_scans_a_stale_policy_goal_only_once() {
                     root: false,
                 },
                 unattended_command_execution: false,
+                unattended_desktop_actions: false,
+                unattended_output_input: false,
                 capabilities: vec![],
                 context_references: vec![],
             },

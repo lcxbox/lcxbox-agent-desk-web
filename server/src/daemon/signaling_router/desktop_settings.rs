@@ -1781,7 +1781,8 @@ pub(super) async fn handle_apply_remote_session_settings_inbound(
             let host_settings = pc.host_settings.clone();
             let updated_host_settings = baseline.merge_into_host_settings(&host_settings);
             let video_source_changed =
-                updated_host_settings.video_device_name != host_settings.video_device_name;
+                crate::daemon::pc_manager::video_source_key_from_settings(&updated_host_settings)
+                    != crate::daemon::pc_manager::video_source_key_from_settings(&host_settings);
             let epoch = pc.connection_epoch.clone();
             pc.host_settings = updated_host_settings;
             drop(pc);

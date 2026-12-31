@@ -385,12 +385,26 @@ impl SignalControlAuthorizer {
         // Convert the owner's secrets before anything copies or stores the
         // ask; the raw input already passed the size checks above.
         let actor_id = actor_user_id.to_string();
-        let entered_secret_refs = match crate::ai_agent_orchestrator::owner_submission_conversation(
-            &actor_id,
-            &device_id,
-            &ask,
-            &model.request_id,
-        ) {
+        let conversation_for_secrets = if ask.collaboration.is_some() {
+            crate::desktop_assistance::global_desktop_assistance()
+                .admit_collaboration_ask(
+                    &actor_id,
+                    &device_id,
+                    &actor.model.connection_id,
+                    &ask,
+                    false,
+                )
+                .map(|guard| guard.binding.root_conversation_id.clone())
+                .map_err(|err| err.into_agent_error())
+        } else {
+            crate::ai_agent_orchestrator::owner_submission_conversation(
+                &actor_id,
+                &device_id,
+                &ask,
+                &model.request_id,
+            )
+        };
+        let entered_secret_refs = match conversation_for_secrets {
             Ok(conversation) => {
                 match crate::agent_secrets::prepare_ask(
                     &self.db,
@@ -410,9 +424,11 @@ impl SignalControlAuthorizer {
                 }
             }
             Err(error) => {
-                return self
-                    .reject_frame(actor, model, DeskErrorCode::INVALID_PARAMS, error.message)
-                    .await;
+                let code = error
+                    .error_code
+                    .map(DeskErrorCode::from_wire)
+                    .unwrap_or(DeskErrorCode::INVALID_PARAMS);
+                return self.reject_frame(actor, model, code, error.message).await;
             }
         };
         let cancellation =

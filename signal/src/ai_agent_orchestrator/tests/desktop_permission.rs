@@ -415,6 +415,8 @@ async fn run_desktop_history_case(
                 interactive_session_incarnation: "worker".into(),
                 local_ceiling_revision: 1,
                 unattended_command_execution: false,
+                unattended_desktop_actions: false,
+                unattended_output_input: false,
                 capabilities: if concrete {
                     vec![
                         capability.required_capability,

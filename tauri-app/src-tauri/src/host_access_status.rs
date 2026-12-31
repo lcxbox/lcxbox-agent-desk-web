@@ -1,7 +1,7 @@
 use desk_utils::host_data_paths::HostDataPaths;
 use lcxbox_agent_desk_server::{
     daemon::{
-        local_access_control::HostAccessControlAction,
+        local_access_control::{HostAccessControlAction, LocalAccessControlResult},
         local_access_control_transport::{endpoint_for_paths, execute_native},
     },
     host_control::{HostAccessSnapshot, HostRemoteAccessMode},
@@ -37,6 +37,63 @@ pub struct HostAccessStatusManager {
     frontend_url: String,
     control_endpoint: PathBuf,
     control_config_override: Option<PathBuf>,
+}
+
+/// Native local-access-control endpoint shared with unprivileged AI
+/// collaboration Tauri commands (pause / resume / emergency stop).
+#[derive(Debug, Clone)]
+pub struct LocalAiControlEndpoint {
+    endpoint: PathBuf,
+}
+
+impl LocalAiControlEndpoint {
+    pub fn new(paths: &HostDataPaths) -> Self {
+        Self {
+            endpoint: endpoint_for_paths(paths),
+        }
+    }
+
+    pub fn endpoint(&self) -> &Path {
+        &self.endpoint
+    }
+}
+
+async fn execute_local_ai_control(
+    endpoint: &Path,
+    action: HostAccessControlAction,
+) -> Result<LocalAccessControlResult, String> {
+    let request_id = format!("tauri-ai-{}", uuid::Uuid::new_v4());
+    execute_native(endpoint, request_id, action)
+        .await
+        .map_err(|error| format!("{error:#}"))
+}
+
+/// Unprivileged local AI control: pause collaboration AI without locking the
+/// device or requesting elevation.
+#[tauri::command]
+pub async fn pause_ai_collaboration(
+    control: tauri::State<'_, LocalAiControlEndpoint>,
+) -> Result<LocalAccessControlResult, String> {
+    execute_local_ai_control(control.endpoint(), HostAccessControlAction::PauseAi).await
+}
+
+/// Unprivileged local AI control: resume collaboration AI on a fresh
+/// generation without unlocking or modifying device access state.
+#[tauri::command]
+pub async fn resume_ai_collaboration(
+    control: tauri::State<'_, LocalAiControlEndpoint>,
+) -> Result<LocalAccessControlResult, String> {
+    execute_local_ai_control(control.endpoint(), HostAccessControlAction::ResumeAi).await
+}
+
+/// Unprivileged local AI control: trigger atomic emergency stop across
+/// collaboration-associated input and cancellable commands without locking the
+/// device or requesting elevation.
+#[tauri::command]
+pub async fn emergency_stop_ai_collaboration(
+    control: tauri::State<'_, LocalAiControlEndpoint>,
+) -> Result<LocalAccessControlResult, String> {
+    execute_local_ai_control(control.endpoint(), HostAccessControlAction::EmergencyStopAi).await
 }
 
 const CONTROL_EVENT: &str = "lcxbox-host-access-control";

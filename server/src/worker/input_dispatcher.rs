@@ -45,6 +45,7 @@
 //! is out of scope.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use desk_capture_engine::image_capture::image_capture_factory::list_desktop_geometry;
@@ -95,6 +96,18 @@ struct ConnectionInputState {
     video_device: Option<String>,
 }
 
+/// RAII guard that suppresses remote pure mouse-move events during one atomic
+/// `RawInput` cursor step so cursor positioning is never disturbed mid-step.
+pub struct RawInputCursorSuppressGuard {
+    flag: Arc<AtomicBool>,
+}
+
+impl Drop for RawInputCursorSuppressGuard {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::Release);
+    }
+}
+
 /// Worker-side input dispatcher. Cheap to clone (`Arc` inside) so the
 /// IPC loop can take a clone for each branch.
 #[derive(Clone)]
@@ -104,6 +117,7 @@ pub struct InputDispatcher {
     /// `StartMediaPayload`; the worker never re-resolves `auto`.
     #[cfg(target_os = "linux")]
     portal_broker: Option<Arc<WaylandPortalBroker>>,
+    raw_input_cursor_suppress: Arc<AtomicBool>,
     inner: Arc<StdMutex<HashMap<String, ConnectionInputState>>>,
 }
 
@@ -115,6 +129,7 @@ impl InputDispatcher {
         }
         #[cfg(not(target_os = "linux"))]
         Self {
+            raw_input_cursor_suppress: Arc::new(AtomicBool::new(false)),
             inner: Arc::new(StdMutex::new(HashMap::new())),
         }
     }
@@ -126,8 +141,24 @@ impl InputDispatcher {
     ) -> Self {
         Self {
             portal_broker,
+            raw_input_cursor_suppress: Arc::new(AtomicBool::new(false)),
             inner: Arc::new(StdMutex::new(HashMap::new())),
         }
+    }
+
+    /// Suppress remote pure mouse-move injection until the returned guard drops.
+    pub fn suppress_pure_mouse_moves(&self) -> RawInputCursorSuppressGuard {
+        self.raw_input_cursor_suppress
+            .store(true, Ordering::Release);
+        RawInputCursorSuppressGuard {
+            flag: Arc::clone(&self.raw_input_cursor_suppress),
+        }
+    }
+
+    /// Whether remote pure mouse moves are currently suppressed by an atomic
+    /// `RawInput` cursor step.
+    pub fn is_cursor_move_suppressed(&self) -> bool {
+        self.raw_input_cursor_suppress.load(Ordering::Acquire)
     }
 
     /// Construct per-connection input handlers. Called from
@@ -424,12 +455,34 @@ impl InputDispatcher {
         }
     }
 
-    /// Decode + inject a mouse-move event. Same path as
-    /// [`dispatch_mouse`]; the daemon ships moves on a distinct IPC
-    /// variant only so the worker can later apply move-specific
-    /// coalescing. They are currently treated identically.
+    /// Decode + inject a mouse-move event. Pure hover moves (no buttons pressed,
+    /// not a click/wheel/drag) do NOT preempt AI and are briefly suppressed
+    /// while an atomic `RawInput` cursor step owns the pointer.
     pub fn dispatch_mouse_move(&self, payload: &InputPayload) -> Option<f64> {
-        self.dispatch_mouse(payload)
+        self.dispatch_mouse_move_classified(payload).0
+    }
+
+    /// Same as [`Self::dispatch_mouse_move`], also returning whether the event
+    /// represents active human input (drag/click/wheel) that must preempt AI.
+    pub fn dispatch_mouse_move_classified(&self, payload: &InputPayload) -> (Option<f64>, bool) {
+        let Some(event) = decode_mouse(&payload.data) else {
+            return (None, false);
+        };
+        let is_pure_move = event.event == "mousemove"
+            && event.buttons == 0
+            && event.delta_x == 0.0
+            && event.delta_y == 0.0;
+        let has_pressed_button = {
+            let map = self.inner.lock().expect("input dispatcher lock poisoned");
+            map.get(&payload.connection_id)
+                .is_some_and(|state| !state.pressed_mouse_buttons.is_empty())
+        };
+        if is_pure_move && !has_pressed_button && self.is_cursor_move_suppressed() {
+            return (None, false);
+        }
+        let client_time = self.dispatch_mouse(payload);
+        let should_preempt = !is_pure_move || has_pressed_button;
+        (client_time, should_preempt)
     }
 
     /// Decode + inject a keyboard event. Returns the event's controller

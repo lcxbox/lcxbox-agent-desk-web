@@ -514,6 +514,30 @@ mod tests {
             reason_cfg.public_view().unavailable_reason.as_deref(),
             Some("no_capability_enabled")
         );
+
+        let mut openai_cfg = SpeechGatewayConfig::default();
+        openai_cfg
+            .apply_update(SpeechGatewayUpdate {
+                expected_connection_revision: "1".into(),
+                expected_configuration_revision: "1".into(),
+                enabled: Some(true),
+                asr_enabled: Some(true),
+                tts_enabled: Some(true),
+                speech_wire_protocol: Some(SpeechWireProtocol::OpenaiCompatibleV1),
+                base_url: Some("https://api.example.com/v1".into()),
+                api_key: Some("synthetic-openai-key".into()),
+                voice: Some("nova".into()),
+                request_timeout_ms: Some(10_000),
+            })
+            .unwrap();
+        let openai_pub = openai_cfg.public_view();
+        assert_eq!(
+            openai_pub.speech_wire_protocol,
+            Some(SpeechWireProtocol::OpenaiCompatibleV1)
+        );
+        assert!(openai_pub.asr_available);
+        assert!(openai_pub.tts_available);
+        assert!(openai_pub.unavailable_reason.is_none());
     }
 
     #[tokio::test]

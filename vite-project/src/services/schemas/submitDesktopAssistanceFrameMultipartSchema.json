@@ -1,0 +1,1 @@
+{"type":"object","required":["meta","image"],"properties":{"image":{"type":"array","items":{"type":"integer","format":"binary","minimum":0},"description":"Raw JPEG bytes (`image/jpeg`, <= 400_000 bytes)."},"meta":{"type":"string","description":"JSON-serialized `SubmitDesktopAssistanceFrameRequest`."}},"x-readme-ref-name":"SubmitDesktopAssistanceFrameMultipartSchema"}

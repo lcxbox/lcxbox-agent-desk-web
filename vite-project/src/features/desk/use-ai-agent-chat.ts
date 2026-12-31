@@ -214,10 +214,18 @@ function storageKey(scope: string) {
     return `ai-agent-conversation:${scope}`;
 }
 
-function sessionQuery(deskId: string, conversation: string, knownSections?: string) {
-    const target = deskId ? `connection=${encodeURIComponent(deskId)}&` : '';
+function sessionQuery(
+    deskId: string,
+    identifier: string,
+    knownSections?: string,
+    mode: 'conversation' | 'saved_session' = 'conversation',
+) {
     const known = knownSections ? `&known_sections=${encodeURIComponent(knownSections)}` : '';
-    return `/api/my/ai-agent-session?${target}conversation=${encodeURIComponent(conversation)}${known}`;
+    if (mode === 'saved_session') {
+        return `/api/my/ai-agent-session?session=${encodeURIComponent(identifier)}${known}`;
+    }
+    const target = deskId ? `connection=${encodeURIComponent(deskId)}&` : '';
+    return `/api/my/ai-agent-session?${target}conversation=${encodeURIComponent(identifier)}${known}`;
 }
 
 function sameEvidence(current: AiAgentVisualEvidence[], next: AiAgentVisualEvidence[]) {
@@ -664,6 +672,8 @@ export function useAiAgentChat({
     const targetSelectionEnabled = Boolean(deskId) && connected !== undefined;
     const temporaryConversationRef = useRef(false);
     const [temporaryConversation, setTemporaryConversation] = useState(false);
+    const sessionModeRef = useRef<'conversation' | 'saved_session'>('conversation');
+    const [readOnlySessionId, setReadOnlySessionId] = useState<string | null>(null);
     const [contextUsage, setContextUsage] = useState<AgentContextUsage | null>(null);
     const [contextNotices, setContextNotices] = useState<ContextNoticeDto[]>([]);
     const [messages, setMessages] = useState<AiAgentMessage[]>([]);
@@ -1148,6 +1158,7 @@ export function useAiAgentChat({
     }, [deskId, observeQueue]);
 
     const cancelQueuedRequest = useCallback(async (requestId: string) => {
+        if (sessionModeRef.current === 'saved_session') return;
         if (promotionLocks.current.has(requestId) || appliedSteers.current.has(requestId)) return;
         const saved = queuedSession.current;
         if (!saved || conversationId.current !== saved.conversation) return;
@@ -1258,7 +1269,7 @@ export function useAiAgentChat({
         }, SNAPSHOT_TIMEOUT_MS);
         try {
             const response = await fetch(
-                sessionQuery(deskId, expectedConversationId, sectionBase ? knownSectionsParam(sectionBase) : undefined),
+                sessionQuery(deskId, expectedConversationId, sectionBase ? knownSectionsParam(sectionBase) : undefined, sessionModeRef.current),
             { credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' }, signal: controller.signal },
             );
             const body = response.ok ? await response.json() : null;
@@ -1483,7 +1494,9 @@ export function useAiAgentChat({
                 safetyRetractionRevision: nextRetractionRev,
             };
             setPendingSafetyReview(nextPendingSafetyReview);
-            if ((generationAdvanced || expectedQueueOrder === queueReadOrder.current) && Array.isArray(snapshot.mainRequests)) {
+            if (sessionModeRef.current !== 'saved_session'
+                && (generationAdvanced || expectedQueueOrder === queueReadOrder.current)
+                && Array.isArray(snapshot.mainRequests)) {
                 queueReadOrder.current += 1;
                 observeQueue(expectedConversationId, { sessionId: snapshot.sessionId, items: snapshot.mainRequests }, expectedRequestOrder);
             }
@@ -1603,7 +1616,7 @@ export function useAiAgentChat({
                         void (async () => {
                             try {
                                 const response = await fetch(
-                                    `${sessionQuery(deskId, expectedConversationId)}&message_around=${encodeURIComponent(id)}&message_limit=100`,
+                                    `${sessionQuery(deskId, expectedConversationId, undefined, sessionModeRef.current)}&message_around=${encodeURIComponent(id)}&message_limit=100`,
                                     {
                                         credentials: 'include',
                                         cache: 'no-store',
@@ -1881,7 +1894,7 @@ export function useAiAgentChat({
                     read.abortCurrent = null;
                     if (timelineRead.current !== read || conversationId.current !== conversation
                         || snapshotEpoch.current !== epoch) return;
-                    if (!read.invalidated && (outcome === 'missing' || !snapshotWatermark.current)) {
+                    if (sessionModeRef.current !== 'saved_session' && !read.invalidated && (outcome === 'missing' || !snapshotWatermark.current)) {
                         await loadRequestQueue(conversation);
                     }
                 } while (read.invalidated && timelineRead.current === read
@@ -2037,6 +2050,7 @@ export function useAiAgentChat({
     }, [promotions, releaseInput, settlePromotion]);
 
     const steerQueuedRequest = useCallback(async (requestId: string, expected: SteerTarget) => {
+        if (sessionModeRef.current === 'saved_session') return;
         const saved = queuedSession.current;
         const receipt = visibleWork.current.requestQueue?.items.find(item => item.requestId === requestId);
         if (!saved || conversationId.current !== saved.conversation || !receipt?.canSteer || receipt.state !== 'queued'
@@ -2097,7 +2111,7 @@ export function useAiAgentChat({
         setLoadingOlderMessages(true);
         try {
             const response = await fetch(
-                sessionQuery(deskId, expectedConversationId)
+                sessionQuery(deskId, expectedConversationId, undefined, sessionModeRef.current)
                 + `&message_before=${encodeURIComponent(cursor)}&message_limit=100`,
                 { credentials: 'include', headers: { Accept: 'application/json' } },
             );
@@ -2226,6 +2240,8 @@ export function useAiAgentChat({
         removeSentInputs(() => true);
         conversationId.current = stored;
         conversationKey.current = stored ?? `new:${++conversationKeySeq.current}`;
+        sessionModeRef.current = 'conversation';
+        setReadOnlySessionId(null);
         temporaryConversationRef.current = false;
         setTemporaryConversation(false);
         setMessages([]);
@@ -2389,6 +2405,8 @@ export function useAiAgentChat({
             setLoadingOlderMessages(false);
             conversationId.current = event.newValue;
             conversationKey.current = event.newValue ?? `new:${++conversationKeySeq.current}`;
+            sessionModeRef.current = 'conversation';
+            setReadOnlySessionId(null);
             lastSeq.current = -1;
             setMessages([]);
             setInteractiveId(null);
@@ -2532,6 +2550,7 @@ export function useAiAgentChat({
         }
         const progress = message.signaling_type === SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED;
         if (!progress && message.signaling_type !== SIGNALING_TYPE_CODE_AI_AGENT_UPDATED) return;
+        if (sessionModeRef.current === 'saved_session') return;
         const event = message.signaling_data as AiAgentEvent;
         if (!event?.request_id || (!progress && message.request_id !== event.request_id)) return;
         const pending = pendingDelivery.current;
@@ -2945,6 +2964,7 @@ export function useAiAgentChat({
     }, [handleFrame, requestQueue, sentInputView, messages]);
 
     const ensureConversation = useCallback(() => {
+        if (sessionModeRef.current === 'saved_session') return conversationId.current ?? '';
         if (!conversationId.current) {
             snapshotEpoch.current += 1;
             snapshotWatermark.current = null;
@@ -2968,6 +2988,7 @@ export function useAiAgentChat({
     }, [conversationStorageScope]);
 
     const updateContext = useCallback((selectedCapabilityIds: string[], sourceConnection?: string) => {
+        if (sessionModeRef.current === 'saved_session') return false;
         const connection = deskId || sourceConnection;
         if (!connection) return false;
         if (activeRequest.current || remoteActive || contextRequest.current) return false;
@@ -3000,6 +3021,7 @@ export function useAiAgentChat({
     }, [deskId, ensureConversation, loadSnapshot, remoteActive, sendMessage]);
 
     const initializeApprovalConversation = useCallback(async (retry = false) => {
+        if (sessionModeRef.current === 'saved_session') return false;
         if (connected === false || hydrating || approvalInitializing
             || activeRequest.current || remoteActive || contextRequest.current) return false;
         const selected = ensureConversation();
@@ -3031,6 +3053,7 @@ export function useAiAgentChat({
         ensureConversation, approvalModelReadiness, loadSnapshot, updateContext]);
 
     const detachAttachment = useCallback((attachmentId: string) => {
+        if (sessionModeRef.current === 'saved_session') return false;
         if (activeRequest.current || remoteActive || contextRequest.current) return false;
         const attachmentDevice = deskId || attachments.find(item => item.id === attachmentId)?.deviceRef;
         if (!attachmentDevice) return false;
@@ -3063,6 +3086,7 @@ export function useAiAgentChat({
 
     const updateDirectory = useCallback((operation: AgentDirectoryOperation, timeoutMessage: string, deviceRef?: string,
         connectionFor?: (deviceId: string) => string | undefined) => {
+        if (sessionModeRef.current === 'saved_session') return false;
         if (contextRequest.current || !connected || hydrating) return false;
         const device = deskId || (operation.kind === 'select_directory' ? deviceRef
             : fileScope.directories.find(item => item.requestId === operation.directory_request_id)?.deviceRef);
@@ -3091,6 +3115,7 @@ export function useAiAgentChat({
     }, [connected, deskId, ensureConversation, fileScope.directories, hydrating, loadSnapshot, sendMessage]);
 
     const attachWindow = useCallback((objectRef: AiAgentWindowRef, displaySummary: string) => {
+        if (sessionModeRef.current === 'saved_session') return false;
         if (activeRequest.current || remoteActive || contextRequest.current) return false;
         const currentConversationId = ensureConversation();
         setContextUpdating(true);
@@ -3137,6 +3162,7 @@ export function useAiAgentChat({
         deviceUploadPreviews: readonly AgentDeviceUploadPreview[] = [],
         cardId?: string,
     ) => {
+        if (sessionModeRef.current === 'saved_session') return false;
         const trimmed = question.trim();
         if (!trimmed || recoveringInput || hydrating || historyRestoreFailed || approvalInitializing || contextRequest.current
             || !sessionTargetReady || pendingDelivery.current || stopPending.current) return false;
@@ -3304,6 +3330,7 @@ export function useAiAgentChat({
         items: PermissionDecisionBody['items'],
         carrierId?: string,
     ) => {
+        if (sessionModeRef.current === 'saved_session') return false;
         const currentConversationId = conversationId.current;
         if (!currentConversationId || hydrating || permissionUpdating
             || permissionSubmission.current?.epoch === snapshotEpoch.current) {
@@ -3390,6 +3417,7 @@ export function useAiAgentChat({
     ) => submitPermissionDecision(request, items, carrierId), [submitPermissionDecision]);
 
     const setAutomaticApproval = useCallback(async (enabled: boolean) => {
+        if (sessionModeRef.current === 'saved_session') return false;
         const selected = conversationId.current;
         const watermark = snapshotWatermark.current;
         if (!selected || !watermark || watermark.conversationId !== selected
@@ -3439,6 +3467,7 @@ export function useAiAgentChat({
         remoteActive, loadSnapshot]);
 
     const controlGoal = useCallback(async (action: AiAgentGoalOwnerAction) => {
+        if (sessionModeRef.current === 'saved_session') return false;
         const selected = conversationId.current;
         const watermark = snapshotWatermark.current;
         if (!selected || !watermark || watermark.conversationId !== selected
@@ -3477,6 +3506,7 @@ export function useAiAgentChat({
     }, [deskId, goal, goalUpdating, loadSnapshot]);
 
     const decideGoalOpen = useCallback(async (approve: boolean) => {
+        if (sessionModeRef.current === 'saved_session') return false;
         const selected = conversationId.current;
         const watermark = snapshotWatermark.current;
         const request = pendingGoalOpenRequest;
@@ -3516,6 +3546,7 @@ export function useAiAgentChat({
     }, [deskId, pendingGoalOpenRequest, goalOpenUpdating, loadSnapshot]);
 
     const revokeCapabilityGrant = useCallback(async (grantId: string) => {
+        if (sessionModeRef.current === 'saved_session') return false;
         const currentConversationId = conversationId.current;
         if (!currentConversationId || grantRevoking) return false;
         setGrantRevoking(grantId);
@@ -3547,6 +3578,7 @@ export function useAiAgentChat({
     }, [deskId, grantRevoking, loadSnapshot]);
 
     const cancelTask = useCallback(async (kind: 'command' | 'provider', taskId: string): Promise<void> => {
+        if (sessionModeRef.current === 'saved_session') return;
         if (!conversationId.current || taskCancelling) throw new Error('Task cancellation is unavailable.');
         const currentConversationId = conversationId.current;
         setTaskCancelling(`${kind}:${taskId}`);
@@ -3588,6 +3620,7 @@ export function useAiAgentChat({
 
     const submitStop = useCallback(async (selection: NonNullable<typeof stopConfirmation>,
         choice: AiAgentStopControl['subagent_choice']) => {
+        if (sessionModeRef.current === 'saved_session') return false;
         if (stopPending.current || conversationId.current !== selection.conversation) return false;
         const epoch = snapshotEpoch.current;
         const operation = {};
@@ -3640,6 +3673,7 @@ export function useAiAgentChat({
     }, [deskId, loadSnapshot, clearStopping, resetDraftStream]);
 
     const stop = useCallback(() => {
+        if (sessionModeRef.current === 'saved_session') return;
         const watermark = snapshotWatermark.current;
         const selected = conversationId.current;
         if (!selected || !watermark || watermark.conversationId !== selected || stopPending.current
@@ -3658,7 +3692,9 @@ export function useAiAgentChat({
         ? submitStop(stopConfirmation, includeSubagents ? 'include_sub_agents' : 'main_only')
         : Promise.resolve(false), [stopConfirmation, submitStop]);
 
-    const reset = useCallback((temporary = false) => {
+    const reset = useCallback((temporary = false, preserveStoredConversation = false) => {
+        sessionModeRef.current = 'conversation';
+        setReadOnlySessionId(null);
         temporaryConversationRef.current = temporary;
         setTemporaryConversation(temporary);
         clearDeliveryRetry();
@@ -3735,19 +3771,46 @@ export function useAiAgentChat({
         setPendingInputCount(0);
         setMessagePage({ hasMore: false, nextBeforeMessageId: null });
         setLoadingOlderMessages(false);
-        try {
-            localStorage.removeItem(storageKey(conversationStorageScope));
-        } catch {
-            // Nothing else to clear.
+        if (!preserveStoredConversation) {
+            try {
+                localStorage.removeItem(storageKey(conversationStorageScope));
+            } catch {
+                // Nothing else to clear.
+            }
         }
     }, [clearDeliveryRetry, conversationStorageScope, deskId, removeSentInputs, resetDraftStream, resetSteering, sendMessage]);
 
-    const forgetConversation = useCallback((id: string | null) => {
+    const forgetConversation = useCallback((id: string | null, sessionId?: string | null) => {
         if (id) forgetInputIdentities(conversationStorageScope, id);
-        if (!id || conversationId.current !== id) return false;
+        const matchesSaved = sessionModeRef.current === 'saved_session'
+            && Boolean(sessionId)
+            && (conversationId.current === sessionId || snapshotWatermark.current?.sessionId === sessionId);
+        if ((!id || conversationId.current !== id) && !matchesSaved) return false;
         reset();
         return true;
     }, [conversationStorageScope, reset]);
+
+    const selectSavedSession = useCallback((sessionId: string) => {
+        if (!sessionId || contextUpdating || permissionUpdating
+            || grantRevoking || hydrating) return false;
+        reset(false, true);
+        sessionModeRef.current = 'saved_session';
+        setReadOnlySessionId(sessionId);
+        conversationId.current = sessionId;
+        conversationKey.current = `saved:${sessionId}`;
+        void loadSnapshot(sessionId, true, true);
+        return true;
+    }, [contextUpdating, permissionUpdating, grantRevoking, hydrating, reset, loadSnapshot]);
+
+    useEffect(() => {
+        if (!readOnlySessionId || !remoteActive) return;
+        const timer = window.setInterval(() => {
+            if (sessionModeRef.current === 'saved_session' && conversationId.current === readOnlySessionId) {
+                void loadSnapshot(readOnlySessionId);
+            }
+        }, 2500);
+        return () => window.clearInterval(timer);
+    }, [readOnlySessionId, remoteActive, loadSnapshot]);
 
     const selectConversation = useCallback((id: string) => {
         // Navigation must never cancel a turn or race an in-flight decision.
@@ -3769,12 +3832,13 @@ export function useAiAgentChat({
     const refreshSnapshot = useCallback(() => {
         const id = conversationId.current;
         if (!id) return;
-        if (historyRestoreFailed && deskId && !initialConversationId && !queueOnly && !snapshotWatermark.current) {
+        if (sessionModeRef.current !== 'saved_session' && historyRestoreFailed && deskId && !initialConversationId && !queueOnly && !snapshotWatermark.current) {
             void restoreCachedDevice(id);
         } else void loadSnapshot(id);
     }, [deskId, historyRestoreFailed, initialConversationId, loadSnapshot, queueOnly, restoreCachedDevice]);
 
     const resumeQueue = useCallback(async () => {
+        if (sessionModeRef.current === 'saved_session') return;
         const view = snapshotWatermark.current;
         if (!view || conversationId.current !== view.conversationId || resumingQueue || stopPending.current) return;
         const epoch = snapshotEpoch.current;
@@ -3843,6 +3907,8 @@ export function useAiAgentChat({
 
     return {
         temporaryConversation,
+        readOnlySession: Boolean(readOnlySessionId),
+        isCollaborationSession: Boolean(readOnlySessionId?.startsWith('collab:')),
         conversationId: conversationId.current,
         conversationKey: conversationKey.current,
         ensureConversation,
@@ -3850,6 +3916,7 @@ export function useAiAgentChat({
         inputRevision: snapshotWatermark.current?.conversationId === conversationId.current ? snapshotWatermark.current.inputRevision : undefined,
         controlRevision: snapshotWatermark.current?.conversationId === conversationId.current ? snapshotWatermark.current.controlRevision : undefined,
         selectConversation,
+        selectSavedSession,
         forgetConversation,
         contextUsage,
         contextNotices,

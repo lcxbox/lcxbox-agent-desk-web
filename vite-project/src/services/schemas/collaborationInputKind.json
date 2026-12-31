@@ -1,0 +1,1 @@
+{"type":"string","description":"Origin classification for one collaboration input turn.","enum":["owner_new_request","owner_follow_up","auto_observation_update"],"x-readme-ref-name":"CollaborationInputKind"}

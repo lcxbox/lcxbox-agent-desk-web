@@ -1,0 +1,1 @@
+{"type":"object","required":["ticket","expires_at_unix_ms","observation_id","play_generation"],"properties":{"expires_at_unix_ms":{"type":"integer","format":"int64"},"observation_id":{"type":"string"},"play_generation":{"type":"integer","format":"int64","minimum":0},"ticket":{"type":"string"}},"x-readme-ref-name":"IssueDesktopAssistanceTtsTicketResponse"}

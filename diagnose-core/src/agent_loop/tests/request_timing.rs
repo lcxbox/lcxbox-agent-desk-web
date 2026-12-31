@@ -58,12 +58,12 @@ async fn actual_planning_emits_one_summary_without_prompt_data() {
     let line = &lines[0];
     for field in [
         "outbound=true",
-        "base_n=2",
+        "base_n=1",
         "context_n=1",
         "final_n=1",
         "manifest_n=1",
     ] {
-        assert!(line.contains(field), "{line}");
+        assert!(line.split_whitespace().any(|part| part == field), "{line}");
     }
     assert!(!line.contains("private-prompt-marker"));
 }

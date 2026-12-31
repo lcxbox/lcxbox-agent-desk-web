@@ -66,7 +66,7 @@ enum PermissionDecisionAuthority<'a> {
         stale_target: Option<desk_diagnose_core::permission_grant::StaleApprovalTarget>,
     },
     NoReview {
-        device_allows_unattended: bool,
+        policy: desk_diagnose_core::agent_approval_mode::UnattendedCapabilityPolicy,
     },
     Ai {
         candidates: &'a [desk_diagnose_core::approval_review::ApprovalReviewCandidate],
@@ -87,6 +87,10 @@ pub struct SignalAgentSessionStore {
     permission_resume: Option<permission_resume::ClaimBinding>,
     /// The decided request a `ProposalDecision` claim resumes after.
     decision_resume: Option<(desk_diagnose_core::proposal_review::DecisionKind, String)>,
+    /// Optional connection map enabling immediate unattended decision + resume
+    /// when a collaboration root commits an eligible no-review proposal (`H2`).
+    immediate_no_review_connections:
+        Option<actix_web::web::Data<desk_signal_facade::model::connection::SharedConnectionMap>>,
 }
 
 pub use desk_diagnose_core::live_context::ContextSelectionClaim;
@@ -103,7 +107,18 @@ impl SignalAgentSessionStore {
             work_event: None,
             permission_resume: None,
             decision_resume: None,
+            immediate_no_review_connections: None,
         }
+    }
+
+    pub fn with_immediate_no_review_connections(
+        mut self,
+        connections: actix_web::web::Data<
+            desk_signal_facade::model::connection::SharedConnectionMap,
+        >,
+    ) -> Self {
+        self.immediate_no_review_connections = Some(connections);
+        self
     }
 
     pub fn with_client_metadata(
@@ -800,8 +815,9 @@ impl SignalAgentSessionStore {
             // The stored event matches the session's copy of the request.
             proposal.request.input_source = input_source.clone().map(Box::new);
             proposal.approval_mode_revision = if session.has_direct_approval_origin()
-                && update.request.exact_command().is_some()
-            {
+                && session.collaboration_execution_scope().is_none_or(
+                    desk_diagnose_core::collaboration_scope::allows_permission_candidates,
+                ) {
                 crate::agent_approval_store::preference_for_session_on(&txn, session)
                     .await
                     .map_err(|_| internal("unattended command mode is unavailable"))?
@@ -906,6 +922,37 @@ impl SignalAgentSessionStore {
             steering::stream::started();
         }
         session.version = new_version;
+        if session.is_collaboration_root()
+            && let Some(connections) = &self.immediate_no_review_connections
+        {
+            for proposal in &proposals {
+                if proposal.approval_mode_revision.is_some() {
+                    let db = self.db.clone();
+                    let connections = connections.clone();
+                    let subject = crate::agent_approval_store::PendingPermissionReview {
+                        conversation_id: session.conversation_id.clone(),
+                        owner_id: session.actor_id.clone(),
+                        device_id: session.device_id.clone(),
+                        target_device_id:
+                            desk_diagnose_core::permission_grant::permission_device_id(
+                                session,
+                                &proposal.request,
+                            )
+                            .to_string(),
+                        request_id: proposal.request.request_id.clone(),
+                        kind: desk_diagnose_core::approval_review::PendingRequestKind::Permission,
+                    };
+                    actix_web::rt::spawn(async move {
+                        let _ = crate::approval_dispatch::trigger_immediate_no_review_and_resume(
+                            db,
+                            connections,
+                            subject,
+                        )
+                        .await;
+                    });
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1168,6 +1215,61 @@ impl SessionSeam for SignalAgentSessionStore {
             .await
             .ai_gateway
             .application_scope_default_uses
+    }
+
+    async fn session_no_review_active(&self, session: &PersistedAgentSession) -> bool {
+        if !session.has_direct_approval_origin() {
+            return false;
+        }
+        let Some(connections) = &self.immediate_no_review_connections else {
+            return false;
+        };
+        let is_no_review =
+            crate::agent_approval_store::preference_for_session_on(&self.db, session)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|pref| {
+                    pref.mode
+                        == desk_agent_protocol::ai_agent::approval_mode::AgentApprovalMode::NoReview
+                });
+        if !is_no_review {
+            return false;
+        }
+        let target_device_id = if !session.device_id.is_empty() {
+            Some(session.device_id.as_str())
+        } else {
+            session
+                .agent_request_targets()
+                .and_then(|targets| (targets.len() == 1).then_some(targets[0].device_id.as_str()))
+        };
+        let Some(device_id) = target_device_id else {
+            return false;
+        };
+        let connection_id = {
+            let map = connections.read().await;
+            let mut targets = map.values().filter(|target| {
+                target.auth_context.auth_kind
+                    == desk_signal_facade::model::auth_context::AuthKind::TokenAuth
+                    && target.auth_context.remote_desk_type
+                        == desk_signal_facade::model::signal::RemoteDeskTypeEnum::Server
+                    && target.client_id.as_deref() == Some(device_id)
+            });
+            let first = targets
+                .next()
+                .map(|target| target.model.connection_id.clone());
+            if targets.next().is_some() {
+                None
+            } else {
+                first
+            }
+        };
+        let Some(connection_id) = connection_id else {
+            return false;
+        };
+        crate::computer_use_readiness::global_computer_use_readiness_cache()
+            .get_fresh(&connection_id, jiff::Timestamp::now())
+            .is_some_and(|ready| ready.readiness.unattended_desktop_actions)
     }
 
     async fn conversation_title_limit(

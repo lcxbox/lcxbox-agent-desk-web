@@ -732,11 +732,92 @@ pub enum IssueQueueAuthority {
     Unavailable,
 }
 
+/// Review state of an ephemeral collaboration frame; `PendingReview` frames
+/// are strictly non-consumable at model egress, tool dispatch, resume, and delivery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameReviewStatus {
+    PendingReview,
+    Approved,
+    Blocked,
+    Expired,
+}
+
+/// Optional collaboration metadata carried inside `agent_main_request.pending_input_json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CollaborationRequestPayload {
+    pub binding: desk_agent_protocol::desktop_assistance::CollaborationBinding,
+    pub input_kind: desk_agent_protocol::desktop_assistance::CollaborationInputKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_ref: Option<desk_agent_protocol::desktop_assistance::EphemeralCollaborationFrameRef>,
+}
+
+/// Failure reasons returned by [`verify_collaboration_checkpoint`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollaborationCheckError {
+    InvalidBinding(&'static str),
+    BindingMismatch(desk_agent_protocol::desktop_assistance::CollaborationBindingCheckpoint),
+    FramePendingReview,
+    FrameNotApproved,
+    FrameExpired,
+    FrameRequestMismatch,
+    FrameObservationMismatch,
+}
+
+/// Pure verification helper enforcing the collaboration binding and the
+/// `PendingReview` non-consumable guard across all six lifecycle checkpoints.
+pub fn verify_collaboration_checkpoint(
+    checkpoint: desk_agent_protocol::desktop_assistance::CollaborationBindingCheckpoint,
+    actual: &desk_agent_protocol::desktop_assistance::CollaborationBinding,
+    expected: &desk_agent_protocol::desktop_assistance::CollaborationBinding,
+    frame_ref: Option<&desk_agent_protocol::desktop_assistance::EphemeralCollaborationFrameRef>,
+    frame_status: Option<FrameReviewStatus>,
+    now_unix_ms: i64,
+) -> Result<(), CollaborationCheckError> {
+    use desk_agent_protocol::desktop_assistance::CollaborationBindingCheckpoint as Cp;
+    actual
+        .validate()
+        .map_err(CollaborationCheckError::InvalidBinding)?;
+    if !actual.matches_expected(expected) {
+        return Err(CollaborationCheckError::BindingMismatch(checkpoint));
+    }
+    if let Some(frame) = frame_ref {
+        if frame.request_id != actual.request_id {
+            return Err(CollaborationCheckError::FrameRequestMismatch);
+        }
+        if frame.observation_id != actual.observation_id {
+            return Err(CollaborationCheckError::FrameObservationMismatch);
+        }
+        if now_unix_ms >= frame.expires_at_unix_ms {
+            return Err(CollaborationCheckError::FrameExpired);
+        }
+        let status = frame_status.unwrap_or(FrameReviewStatus::PendingReview);
+        match status {
+            FrameReviewStatus::Approved => {}
+            FrameReviewStatus::PendingReview => {
+                if matches!(
+                    checkpoint,
+                    Cp::ModelEgress | Cp::ToolDispatch | Cp::ApprovalResume | Cp::FinalDelivery
+                ) {
+                    return Err(CollaborationCheckError::FramePendingReview);
+                }
+            }
+            FrameReviewStatus::Blocked | FrameReviewStatus::Expired => {
+                return Err(CollaborationCheckError::FrameNotApproved);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FrozenRequestInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue_source: Option<Box<desk_diagnose_core::issue_authority::IssueWorkSource>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collaboration: Option<Box<CollaborationRequestPayload>>,
     pub ask: AiAgentAsk,
     pub device_id: String,
     pub targets: Vec<AgentInputTarget>,
@@ -825,6 +906,7 @@ impl FrozenRequestInput {
         }
         Ok(Self {
             issue_source: None,
+            collaboration: None,
             ask: ask.clone(),
             device_id: device_id.into(),
             targets: targets.to_vec(),
@@ -996,6 +1078,11 @@ impl FrozenRequestInput {
         if let Some(source) = &self.issue_source {
             let bytes = serde_json::to_vec(&(&self.ask, &self.device_id, source))
                 .map_err(|_| AgentStoreError::Invalid("Could not encode subscribed request"))?;
+            return Ok(format!("{:x}", Sha256::digest(bytes)));
+        }
+        if let Some(collaboration) = &self.collaboration {
+            let bytes = serde_json::to_vec(&(&self.ask, &self.device_id, collaboration))
+                .map_err(|_| AgentStoreError::Invalid("Could not encode collaboration request"))?;
             return Ok(format!("{:x}", Sha256::digest(bytes)));
         }
         submission_sha256(&self.ask, &self.device_id)

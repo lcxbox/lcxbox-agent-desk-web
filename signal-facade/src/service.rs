@@ -1453,6 +1453,14 @@ impl<U: SignalingUser> SignalingHandler<U> {
                     self.connection_state.model.connection_id
                 );
             }
+            SignalingType::DisplayCollaborationAnnotation => {
+                // Central host → daemon only. A client sending it inbound is a
+                // protocol error and is dropped fail closed.
+                log::warn!(
+                    "Received DisplayCollaborationAnnotation from client {}, ignoring",
+                    self.connection_state.model.connection_id
+                );
+            }
             SignalingType::DesktopObservationVerified => {
                 if let Some(observer) = self.desktop_observation_observer.clone() {
                     observer
@@ -1467,6 +1475,16 @@ impl<U: SignalingUser> SignalingHandler<U> {
                 if let Some(observer) = self.desktop_observation_observer.clone() {
                     observer
                         .on_desktop_observation_state_changed(
+                            &self.connection_state,
+                            &signaling_model,
+                        )
+                        .await;
+                }
+            }
+            SignalingType::CollaborationAnnotationDisplayed => {
+                if let Some(observer) = self.desktop_observation_observer.clone() {
+                    observer
+                        .on_collaboration_annotation_displayed(
                             &self.connection_state,
                             &signaling_model,
                         )

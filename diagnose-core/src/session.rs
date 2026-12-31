@@ -680,12 +680,26 @@ pub struct PendingModelEvent {
     pub kind: PendingModelEventKind,
 }
 
+/// Persisted metadata marking a conversation as a live desktop collaboration root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CollaborationRootMeta {
+    pub device_id: String,
+    pub execution_scope: desk_agent_protocol::desktop_assistance::CollaborationExecutionScope,
+    pub mode_revision: i64,
+    pub start_generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_no_review_id: Option<String>,
+}
+
 /// One agent conversation + session, in the shape the manager persists (and the
 /// Direct runtime keeps in memory).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersistedAgentSession {
     /// Trusted identity retained independently of model-visible history.
     pub agent_role: crate::subagent::AgentRole,
+    /// Present only when this root conversation hosts a live desktop collaboration session.
+    pub collaboration_root: Option<CollaborationRootMeta>,
     /// Owner controls fence main waits without changing a subagent's input.
     pub control_revision: u64,
     /// Explicit owner stop blocks automatic claims until a new owner input or
@@ -2100,6 +2114,7 @@ impl PersistedAgentSession {
         let now: String = now.into();
         Self {
             agent_role: crate::subagent::AgentRole::Main,
+            collaboration_root: None,
             control_revision: 1,
             main_stopped: false,
             stopped_at: None,
@@ -2266,6 +2281,18 @@ impl PersistedAgentSession {
             .expect("test root creates subagents");
         Self::new_subagent(conversation_id, &root, identity, targets, now)
             .expect("valid test subagent")
+    }
+
+    pub fn is_collaboration_root(&self) -> bool {
+        self.collaboration_root.is_some()
+    }
+
+    pub fn collaboration_execution_scope(
+        &self,
+    ) -> Option<desk_agent_protocol::desktop_assistance::CollaborationExecutionScope> {
+        self.collaboration_root
+            .as_ref()
+            .map(|meta| meta.execution_scope)
     }
 
     pub fn allows_new_mutation(&self) -> bool {

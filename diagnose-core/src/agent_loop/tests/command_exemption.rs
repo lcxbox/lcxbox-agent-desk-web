@@ -422,6 +422,7 @@ async fn a_free_command_becomes_a_proposal_under_the_policy_it_was_judged_with()
         "request",
         "now",
         Some(&policy),
+        false,
     )
     .await
     .unwrap()

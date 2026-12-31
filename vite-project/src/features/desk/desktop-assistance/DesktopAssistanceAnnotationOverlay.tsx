@@ -1,26 +1,47 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
 import { computeVideoContentRectInOverlay, type VideoContentRect } from '../video-content-rect';
-import { mapAnnotationToRect, type DesktopAssistanceAnnotation } from './annotation-state';
+import {
+    clampAnnotationLabelOffset,
+    focusRegionFromOverlayDrag,
+    mapAnnotationToRect,
+    type DesktopAssistanceAnnotation,
+    type DesktopAssistanceFocusRegion,
+} from './annotation-state';
 
 type Props = {
     videoRef: React.RefObject<HTMLVideoElement | null>;
     annotations: DesktopAssistanceAnnotation[];
     /** Re-measure whenever CSS transform (zoom/pan) changes on `<video>`. */
     videoTransform: string;
+    /** Highlighted step order for step-linking pulse animation. */
+    activeOrder?: number | null;
+    /** Optional active circle-to-ask focus region drawn by the owner. */
+    focusRegion?: DesktopAssistanceFocusRegion | null;
+    /** When true, captures pointer drags to draw a normalized `user_focus_region`. */
+    circleToAskActive?: boolean;
+    onFocusRegionSelected?: (region: DesktopAssistanceFocusRegion) => void;
+    onAnnotationClick?: (order: number) => void;
 };
 
 /**
- * Strictly read-only, non-interactive overlay rendering desktop-assistance
- * annotations anchored to the remote `<video>` content rectangle.
- * Reuses `computeVideoContentRectInOverlay` to match `whiteboard-canvas.tsx`.
+ * 1× vector overlay rendering desktop-assistance annotations anchored to the
+ * remote `<video>` content rectangle with viewport edge clamping, pulse
+ * highlighting, step linking, and optional reverse circle-to-ask selection.
  */
 export function DesktopAssistanceAnnotationOverlay({
     videoRef,
     annotations,
     videoTransform,
+    activeOrder = null,
+    focusRegion = null,
+    circleToAskActive = false,
+    onFocusRegionSelected,
+    onAnnotationClick,
 }: Props) {
     const overlayRef = useRef<HTMLDivElement | null>(null);
     const [contentRect, setContentRect] = useState<VideoContentRect | null>(null);
+    const dragStartRef = useRef<{ x: number; y: number } | null>(null);
+    const [dragPreview, setDragPreview] = useState<DesktopAssistanceFocusRegion | null>(null);
 
     const measure = useCallback(() => {
         const overlay = overlayRef.current;
@@ -51,8 +72,10 @@ export function DesktopAssistanceAnnotationOverlay({
         });
     }, [videoRef]);
 
+    const visible = annotations.length > 0 || focusRegion !== null || circleToAskActive;
+
     useEffect(() => {
-        if (annotations.length === 0) {
+        if (!visible) {
             setContentRect(null);
             return;
         }
@@ -74,62 +97,156 @@ export function DesktopAssistanceAnnotationOverlay({
             video.removeEventListener('resize', measure);
             window.removeEventListener('resize', measure);
         };
-    }, [annotations.length, measure, videoRef, videoTransform]);
+    }, [visible, measure, videoRef]);
 
-    if (annotations.length === 0) {
+    useLayoutEffect(() => {
+        if (visible) {
+            measure();
+        }
+    }, [visible, measure, videoTransform]);
+
+    const toLocalPoint = (event: PointerEvent<HTMLDivElement>) => {
+        const rect = overlayRef.current?.getBoundingClientRect();
+        if (!rect) return null;
+        return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    };
+
+    const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
+        if (!circleToAskActive || !contentRect) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const pt = toLocalPoint(event);
+        if (!pt) return;
+        dragStartRef.current = pt;
+        setDragPreview(null);
+        event.currentTarget.setPointerCapture(event.pointerId);
+    };
+
+    const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
+        if (!circleToAskActive || !dragStartRef.current || !contentRect) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const pt = toLocalPoint(event);
+        if (!pt) return;
+        setDragPreview(focusRegionFromOverlayDrag(dragStartRef.current, pt, contentRect));
+    };
+
+    const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
+        if (!circleToAskActive || !dragStartRef.current || !contentRect) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const pt = toLocalPoint(event);
+        const region = pt ? focusRegionFromOverlayDrag(dragStartRef.current, pt, contentRect) : null;
+        dragStartRef.current = null;
+        setDragPreview(null);
+        if (region) {
+            onFocusRegionSelected?.(region);
+        }
+    };
+
+    if (!visible) {
         return null;
     }
+
+    const displayedRegion = dragPreview ?? focusRegion;
 
     return (
         <div
             ref={overlayRef}
-            className="pointer-events-none absolute inset-0 z-20 overflow-hidden"
-            aria-hidden="true"
+            className={`absolute inset-0 z-20 overflow-hidden ${
+                circleToAskActive ? 'pointer-events-auto cursor-crosshair' : 'pointer-events-none'
+            }`}
+            aria-hidden={!circleToAskActive}
             data-testid="desktop-assist-annotation-overlay"
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={() => {
+                dragStartRef.current = null;
+                setDragPreview(null);
+            }}
         >
+            {contentRect && displayedRegion && (
+                <div
+                    data-testid="desktop-assist-focus-region"
+                    className="pointer-events-none absolute rounded-md border-2 border-dashed border-sky-400 bg-sky-400/15 shadow-[0_0_0_1px_rgba(0,0,0,0.45)]"
+                    style={{
+                        left: contentRect.offsetX + (displayedRegion.x / 1000) * contentRect.width,
+                        top: contentRect.offsetY + (displayedRegion.y / 1000) * contentRect.height,
+                        width: Math.max(8, (displayedRegion.width / 1000) * contentRect.width),
+                        height: Math.max(8, (displayedRegion.height / 1000) * contentRect.height),
+                    }}
+                />
+            )}
             {contentRect &&
                 annotations.map(ann => {
                     const mapped = mapAnnotationToRect(ann, contentRect);
+                    const isPulsed = activeOrder === ann.order;
+                    const clampedLabel = clampAnnotationLabelOffset(mapped, contentRect);
                     if (ann.kind === 'point') {
                         return (
-                            <div
-                                key={ann.id}
-                                className="absolute -translate-x-1/2 -translate-y-1/2"
-                                style={{ left: mapped.x, top: mapped.y }}
-                            >
-                                <div className="flex h-7 w-7 items-center justify-center rounded-full border-2 border-amber-400 bg-amber-400/20 shadow-[0_0_0_2px_rgba(0,0,0,0.55)]">
+                            <div key={ann.id}>
+                                <button
+                                    type="button"
+                                    disabled={!onAnnotationClick}
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        onAnnotationClick?.(ann.order);
+                                    }}
+                                    className={`absolute flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-amber-400 bg-amber-400/20 shadow-[0_0_0_2px_rgba(0,0,0,0.55)] ${
+                                        isPulsed ? 'animate-pulse ring-4 ring-amber-300/70' : ''
+                                    } ${onAnnotationClick && !circleToAskActive ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'}`}
+                                    style={{ left: mapped.x, top: mapped.y }}
+                                >
                                     <span className="text-[11px] font-bold text-amber-100 drop-shadow">
                                         {ann.order}
                                     </span>
-                                </div>
-                                <div className="mt-1 max-w-[200px] truncate rounded bg-black/80 px-1.5 py-0.5 text-[11px] font-medium text-amber-100 shadow">
+                                </button>
+                                <div
+                                    className="pointer-events-none absolute max-w-[200px] truncate rounded bg-black/80 px-1.5 py-0.5 text-[11px] font-medium text-amber-100 shadow"
+                                    style={{
+                                        left: clampedLabel.left,
+                                        top: clampedLabel.top,
+                                    }}
+                                >
                                     {ann.label}
                                 </div>
                             </div>
                         );
                     }
-                    const badgeAbove = mapped.y >= 24;
                     return (
-                        <div
-                            key={ann.id}
-                            className="absolute rounded-md border-2 border-amber-400 bg-amber-400/10 shadow-[0_0_0_1px_rgba(0,0,0,0.45)]"
-                            style={{
-                                left: mapped.x,
-                                top: mapped.y,
-                                width: Math.max(8, mapped.width),
-                                height: Math.max(8, mapped.height),
-                            }}
-                        >
+                        <div key={ann.id}>
                             <div
-                                className={`absolute left-0 flex max-w-[240px] items-center gap-1 rounded bg-black/85 px-1.5 py-0.5 text-[11px] font-medium text-amber-100 shadow ${
-                                    badgeAbove ? '-top-6' : 'top-0.5'
+                                className={`pointer-events-none absolute rounded-md border-2 border-amber-400 bg-amber-400/10 shadow-[0_0_0_1px_rgba(0,0,0,0.45)] ${
+                                    isPulsed ? 'animate-pulse ring-4 ring-amber-300/70' : ''
                                 }`}
+                                style={{
+                                    left: mapped.x,
+                                    top: mapped.y,
+                                    width: Math.max(8, mapped.width),
+                                    height: Math.max(8, mapped.height),
+                                }}
+                            />
+                            <button
+                                type="button"
+                                disabled={!onAnnotationClick}
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    onAnnotationClick?.(ann.order);
+                                }}
+                                className={`absolute flex max-w-[220px] items-center gap-1 rounded bg-black/85 px-1.5 py-0.5 text-[11px] font-medium text-amber-100 shadow ${
+                                    onAnnotationClick && !circleToAskActive ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'
+                                }`}
+                                style={{
+                                    left: clampedLabel.left,
+                                    top: clampedLabel.top,
+                                }}
                             >
                                 <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-amber-400 text-[10px] font-bold text-black">
                                     {ann.order}
                                 </span>
                                 <span className="truncate">{ann.label}</span>
-                            </div>
+                            </button>
                         </div>
                     );
                 })}

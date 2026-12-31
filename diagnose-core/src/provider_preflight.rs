@@ -28,7 +28,9 @@ use crate::{
 mod browser_input;
 pub use browser_input::browser_action_from_call;
 mod background_input;
-pub use background_input::{BackgroundInputCallPreflight, background_input_from_call};
+pub use background_input::{
+    BackgroundInputCallPreflight, background_application_from_call, background_input_from_call,
+};
 mod semantic_ui;
 pub use semantic_ui::{UiCallPreflight, ui_action_from_call, ui_application_from_call};
 pub mod wayland_output;

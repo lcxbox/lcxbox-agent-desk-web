@@ -293,6 +293,8 @@ export function AiAgentWorkspace({
     terminal,
     incomingHandoff,
     onConsumeHandoff,
+    inspectSessionRequest,
+    onBackToCollaboration,
 }: {
     initialConversationId?: string | null;
     deskId: string;
@@ -311,6 +313,8 @@ export function AiAgentWorkspace({
     };
     incomingHandoff?: IncomingAgentHandoff | null;
     onConsumeHandoff?: (handoffId: string) => void;
+    inspectSessionRequest?: { sessionId: string; nonce: number } | null;
+    onBackToCollaboration?: () => void;
 }) {
     const { t } = useTranslation();
     const { i18n } = useTranslation();
@@ -756,8 +760,22 @@ export function AiAgentWorkspace({
         clearDeviceUploads();
     }, [chat.acceptedInput, clearUploads, clearDeviceUploads, draftGeneration]);
 
+    const handledInspectNonceRef = useRef<number | null>(null);
+    useEffect(() => {
+        if (!inspectSessionRequest?.sessionId) return;
+        if (handledInspectNonceRef.current === inspectSessionRequest.nonce) return;
+        if (!chat.selectSavedSession(inspectSessionRequest.sessionId)) return;
+        handledInspectNonceRef.current = inspectSessionRequest.nonce;
+        setSelectedCapabilityIds([]);
+        setSelectedIssues([]);
+        setStartGoal(false);
+        setPreviousCompletedGoalId(null);
+        uploads.discardAll();
+        clearDeviceUploads();
+    }, [inspectSessionRequest, chat.selectSavedSession, uploads, clearDeviceUploads]);
+
     const canQueueInput = !startGoal;
-    const composerDisabled = !agentEnabled || !isConnected || chat.hydrating || chat.contextUpdating || modelMissing;
+    const composerDisabled = !agentEnabled || !isConnected || chat.hydrating || chat.contextUpdating || modelMissing || chat.readOnlySession;
     const sendDisabled = chat.recoveringInput || (canQueueInput && inputMode.disabled) || (!canQueueInput && chat.turnRunning) || chat.stopping || !!chat.deliveryState
         || !agentEnabled || (!question.trim() && selectedSkills.length === 0) || !isConnected || chat.hydrating || chat.historyRestoreFailed || !chat.sessionTargetReady
         || chat.sessionTargetResolving || chat.contextUpdating || modelMissing || uploads.uploading || deviceUploads.inFlight
@@ -1005,7 +1023,7 @@ export function AiAgentWorkspace({
                                                 variant="ghost"
                                                 size="icon"
                                                 className="h-7 w-7"
-                                                disabled={chat.running}
+                                                disabled={chat.running || chat.readOnlySession}
                                                 title={t('pages.aiAgent.attachmentDetach')}
                                                 onClick={() => chat.detachAttachment(attachment.id)}
                                             >
@@ -1055,7 +1073,7 @@ export function AiAgentWorkspace({
                     onDelayedRefresh={scheduleUi}
                     onCancelDelayed={cancelDelayedUi}
                     remainingSeconds={remainingSeconds}
-                    disabled={!agentEnabled || !isConnected}
+                    disabled={!agentEnabled || !isConnected || chat.readOnlySession}
                     windowCandidates={ownerSelectableWindows(entries.desktop_ui_inspect)}
                     onAttachWindow={(candidate) => chat.attachWindow(
                         candidate.objectRef,
@@ -1124,9 +1142,19 @@ export function AiAgentWorkspace({
                         </div>
                         <div className="agent-header-actions flex shrink-0 items-center gap-1">
                             <AgentHistory deskId={deskId} deviceId={recoveryConnection?.device_id} disabled={chat.hydrating || chat.contextUpdating || chat.permissionUpdating || !!chat.grantRevoking}
-                                onDeleted={id => { if (chat.forgetConversation(id)) { setSelectedCapabilityIds([]); setSelectedIssues([]); uploads.discardAll(); clearDeviceUploads(); } }}
+                                onDeleted={(id, sessionId) => { if (chat.forgetConversation(id, sessionId)) { setSelectedCapabilityIds([]); setSelectedIssues([]); uploads.discardAll(); clearDeviceUploads(); } }}
                                 onSelect={(id) => {
                                     if (!chat.selectConversation(id)) return false;
+                                    setSelectedCapabilityIds([]);
+                                    setSelectedIssues([]);
+                                    setStartGoal(false);
+                                    setPreviousCompletedGoalId(null);
+                                    uploads.discardAll();
+                                    clearDeviceUploads();
+                                    return true;
+                                }}
+                                onSelectSession={(sessionId) => {
+                                    if (!chat.selectSavedSession(sessionId)) return false;
                                     setSelectedCapabilityIds([]);
                                     setSelectedIssues([]);
                                     setStartGoal(false);
@@ -1246,7 +1274,7 @@ export function AiAgentWorkspace({
                         devices={hasDevice ? undefined : requestDevices.selected}
                         connectionFor={requestDevices.connectionFor}
                         open={directorySession === permissionHistoryKey} onOpenChange={open => setDirectorySession(open ? permissionHistoryKey : null)}
-                        disabled={!agentEnabled || !isConnected || chat.hydrating || chat.contextUpdating} onUpdate={updateDirectory}
+                        disabled={!agentEnabled || !isConnected || chat.hydrating || chat.contextUpdating || chat.readOnlySession} onUpdate={updateDirectory}
                         showPendingActions={false} onPendingJump={id => jumpToPending(`agent-directory-${id}`)} />}
                     <div data-agent-pending={pendingPermissionCount > 0 ? '' : undefined} tabIndex={-1}>
                     <AgentPermissionRecords approvalRecords={featureProfile.approval_delegation ? <ApprovalReviews onLocate={record => {
@@ -1388,6 +1416,28 @@ export function AiAgentWorkspace({
                             {handoffNotice}
                         </p>
                     )}
+                    {chat.readOnlySession ? (
+                        <div data-testid="agent-readonly-footer" className="mx-auto flex w-full max-w-[840px] shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                            <span className="flex items-center gap-1.5">
+                                {chat.isCollaborationSession && <Eye className="size-4 shrink-0 text-primary" aria-hidden="true" />}
+                                {t(chat.isCollaborationSession ? 'pages.aiAgent.history.collabReadOnly' : 'pages.aiAgent.history.readOnlyNotice')}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                                <Button type="button" variant="ghost" size="sm" onClick={() => chat.refreshSnapshot()}>
+                                    <RefreshCw className="mr-1.5 size-3.5" aria-hidden="true" />
+                                    {t('pages.aiAgent.history.refresh')}
+                                </Button>
+                                {onBackToCollaboration && chat.isCollaborationSession && (
+                                    <Button type="button" variant="outline" size="sm" onClick={onBackToCollaboration}>
+                                        {t('pages.aiAgent.history.backToCollaboration')}
+                                    </Button>
+                                )}
+                                <Button type="button" variant="outline" size="sm" onClick={() => resetConversation()}>
+                                    {t('pages.aiAgent.newConversation')}
+                                </Button>
+                            </div>
+                        </div>
+                    ) : (
                     <form onSubmit={submit} className="agent-composer mx-auto w-full max-w-[840px] shrink-0 space-y-2 rounded-xl border bg-background p-3 shadow-sm transition-colors data-[drag-over=true]:border-primary data-[drag-over=true]:ring-2 data-[drag-over=true]:ring-primary/30"
                         data-drag-over={dragOverFiles || undefined}
                         onDragOver={event => {
@@ -1644,6 +1694,7 @@ export function AiAgentWorkspace({
                             </div>
                         </div>
                     </form>
+                    )}
                     </div>
                     <div role="tabpanel" id="agent-child-panel" hidden={!subagents.selected} aria-labelledby={subagents.selected ? `agent-tab-${subagents.selected.subagent_id}` : undefined}
                         className={subagents.selected ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>

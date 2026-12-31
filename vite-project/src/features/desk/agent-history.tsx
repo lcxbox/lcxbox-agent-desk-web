@@ -1,7 +1,7 @@
 import { formatLocalTime } from '@/lib/local-time';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { History, Loader2, MessageSquarePlus, Trash2 } from 'lucide-react';
+import { Eye, History, Loader2, MessageSquarePlus, Trash2 } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
@@ -10,12 +10,17 @@ import { AgentBackupCleanup } from './agent-backup-cleanup';
 
 type Session = { sessionId: string; conversationId: string | null; title: string | null; updatedAt: string; active?: boolean };
 
-export function AgentHistory({ deskId, deviceId, disabled, onSelect, onDeleted, onNew }: {
+function isCollaborationSession(sessionId: string): boolean {
+    return sessionId.startsWith('collab:');
+}
+
+export function AgentHistory({ deskId, deviceId, disabled, onSelect, onSelectSession, onDeleted, onNew }: {
     deskId: string;
     deviceId?: string | null;
     disabled: boolean;
-    onDeleted?: (conversationId: string | null) => void;
+    onDeleted?: (conversationId: string | null, sessionId?: string) => void;
     onSelect: (conversationId: string) => boolean;
+    onSelectSession?: (sessionId: string) => boolean;
     onNew?: (temporary?: boolean) => void;
 }) {
     const { t } = useTranslation();
@@ -98,19 +103,42 @@ export function AgentHistory({ deskId, deviceId, disabled, onSelect, onDeleted, 
                         <Button variant="outline" onClick={() => setRevision((value) => value + 1)}>{t('pages.aiAgent.history.retry')}</Button>
                     </div>}
                     {!loading && !error && sessions.length === 0 && <p>{t('pages.aiAgent.history.empty')}</p>}
-                    {sessions.map((session) => <div key={session.sessionId} className="flex items-start gap-2 rounded-lg border p-3">
-                        <Button variant="unstyled" type="button" disabled={disabled || busy || !session.conversationId}
-                            onClick={() => { if (session.conversationId && onSelect(session.conversationId)) setOpen(false); }}
-                            className="min-w-0 flex-1 text-left hover:text-primary disabled:opacity-50">
-                            <span className="block truncate text-sm font-medium">{session.title || t('pages.aiAgent.history.untitled')}</span>
-                            <span className="mt-1 block text-xs text-muted-foreground">{formatLocalTime(session.updatedAt)}</span>
-                            {!session.conversationId && <span className="block text-xs">{t('pages.aiAgent.history.unavailable')}</span>}
-                        </Button>
-                        {session.active && <Loader2 className="mt-2 size-4 shrink-0 animate-spin" role="status" aria-label={t('pages.aiAgent.history.running')} />}
-                        <Button type="button" variant="ghost" size="icon" disabled={disabled || busy}
-                            aria-label={t('pages.aiAgent.history.delete')}
-                            onClick={() => { setDeleting(session); setDeleteError(false); }}><Trash2 className="size-4" /></Button>
-                    </div>)}
+                    {sessions.map((session) => {
+                        const collab = isCollaborationSession(session.sessionId);
+                        const canOpen = Boolean(session.conversationId || (onSelectSession && session.sessionId));
+                        return <div key={session.sessionId} className="flex items-start gap-2 rounded-lg border p-3">
+                            <Button variant="unstyled" type="button" disabled={disabled || busy || !canOpen}
+                                onClick={() => {
+                                    const opened = collab && onSelectSession
+                                        ? onSelectSession(session.sessionId)
+                                        : session.conversationId
+                                            ? onSelect(session.conversationId)
+                                            : onSelectSession && session.sessionId
+                                                ? onSelectSession(session.sessionId)
+                                                : false;
+                                    if (opened) setOpen(false);
+                                }}
+                                className="min-w-0 flex-1 text-left hover:text-primary disabled:opacity-50">
+                                <span className="flex items-center gap-1.5 text-sm font-medium">
+                                    {collab && (
+                                        <Eye
+                                            className="size-3.5 shrink-0 text-primary"
+                                            aria-label={t('pages.aiAgent.history.collaboration')}
+                                            data-testid="agent-history-collab-icon"
+                                        />
+                                    )}
+                                    <span className="truncate">{session.title || t('pages.aiAgent.history.untitled')}</span>
+                                </span>
+                                <span className="mt-1 block text-xs text-muted-foreground">{formatLocalTime(session.updatedAt)}</span>
+                                {!session.conversationId && !canOpen && <span className="block text-xs">{t('pages.aiAgent.history.unavailable')}</span>}
+                                {!session.conversationId && canOpen && !collab && <span className="block text-xs text-muted-foreground">{t('pages.aiAgent.history.viewOnly')}</span>}
+                            </Button>
+                            {session.active && <Loader2 className="mt-2 size-4 shrink-0 animate-spin" role="status" aria-label={t('pages.aiAgent.history.running')} />}
+                            <Button type="button" variant="ghost" size="icon" disabled={disabled || busy}
+                                aria-label={t('pages.aiAgent.history.delete')}
+                                onClick={() => { setDeleting(session); setDeleteError(false); }}><Trash2 className="size-4" /></Button>
+                        </div>;
+                    })}
                     {deskId && <AgentBackupCleanup />}
                 </div>
             </SheetContent>
@@ -136,7 +164,7 @@ export function AgentHistory({ deskId, deviceId, disabled, onSelect, onDeleted, 
                             if (body?.data?.deleted !== true) throw new Error('Deletion failed');
                             setCleanupPending(body.data.backup_cleanup_pending === true);
                             setSessions(current => current.filter(value => value.sessionId !== selected.sessionId));
-                            onDeleted?.(selected.conversationId); setDeleting(null); setRevision(value => value + 1);
+                            onDeleted?.(selected.conversationId, selected.sessionId); setDeleting(null); setRevision(value => value + 1);
                         } catch { setDeleteError(true); } finally { setBusy(false); }
                     })()}>{busy && <Loader2 className="mr-2 size-4 animate-spin" />}{t('pages.aiAgent.history.delete')}</Button>
                 </DialogFooter>

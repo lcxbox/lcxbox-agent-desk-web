@@ -1,4 +1,5 @@
 mod ai_attention_notification;
+mod collaboration_annotation;
 mod error;
 mod external_link;
 mod host_access_status;
@@ -48,9 +49,18 @@ fn native_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + 
         linux_ai_input_control::linux_ai_input_status,
         linux_ai_input_control::linux_ai_input_start,
         linux_ai_input_control::linux_ai_input_stop,
+        host_access_status::pause_ai_collaboration,
+        host_access_status::resume_ai_collaboration,
+        host_access_status::emergency_stop_ai_collaboration,
+        collaboration_annotation::get_collaboration_annotations,
     ];
     #[cfg(not(target_os = "linux"))]
-    tauri::generate_handler![]
+    tauri::generate_handler![
+        host_access_status::pause_ai_collaboration,
+        host_access_status::resume_ai_collaboration,
+        host_access_status::emergency_stop_ai_collaboration,
+        collaboration_annotation::get_collaboration_annotations,
+    ]
 }
 
 fn native_bridge_state() -> &'static Mutex<Option<(String, String, bool)>> {
@@ -305,6 +315,10 @@ fn run_tauri_service_shell(settings: &Settings) -> Result<(), DeskTauriError> {
     let (svc_op_tx, svc_op_rx) = std::sync::mpsc::sync_channel::<service_operations::ServiceJob>(8);
     let (host_access_tx, host_access_rx) =
         std::sync::mpsc::channel::<host_access_status::HostAccessStatusCommand>();
+    let (collab_ann_tx, collab_ann_rx) =
+        std::sync::mpsc::channel::<collaboration_annotation::CollaborationAnnotationCommand>();
+    let collab_ann_store = collaboration_annotation::CollaborationAnnotationStore::new();
+    let local_ai_control = host_access_status::LocalAiControlEndpoint::new(&remote_access_paths);
     let (native_bridge_tx, native_bridge_rx) =
         std::sync::mpsc::channel::<ipc_client::NativeBridgeEvent>();
 
@@ -326,6 +340,7 @@ fn run_tauri_service_shell(settings: &Settings) -> Result<(), DeskTauriError> {
                 sa_tx,
                 svc_op_tx,
                 host_access_tx,
+                collab_ann_tx,
                 Some(state_rx),
                 token_holder_ipc,
                 native_bridge_tx,
@@ -348,6 +363,8 @@ fn run_tauri_service_shell(settings: &Settings) -> Result<(), DeskTauriError> {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(native_invoke_handler())
+        .manage(local_ai_control)
+        .manage(collab_ann_store.clone())
         .setup(move |app| {
             let handle = app.handle().clone();
             service_operations::start(handle.clone(), svc_op_rx, service_config_override);
@@ -359,6 +376,12 @@ fn run_tauri_service_shell(settings: &Settings) -> Result<(), DeskTauriError> {
 
             let wb_manager = WhiteboardManager::new(handle.clone(), daemon_url.clone());
             wb_manager.start(wb_cmd_rx);
+
+            collaboration_annotation::CollaborationAnnotationManager::new(
+                handle.clone(),
+                collab_ann_store,
+            )
+            .start(collab_ann_rx);
 
             let sa_manager = crate::security_approval::SecurityApprovalManager::new(
                 handle.clone(),
@@ -796,6 +819,13 @@ pub fn run_tauri_app(settings: &Settings) -> Result<(), DeskTauriError> {
                 std::sync::mpsc::sync_channel::<service_operations::ServiceJob>(8);
             let (host_access_tx, host_access_rx) =
                 std::sync::mpsc::channel::<host_access_status::HostAccessStatusCommand>();
+            let (collab_ann_tx, collab_ann_rx) =
+                std::sync::mpsc::channel::<collaboration_annotation::CollaborationAnnotationCommand>();
+            let collab_ann_store = collaboration_annotation::CollaborationAnnotationStore::new();
+            app.manage(host_access_status::LocalAiControlEndpoint::new(
+                settings.paths(),
+            ));
+            app.manage(collab_ann_store.clone());
             let (native_bridge_tx, native_bridge_rx) =
                 std::sync::mpsc::channel::<ipc_client::NativeBridgeEvent>();
 
@@ -834,6 +864,12 @@ pub fn run_tauri_app(settings: &Settings) -> Result<(), DeskTauriError> {
 
             let wb_manager = WhiteboardManager::new(handle.clone(), frontend_url.clone());
             wb_manager.start(wb_cmd_rx);
+
+            collaboration_annotation::CollaborationAnnotationManager::new(
+                handle.clone(),
+                collab_ann_store,
+            )
+            .start(collab_ann_rx);
 
             let sa_manager = crate::security_approval::SecurityApprovalManager::new(
                 handle.clone(),
@@ -920,6 +956,7 @@ pub fn run_tauri_app(settings: &Settings) -> Result<(), DeskTauriError> {
                         sa_tx,
                         svc_op_tx,
                         host_access_tx,
+                        collab_ann_tx,
                         // The hub is the single source of truth for private-screen
                         // state, so GUI events are forwarded back over the socket.
                         Some(state_rx),

@@ -340,6 +340,8 @@ async fn exercise_process(reconnect: bool) {
             interactive_session_incarnation: "reconnected-worker".into(),
             local_ceiling_revision: 1,
             unattended_command_execution: false,
+            unattended_desktop_actions: false,
+            unattended_output_input: false,
             capabilities: vec![],
             context_references: vec![],
         };

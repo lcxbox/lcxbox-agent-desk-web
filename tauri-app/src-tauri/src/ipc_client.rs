@@ -1,3 +1,4 @@
+use crate::collaboration_annotation::CollaborationAnnotationCommand;
 use crate::host_access_status::HostAccessStatusCommand;
 use crate::service_operations::ServiceJob;
 use awc::Client;
@@ -58,6 +59,7 @@ pub async fn run_ipc_loop(
     sa_tx: std::sync::mpsc::Sender<SecurityApprovalCommand>,
     svc_op_tx: std::sync::mpsc::SyncSender<ServiceJob>,
     host_access_tx: std::sync::mpsc::Sender<HostAccessStatusCommand>,
+    collab_ann_tx: std::sync::mpsc::Sender<CollaborationAnnotationCommand>,
     mut state_rx: Option<UnboundedReceiver<HostControlEventType>>,
     token_holder: Arc<Mutex<Option<String>>>,
     native_bridge_tx: std::sync::mpsc::Sender<NativeBridgeEvent>,
@@ -148,6 +150,7 @@ pub async fn run_ipc_loop(
                                             &sa_tx,
                                             &svc_op_tx,
                                             &host_access_tx,
+                                            &collab_ann_tx,
                                             &token_holder,
                                             Some(&native_bridge_tx),
                                             Some(&service_result_tx),
@@ -200,6 +203,7 @@ pub async fn run_ipc_loop(
                 // leaving the window pinned until the next live dialog.
                 let _ = sa_tx.send(SecurityApprovalCommand::Reset);
                 let _ = host_access_tx.send(HostAccessStatusCommand::Reset);
+                let _ = collab_ann_tx.send(CollaborationAnnotationCommand::Reset);
                 let _ = native_bridge_tx.send(NativeBridgeEvent::Disconnected);
             }
             Err(e) => {
@@ -228,6 +232,7 @@ fn handle_server_msg(
     sa_tx: &std::sync::mpsc::Sender<SecurityApprovalCommand>,
     svc_op_tx: &std::sync::mpsc::SyncSender<ServiceJob>,
     host_access_tx: &std::sync::mpsc::Sender<HostAccessStatusCommand>,
+    collab_ann_tx: &std::sync::mpsc::Sender<CollaborationAnnotationCommand>,
     token_holder: &Arc<Mutex<Option<String>>>,
     native_bridge_tx: Option<&std::sync::mpsc::Sender<NativeBridgeEvent>>,
     service_result_tx: Option<&tokio::sync::mpsc::UnboundedSender<ServiceOperationStatus>>,
@@ -298,6 +303,9 @@ fn handle_server_msg(
         }
         HostControlMessage::WhiteboardHide { connection_id } => {
             let _ = wb_cmd_tx.send(WhiteboardCommand::Hide(connection_id));
+        }
+        HostControlMessage::CollaborationAnnotationDisplay { payload } => {
+            let _ = collab_ann_tx.send(CollaborationAnnotationCommand::Display(payload));
         }
         HostControlMessage::SecurityApprovalRequest {
             req_id,
@@ -511,6 +519,7 @@ mod tests {
         let (sa_tx, _sa_rx) = std::sync::mpsc::channel::<SecurityApprovalCommand>();
         let (svc_tx, _svc_rx) = std::sync::mpsc::sync_channel::<ServiceJob>(1);
         let (status_tx, _status_rx) = std::sync::mpsc::channel();
+        let (ann_tx, _ann_rx) = std::sync::mpsc::channel();
         let token_holder = Arc::new(Mutex::new(None));
 
         handle_server_msg(
@@ -523,6 +532,7 @@ mod tests {
             &sa_tx,
             &svc_tx,
             &status_tx,
+            &ann_tx,
             &token_holder,
             None,
             None,
@@ -549,6 +559,7 @@ mod tests {
         let (sa_tx, _) = std::sync::mpsc::channel();
         let (svc_tx, _) = std::sync::mpsc::sync_channel::<ServiceJob>(1);
         let (status_tx, _) = std::sync::mpsc::channel();
+        let (ann_tx, _) = std::sync::mpsc::channel();
         let token_holder = Arc::new(Mutex::new(None));
 
         handle_server_msg(
@@ -560,6 +571,7 @@ mod tests {
             &sa_tx,
             &svc_tx,
             &status_tx,
+            &ann_tx,
             &token_holder,
             None,
             None,
@@ -574,6 +586,7 @@ mod tests {
         let (sa_tx, _) = std::sync::mpsc::channel();
         let (svc_tx, _) = std::sync::mpsc::sync_channel::<ServiceJob>(1);
         let (status_tx, status_rx) = std::sync::mpsc::channel();
+        let (ann_tx, _) = std::sync::mpsc::channel();
         let token_holder = Arc::new(Mutex::new(None));
         let snapshot = lcxbox_agent_desk_server::host_control::HostAccessSnapshot {
             epoch: "epoch-1".to_string(),
@@ -594,6 +607,7 @@ mod tests {
             &sa_tx,
             &svc_tx,
             &status_tx,
+            &ann_tx,
             &token_holder,
             None,
             None,
@@ -615,6 +629,7 @@ mod tests {
         let (sa_tx, _) = std::sync::mpsc::channel();
         let (svc_tx, _) = std::sync::mpsc::sync_channel::<ServiceJob>(1);
         let (status_tx, _) = std::sync::mpsc::channel();
+        let (ann_tx, _) = std::sync::mpsc::channel();
         let token_holder = Arc::new(Mutex::new(None));
         let (native_tx, native_rx) = std::sync::mpsc::channel();
 
@@ -629,6 +644,7 @@ mod tests {
             &sa_tx,
             &svc_tx,
             &status_tx,
+            &ann_tx,
             &token_holder,
             Some(&native_tx),
             None,
@@ -651,6 +667,7 @@ mod tests {
         let (sa_tx, _) = std::sync::mpsc::channel();
         let (svc_tx, svc_rx) = std::sync::mpsc::sync_channel::<ServiceJob>(1);
         let (status_tx, _) = std::sync::mpsc::channel();
+        let (ann_tx, _) = std::sync::mpsc::channel();
         let token_holder = Arc::new(Mutex::new(None));
 
         handle_server_msg(
@@ -665,6 +682,7 @@ mod tests {
             &sa_tx,
             &svc_tx,
             &status_tx,
+            &ann_tx,
             &token_holder,
             None,
             None,
@@ -695,6 +713,7 @@ mod tests {
         let (sa_tx, _) = std::sync::mpsc::channel();
         let (svc_tx, svc_rx) = std::sync::mpsc::sync_channel::<ServiceJob>(1);
         let (status_tx, _) = std::sync::mpsc::channel();
+        let (ann_tx, _) = std::sync::mpsc::channel();
         let token_holder = Arc::new(Mutex::new(None));
         let (result_tx, mut result_rx) = tokio::sync::mpsc::unbounded_channel();
         for id in ["first", "second"] {
@@ -710,6 +729,7 @@ mod tests {
                 &sa_tx,
                 &svc_tx,
                 &status_tx,
+                &ann_tx,
                 &token_holder,
                 None,
                 Some(&result_tx),
@@ -727,6 +747,53 @@ mod tests {
         assert!(job.result_tx.unwrap().send(rejected).is_err());
         assert!(new_rx.try_recv().is_err());
         drop(new_tx);
+    }
+
+    #[test]
+    fn handle_server_msg_routes_collaboration_annotation_away_from_whiteboard() {
+        let (ps_tx, _) = std::sync::mpsc::channel();
+        let (wb_tx, wb_rx) = std::sync::mpsc::channel();
+        let (sa_tx, _) = std::sync::mpsc::channel();
+        let (svc_tx, _) = std::sync::mpsc::sync_channel::<ServiceJob>(1);
+        let (status_tx, _) = std::sync::mpsc::channel();
+        let (ann_tx, ann_rx) = std::sync::mpsc::channel();
+        let token_holder = Arc::new(Mutex::new(None));
+        let payload =
+            desk_agent_protocol::desktop_observation::DisplayCollaborationAnnotationPayload {
+                owner_user_id: "u1".into(),
+                controller_connection_id: "c1".into(),
+                connection_epoch: "e1".into(),
+                video_source_key: "DXGI:DISPLAY1".into(),
+                display_key: "primary".into(),
+                source_generation: 2,
+                ttl_ms: 5000,
+                annotations: Vec::new(),
+                clear: true,
+            };
+
+        handle_server_msg(
+            HostControlMessage::CollaborationAnnotationDisplay {
+                payload: payload.clone(),
+            },
+            &ps_tx,
+            &wb_tx,
+            &sa_tx,
+            &svc_tx,
+            &status_tx,
+            &ann_tx,
+            &token_holder,
+            None,
+            None,
+        );
+
+        assert!(wb_rx.try_recv().is_err());
+        match ann_rx
+            .recv_timeout(std::time::Duration::from_millis(50))
+            .expect("annotation command")
+        {
+            CollaborationAnnotationCommand::Display(received) => assert_eq!(received, payload),
+            other => panic!("expected Display command, got {other:?}"),
+        }
     }
 
     #[test]

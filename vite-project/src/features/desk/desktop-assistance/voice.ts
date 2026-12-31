@@ -4,6 +4,25 @@ import { vadAssetFiles } from './vad-url';
 
 const MAX_UTTERANCE_MS = 30_000;
 const PCM_SAMPLE_RATE = 24_000;
+const PCM_HEADER_BYTES = 8;
+const BASE64_CHUNK_BYTES = 32 * 1024;
+
+function makePlaybackId(observationId: string, playGeneration: number): string {
+    const suffix = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    return `${observationId}:${playGeneration}:${suffix}`;
+}
+
+export function decodeTtsPcmFrame(buffer: ArrayBuffer): { playGeneration: bigint; pcm: ArrayBuffer } | null {
+    if (buffer.byteLength < PCM_HEADER_BYTES) return null;
+    const view = new DataView(buffer);
+    const playGeneration = view.getBigUint64(0, false);
+    return {
+        playGeneration,
+        pcm: buffer.slice(PCM_HEADER_BYTES),
+    };
+}
 
 export function encodePcm16WavBase64(samples: Float32Array, sampleRate = 16_000): string {
     const numSamples = samples.length;
@@ -34,11 +53,12 @@ export function encodePcm16WavBase64(samples: Float32Array, sampleRate = 16_000)
         offset += 2;
     }
     const bytes = new Uint8Array(buffer);
-    let binary = '';
-    for (let i = 0; i < bytes.length; i += 1) {
-        binary += String.fromCharCode(bytes[i]);
+    const parts: string[] = [];
+    for (let i = 0; i < bytes.length; i += BASE64_CHUNK_BYTES) {
+        const chunk = bytes.subarray(i, Math.min(i + BASE64_CHUNK_BYTES, bytes.length));
+        parts.push(String.fromCharCode(...chunk));
     }
-    return btoa(binary);
+    return btoa(parts.join(''));
 }
 
 /**
@@ -60,6 +80,7 @@ export class DesktopDictationController {
     async start(callbacks: {
         onSpeechRealStart: () => void;
         onSpeechCancelled?: () => void;
+        onUtteranceTimeout?: () => void;
         onUtterance: (wavBase64: string) => void;
         onError: (err: unknown) => void;
     }): Promise<void> {
@@ -110,6 +131,7 @@ export class DesktopDictationController {
                     if (this.utteranceTimer !== null) window.clearTimeout(this.utteranceTimer);
                     this.utteranceTimer = window.setTimeout(() => {
                         this.clearUtteranceTimer();
+                        if (!this.disposed) callbacks.onUtteranceTimeout?.();
                     }, MAX_UTTERANCE_MS);
                     callbacks.onSpeechRealStart();
                 },
@@ -173,10 +195,18 @@ type ScheduledPcmChunk = {
     endTime: number;
 };
 
+export type DesktopTtsPlayOptions = {
+    ticket?: string;
+    turnId?: string;
+    messageId?: string;
+    sentenceSeq?: number;
+};
+
 /**
  * Authenticated host TTS WebSocket player for 24 kHz mono 16-bit PCM chunks.
- * Defaults to immediate local stop and host cancellation on barge-in. Also
- * supports optional sample-offset pause/resume without re-requesting TTS.
+ * Supports streaming multiple `sentence_seq` values into the active `playback_id`,
+ * short-lived WS tickets, optional `turn_id` / `message_id`, and premature
+ * disconnect callbacks that clear temporary `PendingReview` state.
  */
 export class DesktopTtsPlayer {
     private ws: WebSocket | null = null;
@@ -184,8 +214,17 @@ export class DesktopTtsPlayer {
     private nextStartTime = 0;
     private activeObservationId: string | null = null;
     private activeAnswerId: string | null = null;
+    private activePlaybackId: string | null = null;
     private activePlayGeneration = 0;
+    private activeTurnId: string | null = null;
+    private activeMessageId: string | null = null;
+    private activeTicket: string | undefined = undefined;
+    private pendingSentences = new Set<number>();
+    private nextSentenceSeq = 0;
+    private synthesisFinished = false;
+    private drainedSent = false;
     private onPlayingChange?: (playing: boolean) => void;
+    private onPrematureDisconnect?: () => void;
     private sources = new Set<AudioBufferSourceNode>();
     private scheduledChunks: ScheduledPcmChunk[] = [];
     private pausedPcm: Int16Array[] = [];
@@ -194,41 +233,87 @@ export class DesktopTtsPlayer {
     private pauseTimer: number | null = null;
     private onPauseAbort?: () => void;
 
-    constructor(onPlayingChange?: (playing: boolean) => void) {
+    constructor(onPlayingChange?: (playing: boolean) => void, onPrematureDisconnect?: () => void) {
         this.onPlayingChange = onPlayingChange;
+        this.onPrematureDisconnect = onPrematureDisconnect;
     }
 
     get isPlaying(): boolean {
         return this.ctx !== null && (this.ws !== null || this.sources.size > 0 || this.paused);
     }
 
-    get currentPlayback(): { observationId: string; answerId: string; playGeneration: number } | null {
+    get currentPlayback(): { observationId: string; answerId: string; playbackId: string | null; playGeneration: number } | null {
         if (!this.activeObservationId || !this.activeAnswerId || this.activePlayGeneration <= 0) {
             return null;
         }
         return {
             observationId: this.activeObservationId,
             answerId: this.activeAnswerId,
+            playbackId: this.activePlaybackId,
             playGeneration: this.activePlayGeneration,
         };
     }
 
-    play(observationId: string, answerId: string, playGeneration: number): void {
+    play(
+        observationId: string,
+        answerId: string,
+        playGeneration: number,
+        options?: DesktopTtsPlayOptions,
+    ): void {
+        const sentenceSeq = options?.sentenceSeq ?? 0;
+        const canAppendSentence = sentenceSeq > 0
+            && this.ws !== null
+            && this.activeObservationId === observationId
+            && this.activePlayGeneration === playGeneration
+            && this.activePlaybackId !== null
+            && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING);
+        if (canAppendSentence && this.activePlaybackId) {
+            this.activeAnswerId = answerId;
+            if (options?.turnId) this.activeTurnId = options.turnId;
+            if (options?.messageId) this.activeMessageId = options.messageId;
+            this.pendingSentences.add(sentenceSeq);
+            this.nextSentenceSeq = Math.max(this.nextSentenceSeq, sentenceSeq + 1);
+            this.synthesisFinished = false;
+            const payload = JSON.stringify({
+                type: 'start',
+                observation_id: observationId,
+                answer_id: answerId,
+                playback_id: this.activePlaybackId,
+                sentence_seq: sentenceSeq,
+                play_generation: playGeneration,
+                ...(this.activeTurnId ? { turn_id: this.activeTurnId } : {}),
+                ...(this.activeMessageId ? { message_id: this.activeMessageId } : {}),
+            });
+            if (this.ws?.readyState === WebSocket.OPEN) {
+                this.ws.send(payload);
+            }
+            return;
+        }
+
         this.stop(true, true);
+        const playbackId = makePlaybackId(observationId, playGeneration);
         this.activeObservationId = observationId;
         this.activeAnswerId = answerId;
+        this.activePlaybackId = playbackId;
         this.activePlayGeneration = playGeneration;
+        this.activeTurnId = options?.turnId ?? null;
+        this.activeMessageId = options?.messageId ?? null;
+        this.activeTicket = options?.ticket;
+        this.pendingSentences = new Set([sentenceSeq]);
+        this.nextSentenceSeq = sentenceSeq + 1;
+        this.synthesisFinished = false;
+        this.drainedSent = false;
         const ctx = new AudioContext({ sampleRate: PCM_SAMPLE_RATE });
         this.ctx = ctx;
         this.nextStartTime = ctx.currentTime;
 
-        const ws = new WebSocket(buildTtsWsUrl());
+        const ws = new WebSocket(buildTtsWsUrl(this.activeTicket));
         ws.binaryType = 'arraybuffer';
         this.ws = ws;
         this.onPlayingChange?.(true);
 
         ws.onopen = () => {
-            if (this.activePlayGeneration !== playGeneration) {
+            if (this.activePlayGeneration !== playGeneration || this.activePlaybackId !== playbackId) {
                 ws.close();
                 return;
             }
@@ -237,25 +322,49 @@ export class DesktopTtsPlayer {
                     type: 'start',
                     observation_id: observationId,
                     answer_id: answerId,
+                    playback_id: playbackId,
+                    sentence_seq: sentenceSeq,
                     play_generation: playGeneration,
+                    ...(this.activeTurnId ? { turn_id: this.activeTurnId } : {}),
+                    ...(this.activeMessageId ? { message_id: this.activeMessageId } : {}),
                 }),
             );
         };
         ws.onmessage = (event) => {
-            if (this.activePlayGeneration !== playGeneration) return;
+            if (this.activePlayGeneration !== playGeneration || this.activePlaybackId !== playbackId) return;
             if (event.data instanceof ArrayBuffer) {
-                this.enqueuePcm(event.data, playGeneration);
+                const decoded = decodeTtsPcmFrame(event.data);
+                if (!decoded || decoded.playGeneration !== BigInt(playGeneration)) {
+                    return;
+                }
+                this.enqueuePcm(decoded.pcm, playGeneration);
                 return;
             }
             if (typeof event.data === 'string') {
                 try {
-                    const msg = JSON.parse(event.data) as { type?: string };
-                    if (msg.type === 'finish' || msg.type === 'error') {
-                        ws.close();
-                        this.ws = null;
-                        if (!this.paused && this.sources.size === 0) {
-                            this.onPlayingChange?.(false);
+                    const msg = JSON.parse(event.data) as {
+                        type?: string;
+                        playback_id?: string;
+                        sentence_seq?: number;
+                        play_generation?: number;
+                    };
+                    if (msg.playback_id && msg.playback_id !== playbackId) return;
+                    if (typeof msg.play_generation === 'number' && msg.play_generation !== playGeneration) return;
+                    if (msg.type === 'finish') {
+                        if (typeof msg.sentence_seq === 'number') {
+                            this.pendingSentences.delete(msg.sentence_seq);
+                        } else {
+                            this.pendingSentences.clear();
                         }
+                        if (this.pendingSentences.size === 0) {
+                            // Do NOT close the WS until local PCM drains so host
+                            // revocation frames still reach queued/paused audio.
+                            this.synthesisFinished = true;
+                            this.maybeFinishDrain(playbackId, playGeneration);
+                        }
+                    } else if (msg.type === 'revoked' || msg.type === 'error') {
+                        this.stop(false);
+                        this.onPrematureDisconnect?.();
                     }
                 } catch {
                     // Ignore malformed control frames.
@@ -264,10 +373,61 @@ export class DesktopTtsPlayer {
         };
         ws.onclose = () => {
             if (this.ws === ws) this.ws = null;
-            if (!this.paused && this.activePlayGeneration === playGeneration && this.sources.size === 0) {
+            if (this.activePlayGeneration !== playGeneration || this.activePlaybackId !== playbackId) {
+                return;
+            }
+            // Abnormal close before sending `drained` invalidates local queued
+            // and paused PCM and clears temporary PendingReview state.
+            if (!this.drainedSent) {
+                this.stop(false);
+                this.onPrematureDisconnect?.();
+                return;
+            }
+            if (!this.paused && this.sources.size === 0) {
                 this.onPlayingChange?.(false);
             }
         };
+    }
+
+    /** Append the next sentence into the current active `playback_id` stream. */
+    enqueueSentence(answerId: string, options?: Omit<DesktopTtsPlayOptions, 'sentenceSeq'>): boolean {
+        if (!this.activeObservationId || !this.activePlaybackId || this.activePlayGeneration <= 0) {
+            return false;
+        }
+        const seq = this.nextSentenceSeq;
+        this.play(this.activeObservationId, answerId, this.activePlayGeneration, {
+            ...options,
+            sentenceSeq: seq,
+        });
+        return true;
+    }
+
+    private maybeFinishDrain(playbackId: string, playGeneration: number): void {
+        if (
+            !this.synthesisFinished
+            || this.paused
+            || this.sources.size > 0
+            || this.activePlaybackId !== playbackId
+            || this.activePlayGeneration !== playGeneration
+        ) {
+            return;
+        }
+        if (!this.drainedSent && this.ws && this.ws.readyState === WebSocket.OPEN) {
+            this.drainedSent = true;
+            this.ws.send(
+                JSON.stringify({
+                    type: 'drained',
+                    playback_id: playbackId,
+                    play_generation: playGeneration,
+                }),
+            );
+            this.ws.close();
+            this.ws = null;
+        }
+        this.activeObservationId = null;
+        this.activeAnswerId = null;
+        this.activePlaybackId = null;
+        this.onPlayingChange?.(false);
     }
 
     /**
@@ -344,18 +504,26 @@ export class DesktopTtsPlayer {
         for (const pcm of chunks) {
             this.schedulePcm16(ctx, pcm, generation);
         }
-        if (chunks.length === 0 && !this.ws && this.sources.size === 0) {
-            this.onPlayingChange?.(false);
+        if (chunks.length === 0 && this.sources.size === 0 && this.activePlaybackId) {
+            this.maybeFinishDrain(this.activePlaybackId, generation);
         }
         return true;
     }
 
     stop(notifyHost: boolean, suppressCallback = false): void {
         const obsId = this.activeObservationId;
+        const playbackId = this.activePlaybackId;
         const gen = this.activePlayGeneration;
         this.activeObservationId = null;
         this.activeAnswerId = null;
+        this.activePlaybackId = null;
+        this.activeTurnId = null;
+        this.activeMessageId = null;
+        this.pendingSentences.clear();
+        this.nextSentenceSeq = 0;
         this.activePlayGeneration += 1;
+        this.synthesisFinished = false;
+        this.drainedSent = false;
         this.clearPauseTimer();
         this.paused = false;
         this.pausedPcm = [];
@@ -364,14 +532,20 @@ export class DesktopTtsPlayer {
         this.onPauseAbort = undefined;
 
         if (this.ws) {
-            if (notifyHost && this.ws.readyState === WebSocket.OPEN && gen > 0) {
-                this.ws.send(JSON.stringify({ type: 'cancel', play_generation: gen }));
+            if (notifyHost && this.ws.readyState === WebSocket.OPEN && gen > 0 && playbackId) {
+                this.ws.send(
+                    JSON.stringify({
+                        type: 'cancel',
+                        playback_id: playbackId,
+                        play_generation: gen,
+                    }),
+                );
             }
             this.ws.close();
             this.ws = null;
         }
         if (notifyHost && obsId && gen > 0) {
-            void cancelObservationTts(obsId, gen).catch(() => {});
+            void cancelObservationTts(obsId, gen, playbackId).catch(() => {});
         }
         for (const source of this.sources) {
             source.onended = null;
@@ -439,13 +613,12 @@ export class DesktopTtsPlayer {
         this.sources.add(source);
         source.onended = () => {
             this.sources.delete(source);
-            if (
-                !this.paused
-                && this.activePlayGeneration === playGeneration
-                && !this.ws
-                && this.sources.size === 0
-            ) {
-                this.onPlayingChange?.(false);
+            if (!this.paused && this.activePlayGeneration === playGeneration && this.sources.size === 0) {
+                if (this.synthesisFinished && this.activePlaybackId) {
+                    this.maybeFinishDrain(this.activePlaybackId, playGeneration);
+                } else if (!this.ws) {
+                    this.onPlayingChange?.(false);
+                }
             }
         };
         source.start(startAt);

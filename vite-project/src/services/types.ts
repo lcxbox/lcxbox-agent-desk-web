@@ -1288,6 +1288,73 @@ export type AgentUploadDto = {
     width?: number | null;
 };
 
+export const collaborationInputKindEnum = {
+    owner_new_request: "owner_new_request",
+    owner_follow_up: "owner_follow_up",
+    auto_observation_update: "auto_observation_update"
+} as const;
+
+export type CollaborationInputKindEnumKey = (typeof collaborationInputKindEnum)[keyof typeof collaborationInputKindEnum];
+
+/**
+ * @description Origin classification for one collaboration input turn.
+*/
+export type CollaborationInputKind = CollaborationInputKindEnumKey;
+
+/**
+ * @description Optional normalized permille focus rectangle drawn by the owner.
+*/
+export type DesktopAssistanceFocusRegion = {
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    height: number;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    width: number;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    x: number;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    y: number;
+};
+
+/**
+ * @description Optional collaboration metadata carried on `AiAgentAsk` when the remote-desktop\nAI Collaboration panel submits a turn into its dedicated device-bound root session.
+*/
+export type CollaborationAskContext = {
+    /**
+     * @type string,null
+    */
+    frame_ref_id?: string | null;
+    /**
+     * @description Origin classification for one collaboration input turn.
+     * @type string
+    */
+    input_kind: CollaborationInputKind;
+    /**
+     * @type integer, int64
+    */
+    mode_revision: number;
+    /**
+     * @type string
+    */
+    observation_id: string;
+    /**
+     * @type string
+    */
+    request_id: string;
+    user_focus_region?: (null | DesktopAssistanceFocusRegion);
+};
+
 /**
  * @description Short metadata for one file streamed directly to the target device\'s session directory.
 */
@@ -1391,6 +1458,7 @@ export type AiAgentAsk = {
      * @type string
     */
     client_timezone: string;
+    collaboration?: (null | CollaborationAskContext);
     /**
      * @description Stable client intent for multi-turn continuity. The server validates and\nsubject-namespaces it before using it as a persistence key.
      * @type string,null
@@ -4334,6 +4402,20 @@ export type RawInputKeyEnumKey = (typeof rawInputKeyEnum)[keyof typeof rawInputK
 */
 export type RawInputKey = RawInputKeyEnumKey;
 
+export const rawInputModifierEnum = {
+    ctrl: "ctrl",
+    alt: "alt",
+    shift: "shift",
+    meta: "meta"
+} as const;
+
+export type RawInputModifierEnumKey = (typeof rawInputModifierEnum)[keyof typeof rawInputModifierEnum];
+
+/**
+ * @description Modifier keys accepted in bounded [`RawInputStep::Hotkey`] actions.
+*/
+export type RawInputModifier = RawInputModifierEnumKey;
+
 export const rawInputStepKindEnum = {
     click: "click"
 } as const;
@@ -4341,22 +4423,46 @@ export const rawInputStepKindEnum = {
 export type RawInputStepKindEnumKey = (typeof rawInputStepKindEnum)[keyof typeof rawInputStepKindEnum];
 
 export const rawInputStepKindEnum2 = {
-    key_press: "key_press"
+    double_click: "double_click"
 } as const;
 
 export type RawInputStepKindEnum2Key = (typeof rawInputStepKindEnum2)[keyof typeof rawInputStepKindEnum2];
 
 export const rawInputStepKindEnum3 = {
-    type_text: "type_text"
+    drag: "drag"
 } as const;
 
 export type RawInputStepKindEnum3Key = (typeof rawInputStepKindEnum3)[keyof typeof rawInputStepKindEnum3];
 
 export const rawInputStepKindEnum4 = {
-    scroll: "scroll"
+    hover: "hover"
 } as const;
 
 export type RawInputStepKindEnum4Key = (typeof rawInputStepKindEnum4)[keyof typeof rawInputStepKindEnum4];
+
+export const rawInputStepKindEnum5 = {
+    hotkey: "hotkey"
+} as const;
+
+export type RawInputStepKindEnum5Key = (typeof rawInputStepKindEnum5)[keyof typeof rawInputStepKindEnum5];
+
+export const rawInputStepKindEnum6 = {
+    key_press: "key_press"
+} as const;
+
+export type RawInputStepKindEnum6Key = (typeof rawInputStepKindEnum6)[keyof typeof rawInputStepKindEnum6];
+
+export const rawInputStepKindEnum7 = {
+    type_text: "type_text"
+} as const;
+
+export type RawInputStepKindEnum7Key = (typeof rawInputStepKindEnum7)[keyof typeof rawInputStepKindEnum7];
+
+export const rawInputStepKindEnum8 = {
+    scroll: "scroll"
+} as const;
+
+export type RawInputStepKindEnum8Key = (typeof rawInputStepKindEnum8)[keyof typeof rawInputStepKindEnum8];
 
 /**
  * @description One and only one bounded raw-input fallback step. A sealed plan containing\nthis action must contain exactly one action, and completion remains\nunverified until a later semantic or screen observation proves the intended\napplication state.
@@ -4395,10 +4501,19 @@ export type RawInputStep = ({
     */
     params: {
         /**
-         * @description Closed navigation-key set for the raw-input beta. Arbitrary virtual-key\ncodes and modifier chords are deliberately absent, so this cannot become a\nhidden command launcher or macro surface.
          * @type string
         */
-        key: RawInputKey;
+        button: RawInputMouseButton;
+        /**
+         * @minLength 0
+         * @type integer, int32
+        */
+        x: number;
+        /**
+         * @minLength 0
+         * @type integer, int32
+        */
+        y: number;
     };
 } | {
     /**
@@ -4412,13 +4527,101 @@ export type RawInputStep = ({
         /**
          * @type string
         */
-        text: string;
+        button: RawInputMouseButton;
+        /**
+         * @minLength 0
+         * @type integer, int32
+        */
+        from_x: number;
+        /**
+         * @minLength 0
+         * @type integer, int32
+        */
+        from_y: number;
+        /**
+         * @minLength 0
+         * @type integer, int32
+        */
+        to_x: number;
+        /**
+         * @minLength 0
+         * @type integer, int32
+        */
+        to_y: number;
     };
 } | {
     /**
      * @type string
     */
     kind: RawInputStepKindEnum4Key;
+    /**
+     * @type object
+    */
+    params: {
+        /**
+         * @minLength 0
+         * @type integer, int32
+        */
+        x: number;
+        /**
+         * @minLength 0
+         * @type integer, int32
+        */
+        y: number;
+    };
+} | {
+    /**
+     * @type string
+    */
+    kind: RawInputStepKindEnum5Key;
+    /**
+     * @type object
+    */
+    params: {
+        /**
+         * @description Closed navigation-key set for the raw-input beta. Arbitrary virtual-key\ncodes and modifier chords are deliberately absent, so this cannot become a\nhidden command launcher or macro surface.
+         * @type string
+        */
+        key: RawInputKey;
+        /**
+         * @type array
+        */
+        modifiers: RawInputModifier[];
+    };
+} | {
+    /**
+     * @type string
+    */
+    kind: RawInputStepKindEnum6Key;
+    /**
+     * @type object
+    */
+    params: {
+        /**
+         * @description Closed navigation-key set for the raw-input beta. Arbitrary virtual-key\ncodes and modifier chords are deliberately absent, so this cannot become a\nhidden command launcher or macro surface.
+         * @type string
+        */
+        key: RawInputKey;
+    };
+} | {
+    /**
+     * @type string
+    */
+    kind: RawInputStepKindEnum7Key;
+    /**
+     * @type object
+    */
+    params: {
+        /**
+         * @type string
+        */
+        text: string;
+    };
+} | {
+    /**
+     * @type string
+    */
+    kind: RawInputStepKindEnum8Key;
     /**
      * @type object
     */
@@ -7521,6 +7724,10 @@ export type CancelDesktopAssistanceTtsRequest = {
      * @type integer, int64
     */
     play_generation: number;
+    /**
+     * @type string,null
+    */
+    playback_id?: string | null;
 };
 
 export type CancelDesktopAssistanceTtsResponse = {
@@ -7611,6 +7818,18 @@ export type CatalogEntry = {
     */
     scope: string;
 };
+
+export const collaborationExecutionScopeEnum = {
+    executable: "executable",
+    explain_only: "explain_only"
+} as const;
+
+export type CollaborationExecutionScopeEnumKey = (typeof collaborationExecutionScopeEnum)[keyof typeof collaborationExecutionScopeEnum];
+
+/**
+ * @description Host-enforced execution scope for a collaboration root conversation.
+*/
+export type CollaborationExecutionScope = CollaborationExecutionScopeEnumKey;
 
 /**
  * @description Persisted edge collection policy, read live by the remote read gate\n(`agent_adapter::remote_read`) at collection time.
@@ -7725,6 +7944,10 @@ export type ComputerUseCommunicationPolicyUpdate = {
 */
 export type ComputerUseSwitches = {
     /**
+     * @type boolean | undefined
+    */
+    desktop_unattended_enabled?: boolean;
+    /**
      * @type boolean
     */
     enabled: boolean;
@@ -7745,6 +7968,10 @@ export type ComputerUseSwitches = {
     */
     office_semantic: boolean;
     /**
+     * @type boolean | undefined
+    */
+    output_input_unattended_enabled?: boolean;
+    /**
      * @description `windows`, `macos` or `linux`: which switches take effect here.
      * @type string
     */
@@ -7761,6 +7988,10 @@ export type ComputerUseSwitches = {
 };
 
 export type ComputerUseSwitchesUpdate = {
+    /**
+     * @type boolean,null
+    */
+    desktop_unattended_enabled?: boolean | null;
     /**
      * @type boolean
     */
@@ -7786,6 +8017,10 @@ export type ComputerUseSwitchesUpdate = {
      * @type boolean
     */
     office_semantic: boolean;
+    /**
+     * @type boolean,null
+    */
+    output_input_unattended_enabled?: boolean | null;
     /**
      * @type boolean
     */
@@ -8828,58 +9063,6 @@ export type DeskSettings = {
     x264_encoder?: (null | X264EncoderSettings);
 };
 
-export const desktopAssistanceAnnotationKindEnum = {
-    box: "box",
-    point: "point"
-} as const;
-
-export type DesktopAssistanceAnnotationKindEnumKey = (typeof desktopAssistanceAnnotationKindEnum)[keyof typeof desktopAssistanceAnnotationKindEnum];
-
-export type DesktopAssistanceAnnotationKind = DesktopAssistanceAnnotationKindEnumKey;
-
-export type DesktopAssistanceAnnotation = {
-    /**
-     * @minLength 0
-     * @type integer, int32
-    */
-    height: number;
-    /**
-     * @description Deterministic per-round identifier derived from `order` (e.g. `\"a1\"`).
-     * @type string
-    */
-    id: string;
-    /**
-     * @type string
-    */
-    kind: DesktopAssistanceAnnotationKind;
-    /**
-     * @type string
-    */
-    label: string;
-    /**
-     * @description Display order in `1..=8`.
-     * @minLength 0
-     * @type integer, int32
-    */
-    order: number;
-    /**
-     * @minLength 0
-     * @type integer, int32
-    */
-    width: number;
-    /**
-     * @description Normalized permille coordinates in `0..=1000`.
-     * @minLength 0
-     * @type integer, int32
-    */
-    x: number;
-    /**
-     * @minLength 0
-     * @type integer, int32
-    */
-    y: number;
-};
-
 export type DesktopAssistanceAsrRequest = {
     /**
      * @type string,null
@@ -8890,6 +9073,14 @@ export type DesktopAssistanceAsrRequest = {
     */
     observation_id?: string | null;
     /**
+     * @type integer,null, int64
+    */
+    utterance_end_ms?: number | null;
+    /**
+     * @type integer,null, int64
+    */
+    utterance_start_ms?: number | null;
+    /**
      * @type string
     */
     wav_base64: string;
@@ -8897,9 +9088,9 @@ export type DesktopAssistanceAsrRequest = {
 
 export type DesktopAssistanceCapabilities = {
     /**
-     * @type boolean | undefined
+     * @type boolean
     */
-    annotations_supported?: boolean;
+    annotations_supported: boolean;
     /**
      * @type boolean
     */
@@ -8953,26 +9144,6 @@ export type DesktopAssistanceCapabilities = {
      * @type boolean
     */
     vision_available: boolean;
-};
-
-export type DesktopAssistanceHandoffProposal = {
-    /**
-     * @minLength 0
-     * @type integer,null, int32
-    */
-    annotation_order?: number | null;
-    /**
-     * @type string
-    */
-    instruction: string;
-    /**
-     * @type string
-    */
-    summary: string;
-    /**
-     * @type string,null
-    */
-    target_hint?: string | null;
 };
 
 export const desktopAssistanceModeEnum = {
@@ -9044,16 +9215,6 @@ export type DesktopAssistanceSessionView = {
     */
     video_source_key?: string | null;
 };
-
-export const desktopAssistanceTriggerEnum = {
-    initial: "initial",
-    change: "change",
-    follow_up: "follow_up"
-} as const;
-
-export type DesktopAssistanceTriggerEnumKey = (typeof desktopAssistanceTriggerEnum)[keyof typeof desktopAssistanceTriggerEnum];
-
-export type DesktopAssistanceTrigger = DesktopAssistanceTriggerEnumKey;
 
 export type DesktopAssistanceUtteranceResponse = {
     /**
@@ -9505,6 +9666,47 @@ export type EncoderInputSupport = ({
     */
     Known: EncoderInputLimits;
 } | EncoderInputSupportEnumKey);
+
+/**
+ * @description Short-lived reference to an uploaded collaboration frame; raw image bytes\nnever persist inside session JSON or main-request queue rows.
+*/
+export type EphemeralCollaborationFrameRef = {
+    /**
+     * @type integer, int64
+    */
+    expires_at_unix_ms: number;
+    /**
+     * @type string
+    */
+    frame_ref_id: string;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    frame_seq: number;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    height: number;
+    /**
+     * @type string
+    */
+    observation_id: string;
+    /**
+     * @type string
+    */
+    request_id: string;
+    /**
+     * @type string,null
+    */
+    video_source_key?: string | null;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    width: number;
+};
 
 /**
  * @description Result of revoking the current user\'s sandbox labels.
@@ -11134,6 +11336,69 @@ export type HostFlagsPatch = {
     x264_encoder_quality?: number | null;
 };
 
+export type InitCollaborationSessionRequest = {
+    approval_mode?: (null | AgentApprovalMode);
+    /**
+     * @type string,null
+    */
+    client_conversation_id?: string | null;
+    /**
+     * @type string,null
+    */
+    confirmed_no_review_id?: string | null;
+    /**
+     * @type string
+    */
+    connection_epoch: string;
+    /**
+     * @type string
+    */
+    controller_connection_id: string;
+    /**
+     * @type string
+    */
+    device_id: string;
+    /**
+     * @description Host-enforced execution scope for a collaboration root conversation.
+     * @type string
+    */
+    execution_scope: CollaborationExecutionScope;
+};
+
+export type InitCollaborationSessionResponse = {
+    /**
+     * @type string
+    */
+    device_id: string;
+    /**
+     * @description Host-enforced execution scope for a collaboration root conversation.
+     * @type string
+    */
+    execution_scope: CollaborationExecutionScope;
+    /**
+     * @type integer, int64
+    */
+    mode_revision: number;
+    /**
+     * @type string,null
+    */
+    observation_id?: string | null;
+    /**
+     * @type string
+    */
+    root_conversation_id: string;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    source_generation: number;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    start_generation: number;
+};
+
 export type InitParams = {
     /**
      * @type string,null
@@ -11446,6 +11711,50 @@ export type IssueConnectionsUpdate = {
      * @type integer, int64
     */
     expected_revision: number;
+};
+
+export type IssueDesktopAssistanceTtsTicketRequest = {
+    /**
+     * @type string
+    */
+    message_id: string;
+    /**
+     * @type string
+    */
+    observation_id: string;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    play_generation: number;
+    /**
+     * @type string
+    */
+    root_conversation_id: string;
+    /**
+     * @type string
+    */
+    turn_id: string;
+};
+
+export type IssueDesktopAssistanceTtsTicketResponse = {
+    /**
+     * @type integer, int64
+    */
+    expires_at_unix_ms: number;
+    /**
+     * @type string
+    */
+    observation_id: string;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    play_generation: number;
+    /**
+     * @type string
+    */
+    ticket: string;
 };
 
 export type IssueSubscriptionAccount = {
@@ -17248,6 +17557,10 @@ export type RestResponseComputerUseSwitches = {
     */
     data?: {
         /**
+         * @type boolean | undefined
+        */
+        desktop_unattended_enabled?: boolean;
+        /**
          * @type boolean
         */
         enabled: boolean;
@@ -17267,6 +17580,10 @@ export type RestResponseComputerUseSwitches = {
          * @type boolean
         */
         office_semantic: boolean;
+        /**
+         * @type boolean | undefined
+        */
+        output_input_unattended_enabled?: boolean;
         /**
          * @description `windows`, `macos` or `linux`: which switches take effect here.
          * @type string
@@ -17566,9 +17883,9 @@ export type RestResponseDesktopAssistanceCapabilities = {
     */
     data?: {
         /**
-         * @type boolean | undefined
+         * @type boolean
         */
-        annotations_supported?: boolean;
+        annotations_supported: boolean;
         /**
          * @type boolean
         */
@@ -18326,6 +18643,57 @@ export type RestResponseHostFlags = {
     success: boolean;
 };
 
+export type RestResponseInitCollaborationSessionResponse = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type string
+        */
+        device_id: string;
+        /**
+         * @description Host-enforced execution scope for a collaboration root conversation.
+         * @type string
+        */
+        execution_scope: CollaborationExecutionScope;
+        /**
+         * @type integer, int64
+        */
+        mode_revision: number;
+        /**
+         * @type string,null
+        */
+        observation_id?: string | null;
+        /**
+         * @type string
+        */
+        root_conversation_id: string;
+        /**
+         * @minLength 0
+         * @type integer, int64
+        */
+        source_generation: number;
+        /**
+         * @minLength 0
+         * @type integer, int64
+        */
+        start_generation: number;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
 export type RestResponseInitRequirementsDto = {
     /**
      * @type integer, int32
@@ -18430,6 +18798,43 @@ export type RestResponseIssueConnectionsPublic = {
          * @type integer, int64
         */
         revision: number;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
+export type RestResponseIssueDesktopAssistanceTtsTicketResponse = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type integer, int64
+        */
+        expires_at_unix_ms: number;
+        /**
+         * @type string
+        */
+        observation_id: string;
+        /**
+         * @minLength 0
+         * @type integer, int64
+        */
+        play_generation: number;
+        /**
+         * @type string
+        */
+        ticket: string;
     };
     /**
      * @type string,null
@@ -20975,42 +21380,33 @@ export type RestResponseSubmitDesktopAssistanceFrameResponse = {
     */
     data?: {
         /**
-         * @type array | undefined
-        */
-        annotations?: DesktopAssistanceAnnotation[];
-        /**
-         * @type string
-        */
-        answer_id: string;
-        /**
-         * @type string
-        */
-        answer_text: string;
-        /**
          * @type boolean
         */
         completed: boolean;
+        execution_scope?: (null | CollaborationExecutionScope);
         /**
-         * @minLength 0
-         * @type integer | undefined, int32
+         * @type integer,null, int64
         */
-        frame_height?: number;
+        expires_at_unix_ms?: number | null;
         /**
-         * @minLength 0
-         * @type integer | undefined, int64
+         * @description Short-lived reference to an uploaded collaboration frame; raw image bytes\nnever persist inside session JSON or main-request queue rows.
+         * @type object
         */
-        frame_seq?: number;
+        frame_ref: EphemeralCollaborationFrameRef;
         /**
-         * @minLength 0
-         * @type integer | undefined, int32
+         * @description Origin classification for one collaboration input turn.
+         * @type string
         */
-        frame_width?: number;
-        handoff_proposal?: (null | DesktopAssistanceHandoffProposal);
+        input_kind: CollaborationInputKind;
         /**
          * @minLength 0
          * @type integer, int64
         */
         input_version: number;
+        /**
+         * @type integer,null, int64
+        */
+        mode_revision?: number | null;
         /**
          * @type string
         */
@@ -21026,13 +21422,17 @@ export type RestResponseSubmitDesktopAssistanceFrameResponse = {
         */
         remaining_images: number;
         /**
-         * @type boolean
+         * @type string
         */
-        tts_available: boolean;
+        request_id: string;
         /**
          * @type string,null
         */
-        video_source_key?: string | null;
+        root_conversation_id?: string | null;
+        /**
+         * @type boolean
+        */
+        tts_available: boolean;
     };
     /**
      * @type string,null
@@ -21591,6 +21991,39 @@ export type RestResponseTurnView = {
          * @type integer, int32
         */
         relay_min_port: number;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
+export type RestResponseUpdateCollaborationScopeResponse = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @description Host-enforced execution scope for a collaboration root conversation.
+         * @type string
+        */
+        execution_scope: CollaborationExecutionScope;
+        /**
+         * @type integer, int64
+        */
+        mode_revision: number;
+        /**
+         * @type string
+        */
+        root_conversation_id: string;
     };
     /**
      * @type string,null
@@ -24377,100 +24810,48 @@ export type SubAgentPolicy = {
     schemaVersion: number;
 };
 
-export type SubmitDesktopAssistanceFrameRequest = {
+export type SubmitDesktopAssistanceFrameMultipartSchema = {
     /**
+     * @description Raw JPEG bytes (`image/jpeg`, <= 400_000 bytes).
+     * @type array
+    */
+    image: Blob[];
+    /**
+     * @description JSON-serialized `SubmitDesktopAssistanceFrameRequest`.
      * @type string
     */
-    connection_epoch: string;
-    /**
-     * @type string
-    */
-    controller_connection_id: string;
-    /**
-     * @minLength 0
-     * @type integer, int64
-    */
-    frame_seq: number;
-    /**
-     * @minLength 0
-     * @type integer, int32
-    */
-    height: number;
-    /**
-     * @description Raw JPEG bytes encoded as standard base64 (no `data:` prefix required, though stripped if present).
-     * @type string
-    */
-    image_base64_jpeg: string;
-    /**
-     * @type boolean | undefined
-    */
-    include_annotations?: boolean;
-    /**
-     * @minLength 0
-     * @type integer, int64
-    */
-    input_version: number;
-    /**
-     * @type string
-    */
-    observation_id: string;
-    /**
-     * @type string,null
-    */
-    prompt_override?: string | null;
-    /**
-     * @type string
-    */
-    trigger: DesktopAssistanceTrigger;
-    /**
-     * @type string,null
-    */
-    utterance_id?: string | null;
-    /**
-     * @minLength 0
-     * @type integer, int32
-    */
-    width: number;
+    meta: string;
 };
 
 export type SubmitDesktopAssistanceFrameResponse = {
     /**
-     * @type array | undefined
-    */
-    annotations?: DesktopAssistanceAnnotation[];
-    /**
-     * @type string
-    */
-    answer_id: string;
-    /**
-     * @type string
-    */
-    answer_text: string;
-    /**
      * @type boolean
     */
     completed: boolean;
+    execution_scope?: (null | CollaborationExecutionScope);
     /**
-     * @minLength 0
-     * @type integer | undefined, int32
+     * @type integer,null, int64
     */
-    frame_height?: number;
+    expires_at_unix_ms?: number | null;
     /**
-     * @minLength 0
-     * @type integer | undefined, int64
+     * @description Short-lived reference to an uploaded collaboration frame; raw image bytes\nnever persist inside session JSON or main-request queue rows.
+     * @type object
     */
-    frame_seq?: number;
+    frame_ref: EphemeralCollaborationFrameRef;
     /**
-     * @minLength 0
-     * @type integer | undefined, int32
+     * @description Origin classification for one collaboration input turn.
+     * @type string
     */
-    frame_width?: number;
-    handoff_proposal?: (null | DesktopAssistanceHandoffProposal);
+    input_kind: CollaborationInputKind;
     /**
      * @minLength 0
      * @type integer, int64
     */
     input_version: number;
+    /**
+     * @type integer,null, int64
+    */
+    mode_revision?: number | null;
     /**
      * @type string
     */
@@ -24486,13 +24867,17 @@ export type SubmitDesktopAssistanceFrameResponse = {
     */
     remaining_images: number;
     /**
-     * @type boolean
+     * @type string
     */
-    tts_available: boolean;
+    request_id: string;
     /**
      * @type string,null
     */
-    video_source_key?: string | null;
+    root_conversation_id?: string | null;
+    /**
+     * @type boolean
+    */
+    tts_available: boolean;
 };
 
 export type SupportSessionStatus = {
@@ -25078,6 +25463,47 @@ export type UpdateAutomationPolicy = {
      * @type integer, int32
     */
     maxAutoTurnsPerChain: number;
+};
+
+export type UpdateCollaborationScopeRequest = {
+    approval_mode?: (null | AgentApprovalMode);
+    /**
+     * @type string,null
+    */
+    confirmed_no_review_id?: string | null;
+    /**
+     * @type string
+    */
+    device_id: string;
+    /**
+     * @description Host-enforced execution scope for a collaboration root conversation.
+     * @type string
+    */
+    execution_scope: CollaborationExecutionScope;
+    /**
+     * @type integer, int64
+    */
+    expected_mode_revision: number;
+    /**
+     * @type string
+    */
+    root_conversation_id: string;
+};
+
+export type UpdateCollaborationScopeResponse = {
+    /**
+     * @description Host-enforced execution scope for a collaboration root conversation.
+     * @type string
+    */
+    execution_scope: CollaborationExecutionScope;
+    /**
+     * @type integer, int64
+    */
+    mode_revision: number;
+    /**
+     * @type string
+    */
+    root_conversation_id: string;
 };
 
 export type UpdateContextManagementRequest = {
@@ -27249,7 +27675,7 @@ export type GetDesktopAssistanceCapabilitiesQuery = {
 
 export type SubmitDesktopAssistanceFrame200 = RestResponseSubmitDesktopAssistanceFrameResponse;
 
-export type SubmitDesktopAssistanceFrameMutationRequest = SubmitDesktopAssistanceFrameRequest;
+export type SubmitDesktopAssistanceFrameMutationRequest = SubmitDesktopAssistanceFrameMultipartSchema;
 
 export type SubmitDesktopAssistanceFrameMutationResponse = SubmitDesktopAssistanceFrame200;
 
@@ -27268,6 +27694,30 @@ export type RenewDesktopAssistanceMutationResponse = RenewDesktopAssistance200;
 export type RenewDesktopAssistanceMutation = {
     Response: RenewDesktopAssistance200;
     Request: RenewDesktopAssistanceMutationRequest;
+    Errors: any;
+};
+
+export type InitCollaborationSession200 = RestResponseInitCollaborationSessionResponse;
+
+export type InitCollaborationSessionMutationRequest = InitCollaborationSessionRequest;
+
+export type InitCollaborationSessionMutationResponse = InitCollaborationSession200;
+
+export type InitCollaborationSessionMutation = {
+    Response: InitCollaborationSession200;
+    Request: InitCollaborationSessionMutationRequest;
+    Errors: any;
+};
+
+export type UpdateCollaborationScope200 = RestResponseUpdateCollaborationScopeResponse;
+
+export type UpdateCollaborationScopeMutationRequest = UpdateCollaborationScopeRequest;
+
+export type UpdateCollaborationScopeMutationResponse = UpdateCollaborationScope200;
+
+export type UpdateCollaborationScopeMutation = {
+    Response: UpdateCollaborationScope200;
+    Request: UpdateCollaborationScopeMutationRequest;
     Errors: any;
 };
 
@@ -27307,6 +27757,26 @@ export type CancelDesktopAssistanceTtsMutation = {
     Errors: any;
 };
 
+export type IssueDesktopAssistanceTtsTicket200 = RestResponseIssueDesktopAssistanceTtsTicketResponse;
+
+export type IssueDesktopAssistanceTtsTicketMutationRequest = IssueDesktopAssistanceTtsTicketRequest;
+
+export type IssueDesktopAssistanceTtsTicketMutationResponse = IssueDesktopAssistanceTtsTicket200;
+
+export type IssueDesktopAssistanceTtsTicketMutation = {
+    Response: IssueDesktopAssistanceTtsTicket200;
+    Request: IssueDesktopAssistanceTtsTicketMutationRequest;
+    Errors: any;
+};
+
+export type DesktopAssistanceTtsWsQueryParams = {
+    /**
+     * @description Optional single-use WS ticket
+     * @type string | undefined
+    */
+    ticket?: string;
+};
+
 /**
  * @description WebSocket 24 kHz mono PCM stream
 */
@@ -27316,6 +27786,7 @@ export type DesktopAssistanceTtsWsQueryResponse = any;
 
 export type DesktopAssistanceTtsWsQuery = {
     Response: any;
+    QueryParams: DesktopAssistanceTtsWsQueryParams;
     Errors: any;
 };
 

@@ -59,6 +59,7 @@ async fn publication_gateway_keeps_the_exact_original_issue_proof() {
         permission_resume: false,
         completed_compression_receipt: std::cell::RefCell::new(None),
         model_call_ordinal: std::sync::atomic::AtomicU64::new(0),
+        collaboration: None,
     };
     use desk_diagnose_core::{
         external_tools::{IssueAccess, IssueTarget},
@@ -351,6 +352,7 @@ async fn the_model_entry_rewrites_a_reused_call_id() {
         permission_resume: false,
         completed_compression_receipt: std::cell::RefCell::new(None),
         model_call_ordinal: std::sync::atomic::AtomicU64::new(0),
+        collaboration: None,
     };
     let mut request = desk_diagnose_core::seam::ModelRequest::text_only(
         vec![
@@ -581,6 +583,7 @@ async fn host_model_egress_policy_history_recall_exports_current_and_filters_cro
         permission_resume: false,
         completed_compression_receipt: std::cell::RefCell::new(None),
         model_call_ordinal: std::sync::atomic::AtomicU64::new(0),
+        collaboration: None,
     };
     let policy = model.model_egress_policy().unwrap().unwrap();
     let registry = desk_diagnose_core::ai_agent::ai_agent_provider_registry();

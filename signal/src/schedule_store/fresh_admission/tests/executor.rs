@@ -140,6 +140,8 @@ async fn exercise(model_budget: u64) {
                 interactive_session_incarnation: "fresh-worker".into(),
                 local_ceiling_revision: 1,
                 unattended_command_execution: false,
+                unattended_desktop_actions: false,
+                unattended_output_input: false,
                 capabilities: vec![],
                 context_references: vec![],
             },

@@ -866,7 +866,7 @@ async fn recovery_reads_only_the_turns_actions_of_a_long_conversation() {
             tool_call_id: Set(format!("earlier-call-{index}")),
             actor_id: Set("1".into()),
             target_device_id: Set("device-1".into()),
-            status: Set("done".into()),
+            status: Set(crate::capability_grant_store::CAPABILITY_WORK_SUCCEEDED.into()),
             attempt: Set(1),
             draft_hash: Set("hash".into()),
             policy_revision: Set(1),

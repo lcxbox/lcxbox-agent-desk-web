@@ -153,6 +153,7 @@ pub(super) fn permission_request(
     id: &str,
     created_at: &str,
     now: u64,
+    allow_exact_desktop_action: bool,
 ) -> Result<PermissionRequest, AgentError> {
     let invalid = || {
         crate::subagent::invalid(
@@ -162,12 +163,13 @@ pub(super) fn permission_request(
     let target = device.read_target.as_ref().ok_or_else(invalid)?;
     let original_input: serde_json::Value =
         serde_json::from_str(&call.arguments_json).map_err(|_| invalid())?;
-    let mut request = build_permission_request(
+    let mut request = crate::permission_tools::build_permission_request_with_exact_desktop(
         call,
         registry,
         id.into(),
         session.input_revision,
         created_at.into(),
+        allow_exact_desktop_action,
     )?;
     crate::application_ui::bind_observed_request(
         &mut request,
@@ -175,7 +177,17 @@ pub(super) fn permission_request(
         &session.ui_references,
         &target.device_id,
     )?;
-    crate::permission_tools::include_desktop_action_reads(&mut request, registry)?;
+    let skip_bundled_reads = allow_exact_desktop_action
+        && request.items.len() == 1
+        && crate::agent_approval_mode::is_unattended_desktop_tool(&request.items[0].tool_name)
+        && crate::application_ui::from_canonical(
+            &request.items[0].tool_name,
+            request.items[0].canonical_input_json.as_deref(),
+        )
+        .is_none();
+    if !skip_bundled_reads {
+        crate::permission_tools::include_desktop_action_reads(&mut request, registry)?;
+    }
     for (index, item) in request.items.iter_mut().enumerate() {
         let descriptor = registry
             .capability_for_tool(&item.tool_name)

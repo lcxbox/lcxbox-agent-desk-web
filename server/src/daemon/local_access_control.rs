@@ -1,5 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,9 +19,23 @@ const MAX_CACHED_RESULTS: usize = 128;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HostAccessControlAction {
-    DisconnectConnection { connection_id: String },
+    DisconnectConnection {
+        connection_id: String,
+    },
     LockAll,
-    Unlock { expected_version: u64 },
+    Unlock {
+        expected_version: u64,
+    },
+    /// Unprivileged local control: pause collaboration AI without locking the
+    /// device or overwriting stored policy.
+    PauseAi,
+    /// Unprivileged local control: resume collaboration AI on a fresh
+    /// generation (never revives cancelled/paused work).
+    ResumeAi,
+    /// Unprivileged local control: trigger atomic emergency stop across
+    /// collaboration-associated foreground input, background input, and
+    /// cancellable commands.
+    EmergencyStopAi,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +89,9 @@ pub enum HostAccessControlOutcome {
     AlreadyDisconnected { connection_id: String },
     Locked { status: HostRemoteAccessStatus },
     Unlocked { status: HostRemoteAccessStatus },
+    AiPaused { pause_generation: u64 },
+    AiResumed { pause_generation: u64 },
+    AiEmergencyStopped { estop_generation: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,9 +219,58 @@ struct ResultCache {
     order: VecDeque<String>,
 }
 
+/// Local unprivileged AI pause/resume/e-stop state, kept strictly separate
+/// from `RemoteAccessCoordinator` device lock state and stored policy.
+#[derive(Default)]
+pub struct LocalAiControlState {
+    paused: AtomicBool,
+    pause_generation: AtomicU64,
+    emergency_stopped: AtomicBool,
+    estop_generation: AtomicU64,
+}
+
+impl LocalAiControlState {
+    #[must_use]
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Acquire)
+    }
+
+    #[must_use]
+    pub fn pause_generation(&self) -> u64 {
+        self.pause_generation.load(Ordering::Acquire)
+    }
+
+    #[must_use]
+    pub fn is_emergency_stopped(&self) -> bool {
+        self.emergency_stopped.load(Ordering::Acquire)
+    }
+
+    #[must_use]
+    pub fn estop_generation(&self) -> u64 {
+        self.estop_generation.load(Ordering::Acquire)
+    }
+
+    pub fn pause(&self) -> u64 {
+        self.paused.store(true, Ordering::SeqCst);
+        self.pause_generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    pub fn resume(&self) -> u64 {
+        let generation = self.pause_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.paused.store(false, Ordering::SeqCst);
+        generation
+    }
+
+    pub fn trigger_emergency_stop(&self) -> u64 {
+        self.emergency_stopped.store(true, Ordering::SeqCst);
+        self.estop_generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+}
+
 pub struct LocalAccessControlService {
     coordinator: Arc<RemoteAccessCoordinator>,
     authenticator: Arc<dyn LocalUserAuthenticator>,
+    ai_control: Arc<LocalAiControlState>,
     challenge_ttl: Duration,
     challenges: Mutex<ChallengeCache>,
     results: Mutex<ResultCache>,
@@ -218,6 +285,11 @@ impl LocalAccessControlService {
         Self::with_challenge_ttl(coordinator, authenticator, DEFAULT_CHALLENGE_TTL)
     }
 
+    #[must_use]
+    pub fn ai_control(&self) -> Arc<LocalAiControlState> {
+        Arc::clone(&self.ai_control)
+    }
+
     fn with_challenge_ttl(
         coordinator: Arc<RemoteAccessCoordinator>,
         authenticator: Arc<dyn LocalUserAuthenticator>,
@@ -226,6 +298,7 @@ impl LocalAccessControlService {
         Self {
             coordinator,
             authenticator,
+            ai_control: Arc::new(LocalAiControlState::default()),
             challenge_ttl,
             challenges: Mutex::new(ChallengeCache::default()),
             results: Mutex::new(ResultCache::default()),
@@ -300,6 +373,32 @@ impl LocalAccessControlService {
     ) -> Result<LocalAccessControlResult> {
         if !peer.has_protected_executable() {
             bail!("local access control requires a client from the protected installation");
+        }
+        // Atomic emergency stop and pause MUST flip their flags before
+        // awaiting the service execution mutex (H6).
+        match request.action {
+            HostAccessControlAction::EmergencyStopAi => {
+                let estop_generation = self.ai_control.trigger_emergency_stop();
+                return Ok(LocalAccessControlResult {
+                    request_id: request.request_id,
+                    outcome: HostAccessControlOutcome::AiEmergencyStopped { estop_generation },
+                });
+            }
+            HostAccessControlAction::PauseAi => {
+                let pause_generation = self.ai_control.pause();
+                return Ok(LocalAccessControlResult {
+                    request_id: request.request_id,
+                    outcome: HostAccessControlOutcome::AiPaused { pause_generation },
+                });
+            }
+            HostAccessControlAction::ResumeAi => {
+                let pause_generation = self.ai_control.resume();
+                return Ok(LocalAccessControlResult {
+                    request_id: request.request_id,
+                    outcome: HostAccessControlOutcome::AiResumed { pause_generation },
+                });
+            }
+            _ => {}
         }
         let _execution = self.execution.lock().await;
         let expected_version = match request.action {
@@ -385,6 +484,11 @@ impl LocalAccessControlService {
                 HostAccessControlOutcome::Unlocked {
                     status: HostRemoteAccessStatus::from(&state),
                 }
+            }
+            HostAccessControlAction::PauseAi
+            | HostAccessControlAction::ResumeAi
+            | HostAccessControlAction::EmergencyStopAi => {
+                unreachable!("handled atomically before acquiring execution mutex")
             }
         };
 
@@ -710,5 +814,77 @@ mod tests {
             auth_proof: Some(proof(&challenge, b"valid")),
         };
         assert!(service.execute(&peer(), request).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn unprivileged_ai_pause_resume_and_estop_do_not_touch_device_lock() {
+        let (_temp, coordinator, service) = service(Duration::from_secs(10));
+        let unprivileged = VerifiedLocalPeer::from_native_transport(
+            42,
+            "user-1".into(),
+            PathBuf::from("/usr/bin/desk"),
+            false,
+            true,
+        );
+
+        let paused = service
+            .execute(
+                &unprivileged,
+                LocalAccessControlRequest {
+                    request_id: "pause-1".into(),
+                    action: HostAccessControlAction::PauseAi,
+                    auth_proof: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            paused.outcome,
+            HostAccessControlOutcome::AiPaused {
+                pause_generation: 1
+            }
+        ));
+        assert!(service.ai_control().is_paused());
+        assert!(!coordinator.snapshot().is_locked());
+
+        let resumed = service
+            .execute(
+                &unprivileged,
+                LocalAccessControlRequest {
+                    request_id: "resume-1".into(),
+                    action: HostAccessControlAction::ResumeAi,
+                    auth_proof: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            resumed.outcome,
+            HostAccessControlOutcome::AiResumed {
+                pause_generation: 2
+            }
+        ));
+        assert!(!service.ai_control().is_paused());
+        assert!(!coordinator.snapshot().is_locked());
+
+        let stopped = service
+            .execute(
+                &unprivileged,
+                LocalAccessControlRequest {
+                    request_id: "estop-1".into(),
+                    action: HostAccessControlAction::EmergencyStopAi,
+                    auth_proof: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            stopped.outcome,
+            HostAccessControlOutcome::AiEmergencyStopped {
+                estop_generation: 1
+            }
+        ));
+        assert!(service.ai_control().is_emergency_stopped());
+        assert!(!coordinator.snapshot().is_locked());
     }
 }

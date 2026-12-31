@@ -174,6 +174,8 @@ async fn browser_wire_case_inner() {
                 interactive_session_incarnation: "desktop-1".into(),
                 local_ceiling_revision: 1,
                 unattended_command_execution: false,
+                unattended_desktop_actions: false,
+                unattended_output_input: false,
                 capabilities: [
                     Capability::BrowserObserve,
                     Capability::BrowserNavigateConfirmed,

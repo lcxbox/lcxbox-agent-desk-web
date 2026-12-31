@@ -10,6 +10,11 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { queryComputerUseSwitches, updateComputerUseSwitches } from '@/services/clients';
 import type { ComputerUseSwitches } from '@/services/types';
 
+type ComputerUseSwitchesExtended = ComputerUseSwitches & {
+    desktop_unattended_enabled?: boolean;
+    output_input_unattended_enabled?: boolean;
+};
+
 type Flag = 'observe' | 'office_semantic' | 'iwork_semantic' | 'generic_semantic_ui' | 'raw_input_fallback';
 
 // Switches that take effect only on one platform are shown only there.
@@ -23,8 +28,8 @@ const capabilities: ReadonlyArray<{ flag: Flag; platforms?: readonly string[] }>
 
 export function ComputerUseSwitchesSettings() {
     const { t } = useTranslation();
-    const [switches, setSwitches] = useState<ComputerUseSwitches | null>(null);
-    const [saved, setSaved] = useState<ComputerUseSwitches | null>(null);
+    const [switches, setSwitches] = useState<ComputerUseSwitchesExtended | null>(null);
+    const [saved, setSaved] = useState<ComputerUseSwitchesExtended | null>(null);
     useSettingsDraft(!!switches && JSON.stringify(switches) !== JSON.stringify(saved));
     const [busy, setBusy] = useState(false);
     const [status, setStatus] = useState<'saved' | 'failed' | null>(null);
@@ -51,12 +56,14 @@ export function ComputerUseSwitchesSettings() {
                     iwork_semantic: switches.iwork_semantic,
                     generic_semantic_ui: switches.generic_semantic_ui,
                     raw_input_fallback: switches.raw_input_fallback,
-                })
+                    desktop_unattended_enabled: switches.desktop_unattended_enabled ?? false,
+                    output_input_unattended_enabled: switches.output_input_unattended_enabled ?? false,
+                } as Parameters<typeof updateComputerUseSwitches>[0])
                 : await queryComputerUseSwitches();
             if (!response.data) throw new Error('Missing local Computer Use switches');
             if (generation.current !== current) return;
-            setSaved(response.data);
-            setSwitches(response.data);
+            setSaved(response.data as ComputerUseSwitchesExtended);
+            setSwitches(response.data as ComputerUseSwitchesExtended);
             setStatus(save ? 'saved' : null);
         } catch {
             if (generation.current !== current) return;
@@ -112,6 +119,49 @@ export function ComputerUseSwitchesSettings() {
                                 </label>
                                 <p id={`computer-use-${flag}-help`} className="ml-6 mt-1 text-sm text-muted-foreground">{t(`pages.computerUseSwitches.help.${flag}`)}</p>
                             </div>)}
+                        </div>
+                    </fieldset>
+                    <fieldset className="min-w-0 rounded-lg border p-4" disabled={busy || !switches.enabled}>
+                        <legend className="px-1 text-sm font-medium">{t('pages.computerUseSwitches.group.unattended')}</legend>
+                        <div className="space-y-4">
+                            <div>
+                                <label className="flex items-start gap-3 text-sm">
+                                    <Checkbox
+                                        className="mt-1 shrink-0"
+                                        data-setting-key="computer_use.desktop_unattended_enabled"
+                                        checked={switches.desktop_unattended_enabled === true}
+                                        disabled={busy || !switches.enabled}
+                                        aria-describedby="computer-use-desktop-unattended-help"
+                                        onCheckedChange={(nextChecked) => {
+                                            setSwitches({ ...switches, desktop_unattended_enabled: nextChecked === true });
+                                            setStatus(null);
+                                        }}
+                                    />
+                                    <span>{t('pages.computerUseSwitches.desktopUnattended')}</span>
+                                </label>
+                                <p id="computer-use-desktop-unattended-help" className="ml-6 mt-1 text-sm text-muted-foreground">
+                                    {t('pages.computerUseSwitches.help.desktopUnattended')}
+                                </p>
+                            </div>
+                            <div>
+                                <label className="flex items-start gap-3 text-sm">
+                                    <Checkbox
+                                        className="mt-1 shrink-0"
+                                        data-setting-key="computer_use.output_input_unattended_enabled"
+                                        checked={switches.output_input_unattended_enabled === true}
+                                        disabled={busy || !switches.enabled || switches.desktop_unattended_enabled !== true}
+                                        aria-describedby="computer-use-output-input-unattended-help"
+                                        onCheckedChange={(nextChecked) => {
+                                            setSwitches({ ...switches, output_input_unattended_enabled: nextChecked === true });
+                                            setStatus(null);
+                                        }}
+                                    />
+                                    <span>{t('pages.computerUseSwitches.outputInputUnattended')}</span>
+                                </label>
+                                <p id="computer-use-output-input-unattended-help" className="ml-6 mt-1 text-sm text-muted-foreground">
+                                    {t('pages.computerUseSwitches.help.outputInputUnattended')}
+                                </p>
+                            </div>
                         </div>
                     </fieldset>
                     <p className="text-sm text-muted-foreground">{t('pages.computerUseSwitches.notFiles')}</p>

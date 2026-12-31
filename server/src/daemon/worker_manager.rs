@@ -4298,9 +4298,17 @@ impl WorkerManager {
                 .values()
                 .any(|desktop| *desktop == DesktopTarget::WindowsWinlogon)
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            false
+            // Continuously fail closed on restricted OR failed monitor probes (M4).
+            !matches!(
+                crate::worker::desktop_monitor::probe_input_desktop(),
+                crate::worker::desktop_monitor::InputDesktopProbe::Name(_)
+            )
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+        {
+            true
         }
     }
 

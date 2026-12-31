@@ -2040,6 +2040,7 @@ async fn prepare_model_context(
     pressure_release_step: &mut Option<u32>,
     history_calls: Option<u32>,
     template: &ModelRequest,
+    base_preparation: Option<&crate::model_preparation::ModelRequestPreparation>,
     unavailable_attachment_ids: &std::collections::BTreeSet<String>,
     sink: &mut dyn TurnSink,
 ) -> Result<PrepareContextResult, AgentError> {
@@ -2073,10 +2074,7 @@ async fn prepare_model_context(
             preparation: None,
         })));
     }
-    if let Some(base) = template
-        .timing
-        .measure("base", || deps.model.prepare_request(template))?
-    {
+    if let Some(base) = base_preparation {
         base.require_fit()?;
         let base_limit = planning_policy.effective_input_limit_tokens();
         if base.estimated_input_tokens >= base_limit

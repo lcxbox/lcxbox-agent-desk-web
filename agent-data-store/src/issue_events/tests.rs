@@ -987,6 +987,7 @@ async fn unreadable_issue_authority_of_a_follower_does_not_hold_the_head() {
     let now = jiff::Timestamp::now().as_millisecond();
     let head = FrozenRequestInput {
         issue_source: None,
+        collaboration: None,
         ask: AiAgentAsk {
             question: "Healthy owner request".into(),
             client_message_id: "healthy-head".into(),

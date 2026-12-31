@@ -142,6 +142,8 @@ pub(crate) fn mark_ready_with(
                 interactive_session_incarnation: incarnation.into(),
                 local_ceiling_revision: 1,
                 unattended_command_execution: false,
+                unattended_desktop_actions: false,
+                unattended_output_input: false,
                 capabilities: capabilities
                     .iter()
                     .map(|capability| ComputerUseCapabilityReadiness {

@@ -1,1 +1,1 @@
-{"type":"object","required":["observation_id","play_generation"],"properties":{"observation_id":{"type":"string"},"play_generation":{"type":"integer","format":"int64","minimum":0}},"x-readme-ref-name":"CancelDesktopAssistanceTtsRequest"}
+{"type":"object","required":["observation_id","play_generation"],"properties":{"observation_id":{"type":"string"},"play_generation":{"type":"integer","format":"int64","minimum":0},"playback_id":{"type":["string","null"]}},"x-readme-ref-name":"CancelDesktopAssistanceTtsRequest"}

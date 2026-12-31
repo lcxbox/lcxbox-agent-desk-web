@@ -447,6 +447,7 @@ fn is_outbound_for_role(msg: &HostControlMessage, role: Option<ClientRole>) -> b
             | HostControlMessage::WhiteboardShow { .. }
             | HostControlMessage::WhiteboardDraw { .. }
             | HostControlMessage::WhiteboardHide { .. }
+            | HostControlMessage::CollaborationAnnotationDisplay { .. }
             | HostControlMessage::SecurityApprovalRequest { .. }
             | HostControlMessage::SecurityApprovalFinished { .. }
             | HostControlMessage::ServiceOp { .. }

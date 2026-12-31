@@ -21,6 +21,7 @@ use wincode::{SchemaRead, SchemaWrite};
 #[serde(rename_all = "snake_case")]
 pub enum SpeechWireProtocol {
     DeepseekSpeechV1,
+    OpenaiCompatibleV1,
 }
 
 impl SpeechWireProtocol {
@@ -28,6 +29,7 @@ impl SpeechWireProtocol {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::DeepseekSpeechV1 => "deepseek_speech_v1",
+            Self::OpenaiCompatibleV1 => "openai_compatible_v1",
         }
     }
 }
@@ -38,12 +40,19 @@ mod tests {
 
     #[test]
     fn speech_wire_protocol_round_trips_and_rejects_unknown_values() {
-        let protocol = SpeechWireProtocol::DeepseekSpeechV1;
-        assert_eq!(protocol.as_str(), "deepseek_speech_v1");
-        let encoded = serde_json::to_string(&protocol).unwrap();
-        assert_eq!(encoded, "\"deepseek_speech_v1\"");
-        let decoded: SpeechWireProtocol = serde_json::from_str(&encoded).unwrap();
-        assert_eq!(decoded, protocol);
+        for (protocol, wire) in [
+            (SpeechWireProtocol::DeepseekSpeechV1, "deepseek_speech_v1"),
+            (
+                SpeechWireProtocol::OpenaiCompatibleV1,
+                "openai_compatible_v1",
+            ),
+        ] {
+            assert_eq!(protocol.as_str(), wire);
+            let encoded = serde_json::to_string(&protocol).unwrap();
+            assert_eq!(encoded, format!("\"{wire}\""));
+            let decoded: SpeechWireProtocol = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded, protocol);
+        }
         assert!(serde_json::from_str::<SpeechWireProtocol>("\"unknown_speech_v1\"").is_err());
     }
 }

@@ -582,6 +582,8 @@ impl Serialize for CompactThinkingPrefix<'_> {
 #[derive(Serialize)]
 struct WireSessionRef<'a> {
     agent_role: &'a crate::subagent::AgentRole,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    collaboration_root: &'a Option<CollaborationRootMeta>,
     control_revision: u64,
     main_stopped: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -720,6 +722,7 @@ struct WireSessionRef<'a> {
 #[derive(Default)]
 struct WireAccum {
     agent_role: Option<crate::subagent::AgentRole>,
+    collaboration_root: Option<Option<CollaborationRootMeta>>,
     control_revision: Option<u64>,
     main_stopped: Option<bool>,
     stopped_at: Option<Option<u64>>,
@@ -849,6 +852,7 @@ fn read_wire_group_1<'de, A: serde::de::MapAccess<'de>>(
 ) -> Result<bool, A::Error> {
     match key {
         "agent_role" => set_slot(&mut acc.agent_role, "agent_role", map)?,
+        "collaboration_root" => set_slot(&mut acc.collaboration_root, "collaboration_root", map)?,
         "control_revision" => set_slot(&mut acc.control_revision, "control_revision", map)?,
         "main_stopped" => set_slot(&mut acc.main_stopped, "main_stopped", map)?,
         "stopped_at" => set_slot(&mut acc.stopped_at, "stopped_at", map)?,
@@ -1108,6 +1112,7 @@ fn build_wire_ref<'a>(
 ) -> Box<WireSessionRef<'a>> {
     Box::new(WireSessionRef {
         agent_role: &session.agent_role,
+        collaboration_root: &session.collaboration_root,
         control_revision: session.control_revision,
         main_stopped: session.main_stopped,
         stopped_at: &session.stopped_at,
@@ -1299,6 +1304,7 @@ impl<'de> Deserialize<'de> for PersistedAgentSession {
 fn finish_wire_accum(acc: Box<WireAccum>) -> Result<Box<PersistedAgentSession>, &'static str> {
     let mut session = Box::new(PersistedAgentSession {
         agent_role: acc.agent_role.ok_or("missing field `agent_role`")?,
+        collaboration_root: acc.collaboration_root.unwrap_or_default(),
         control_revision: acc
             .control_revision
             .ok_or("missing field `control_revision`")?,

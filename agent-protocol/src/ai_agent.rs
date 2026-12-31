@@ -267,6 +267,10 @@ pub struct AiAgentAsk {
     /// Files streamed directly to the target device's session directory for this message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub device_uploads: Vec<DeviceUploadInput>,
+    /// Optional remote-desktop AI Collaboration context referencing an active observation
+    /// and ephemeral frame ref. Ordinary AI Agent submissions leave this `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collaboration: Option<crate::desktop_assistance::CollaborationAskContext>,
 }
 
 /// Browser to central brain: independently reconcile the durable context
@@ -676,6 +680,7 @@ mod tests {
             upload_ids: Vec::new(),
             explicit_skills: Vec::new(),
             device_uploads: Vec::new(),
+            collaboration: None,
         };
         let value = serde_json::to_value(&ask).unwrap();
         assert!(value.get("action").is_none());

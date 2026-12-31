@@ -114,6 +114,8 @@ mod tests {
             interactive_session_incarnation: "1:worker".into(),
             local_ceiling_revision: 3,
             unattended_command_execution: false,
+            unattended_desktop_actions: false,
+            unattended_output_input: false,
             exec_sandbox: desk_agent_protocol::exec::ExecSandboxSupport::Supported,
             exec_identity: desk_agent_protocol::exec::ExecIdentity {
                 elevated: false,

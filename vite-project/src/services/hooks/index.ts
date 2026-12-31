@@ -213,11 +213,14 @@ export type { GetDesktopAssistanceCapabilitiesQueryKey } from "./desktopAssistan
 export type { GetDesktopAssistanceCapabilitiesSuspenseQueryKey } from "./desktopAssistanceController/useGetDesktopAssistanceCapabilitiesSuspense.ts";
 export type { GetSpeechGatewayQueryKey } from "./desktopAssistanceController/useGetSpeechGateway.ts";
 export type { GetSpeechGatewaySuspenseQueryKey } from "./desktopAssistanceController/useGetSpeechGatewaySuspense.ts";
+export type { InitCollaborationSessionMutationKey } from "./desktopAssistanceController/useInitCollaborationSession.ts";
+export type { IssueDesktopAssistanceTtsTicketMutationKey } from "./desktopAssistanceController/useIssueDesktopAssistanceTtsTicket.ts";
 export type { RenewDesktopAssistanceMutationKey } from "./desktopAssistanceController/useRenewDesktopAssistance.ts";
 export type { StartDesktopAssistanceMutationKey } from "./desktopAssistanceController/useStartDesktopAssistance.ts";
 export type { StopDesktopAssistanceMutationKey } from "./desktopAssistanceController/useStopDesktopAssistance.ts";
 export type { SubmitDesktopAssistanceFrameMutationKey } from "./desktopAssistanceController/useSubmitDesktopAssistanceFrame.ts";
 export type { TranscribeDesktopAssistanceAudioMutationKey } from "./desktopAssistanceController/useTranscribeDesktopAssistanceAudio.ts";
+export type { UpdateCollaborationScopeMutationKey } from "./desktopAssistanceController/useUpdateCollaborationScope.ts";
 export type { UpdateSpeechGatewayMutationKey } from "./desktopAssistanceController/useUpdateSpeechGateway.ts";
 export type { BatchDeleteDeviceCodesMutationKey } from "./deviceCodeController/useBatchDeleteDeviceCodes.ts";
 export type { CreateDeviceCodeMutationKey } from "./deviceCodeController/useCreateDeviceCode.ts";
@@ -1043,6 +1046,12 @@ export { useGetSpeechGateway } from "./desktopAssistanceController/useGetSpeechG
 export { getSpeechGatewaySuspenseQueryKey } from "./desktopAssistanceController/useGetSpeechGatewaySuspense.ts";
 export { getSpeechGatewaySuspenseQueryOptions } from "./desktopAssistanceController/useGetSpeechGatewaySuspense.ts";
 export { useGetSpeechGatewaySuspense } from "./desktopAssistanceController/useGetSpeechGatewaySuspense.ts";
+export { initCollaborationSessionMutationKey } from "./desktopAssistanceController/useInitCollaborationSession.ts";
+export { initCollaborationSessionMutationOptions } from "./desktopAssistanceController/useInitCollaborationSession.ts";
+export { useInitCollaborationSession } from "./desktopAssistanceController/useInitCollaborationSession.ts";
+export { issueDesktopAssistanceTtsTicketMutationKey } from "./desktopAssistanceController/useIssueDesktopAssistanceTtsTicket.ts";
+export { issueDesktopAssistanceTtsTicketMutationOptions } from "./desktopAssistanceController/useIssueDesktopAssistanceTtsTicket.ts";
+export { useIssueDesktopAssistanceTtsTicket } from "./desktopAssistanceController/useIssueDesktopAssistanceTtsTicket.ts";
 export { renewDesktopAssistanceMutationKey } from "./desktopAssistanceController/useRenewDesktopAssistance.ts";
 export { renewDesktopAssistanceMutationOptions } from "./desktopAssistanceController/useRenewDesktopAssistance.ts";
 export { useRenewDesktopAssistance } from "./desktopAssistanceController/useRenewDesktopAssistance.ts";
@@ -1058,6 +1067,9 @@ export { useSubmitDesktopAssistanceFrame } from "./desktopAssistanceController/u
 export { transcribeDesktopAssistanceAudioMutationKey } from "./desktopAssistanceController/useTranscribeDesktopAssistanceAudio.ts";
 export { transcribeDesktopAssistanceAudioMutationOptions } from "./desktopAssistanceController/useTranscribeDesktopAssistanceAudio.ts";
 export { useTranscribeDesktopAssistanceAudio } from "./desktopAssistanceController/useTranscribeDesktopAssistanceAudio.ts";
+export { updateCollaborationScopeMutationKey } from "./desktopAssistanceController/useUpdateCollaborationScope.ts";
+export { updateCollaborationScopeMutationOptions } from "./desktopAssistanceController/useUpdateCollaborationScope.ts";
+export { useUpdateCollaborationScope } from "./desktopAssistanceController/useUpdateCollaborationScope.ts";
 export { updateSpeechGatewayMutationKey } from "./desktopAssistanceController/useUpdateSpeechGateway.ts";
 export { updateSpeechGatewayMutationOptions } from "./desktopAssistanceController/useUpdateSpeechGateway.ts";
 export { useUpdateSpeechGateway } from "./desktopAssistanceController/useUpdateSpeechGateway.ts";

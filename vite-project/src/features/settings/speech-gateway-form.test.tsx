@@ -92,6 +92,29 @@ describe('SpeechGatewayForm', () => {
         await screen.findByText('Save was not confirmed or settings changed. Reload before trying again.');
     });
 
+    it('exposes openai_compatible_v1 fields and submits them', async () => {
+        const api = createApi();
+        render(<SpeechGatewayForm api={api} />);
+        await screen.findByLabelText('Base URL');
+        await selectOption(screen.getByRole('combobox', { name: 'Wire protocol' }), 'openai_compatible_v1');
+        fireEvent.change(screen.getByLabelText('ASR model'), { target: { value: 'whisper-large-v3' } });
+        fireEvent.change(screen.getByLabelText('TTS model'), { target: { value: 'tts-1' } });
+        await selectOption(screen.getByRole('combobox', { name: 'Audio format' }), 'wav');
+        await selectOption(screen.getByRole('combobox', { name: 'Billing unit' }), 'Seconds');
+        fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+        await waitFor(() =>
+            expect(api.save).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    speech_wire_protocol: 'openai_compatible_v1',
+                    asr_model: 'whisper-large-v3',
+                    tts_model: 'tts-1',
+                    audio_format: 'wav',
+                    billing_unit: 'seconds',
+                }),
+            ),
+        );
+    });
+
     it('fails closed when loading settings fails', async () => {
         const api = createApi();
         api.load.mockRejectedValue(new Error('denied'));

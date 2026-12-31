@@ -31,7 +31,7 @@ struct ReviewDeviceContext {
     registry: ProviderRegistry,
     inventory: Vec<CapabilityAvailability>,
     readiness_revision: u64,
-    device_allows_unattended: bool,
+    unattended_policy: desk_diagnose_core::agent_approval_mode::UnattendedCapabilityPolicy,
     implicit_fresh_object_refs: Vec<desk_agent_protocol::computer_use::ObjectRef>,
 }
 
@@ -47,7 +47,8 @@ async fn current_device_context(
             registry: ai_agent_provider_registry(),
             inventory: vec![],
             readiness_revision: 0,
-            device_allows_unattended: false,
+            unattended_policy:
+                desk_diagnose_core::agent_approval_mode::UnattendedCapabilityPolicy::default(),
             implicit_fresh_object_refs: vec![],
         });
     }
@@ -129,12 +130,24 @@ async fn current_device_context(
         })
         .map(|reference| reference.object_ref.clone())
         .collect();
+    let host_allows_commands = crate::model_provider::load(db)
+        .await
+        .ok()
+        .is_some_and(|cfg| cfg.exec_enabled);
     Some(ReviewDeviceContext {
         connection_id,
         registry,
         inventory,
         readiness_revision: readiness.readiness.revision,
-        device_allows_unattended: readiness.readiness.unattended_command_execution,
+        unattended_policy: desk_diagnose_core::agent_approval_mode::UnattendedCapabilityPolicy {
+            host_allows_commands,
+            device_allows_unattended_commands: readiness.readiness.unattended_command_execution,
+            host_allows_desktop_actions: true,
+            device_allows_unattended_desktop_actions: readiness
+                .readiness
+                .unattended_desktop_actions,
+            device_allows_unattended_output_input: readiness.readiness.unattended_output_input,
+        },
         implicit_fresh_object_refs,
     })
 }
@@ -163,29 +176,48 @@ async fn targetless_context(
         registry,
         inventory,
         readiness_revision: desk_diagnose_core::web_research::CENTRAL_WEB_READINESS_REVISION,
-        device_allows_unattended: false,
+        unattended_policy:
+            desk_diagnose_core::agent_approval_mode::UnattendedCapabilityPolicy::default(),
         implicit_fresh_object_refs: vec![],
     })
 }
 
-pub(crate) async fn process_pending_unattended_command(
+enum UnattendedAttempt {
+    Decided,
+    Retryable,
+    Failed,
+}
+
+async fn attempt_unattended_decision(
     db: DatabaseConnection,
     connections: web::Data<SharedConnectionMap>,
-    subject: PendingPermissionReview,
-) -> bool {
+    subject: &PendingPermissionReview,
+) -> UnattendedAttempt {
     if subject.owner_id.parse::<i32>().ok() != Some(SINGLE_ACCOUNT_USER_ID) {
-        return false;
+        return UnattendedAttempt::Failed;
+    }
+    if subject
+        .conversation_id
+        .starts_with(crate::desktop_assistance::COLLABORATION_KEY_PREFIX)
+        && crate::desktop_assistance::global_desktop_assistance()
+            .require_live_binding(&subject.conversation_id)
+            .is_err()
+    {
+        return UnattendedAttempt::Failed;
     }
     let now = jiff::Timestamp::now();
-    let Some(device) = current_device_context(&db, connections.as_ref(), &subject, now).await
-    else {
-        return false;
+    let Some(device) = current_device_context(&db, connections.as_ref(), subject, now).await else {
+        return UnattendedAttempt::Failed;
     };
-    if !device.device_allows_unattended {
-        return false;
+    let policy = device.unattended_policy;
+    if !(policy.device_allows_unattended_commands
+        || policy.device_allows_unattended_desktop_actions
+        || policy.device_allows_unattended_output_input)
+    {
+        return UnattendedAttempt::Failed;
     }
     let store = SignalAgentSessionStore::new(db.clone());
-    let Ok(outcome) = store
+    let outcome = match store
         .decide_permission_request_without_review(
             PermissionDecisionSubject {
                 conversation_id: &subject.conversation_id,
@@ -201,17 +233,88 @@ pub(crate) async fn process_pending_unattended_command(
                 now_unix_ms: u64::try_from(now.as_millisecond()).unwrap_or(0),
                 implicit_fresh_object_refs: &device.implicit_fresh_object_refs,
             },
-            device.device_allows_unattended,
+            policy,
             &desk_utils::datetime::rfc3339(now),
         )
         .await
-    else {
-        return false;
+    {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            if error.retryable {
+                log::debug!(
+                    "[approval-executor] unattended decision deferred (retryable): request={}, conversation={}, kind={:?}, message={}",
+                    subject.request_id,
+                    subject.conversation_id,
+                    error.kind,
+                    error.message
+                );
+                return UnattendedAttempt::Retryable;
+            }
+            log::warn!(
+                "[approval-executor] unattended decision rejected: request={}, conversation={}, kind={:?}, message={}",
+                subject.request_id,
+                subject.conversation_id,
+                error.kind,
+                error.message
+            );
+            return UnattendedAttempt::Failed;
+        }
     };
     if !outcome.newly_recorded {
-        return true;
+        return UnattendedAttempt::Decided;
     }
-    resume_permission_decision(db, store, connections, subject, device.connection_id).await
+    if resume_permission_decision(
+        db,
+        store,
+        connections,
+        PendingPermissionReview {
+            conversation_id: subject.conversation_id.clone(),
+            owner_id: subject.owner_id.clone(),
+            device_id: subject.device_id.clone(),
+            target_device_id: subject.target_device_id.clone(),
+            request_id: subject.request_id.clone(),
+            kind: subject.kind,
+        },
+        device.connection_id,
+    )
+    .await
+    {
+        UnattendedAttempt::Decided
+    } else {
+        UnattendedAttempt::Failed
+    }
+}
+
+pub(crate) async fn process_pending_unattended_command(
+    db: DatabaseConnection,
+    connections: web::Data<SharedConnectionMap>,
+    subject: PendingPermissionReview,
+) -> bool {
+    matches!(
+        attempt_unattended_decision(db, connections, &subject).await,
+        UnattendedAttempt::Decided
+    )
+}
+
+/// Immediately evaluates an eligible unattended collaboration proposal and
+/// directly resumes execution without waiting for the 1s fallback scan.
+pub(crate) async fn trigger_immediate_no_review_and_resume(
+    db: DatabaseConnection,
+    connections: web::Data<SharedConnectionMap>,
+    subject: PendingPermissionReview,
+) -> bool {
+    const MAX_ATTEMPTS: usize = 6;
+    for attempt in 0..MAX_ATTEMPTS {
+        match attempt_unattended_decision(db.clone(), connections.clone(), &subject).await {
+            UnattendedAttempt::Decided => return true,
+            UnattendedAttempt::Failed => return false,
+            UnattendedAttempt::Retryable if attempt + 1 < MAX_ATTEMPTS => {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            UnattendedAttempt::Retryable => return false,
+        }
+    }
+    false
 }
 
 pub async fn process_pending_permission_review(
@@ -220,6 +323,15 @@ pub async fn process_pending_permission_review(
     subject: PendingPermissionReview,
 ) -> bool {
     if subject.owner_id.parse::<i32>().ok() != Some(SINGLE_ACCOUNT_USER_ID) {
+        return false;
+    }
+    if subject
+        .conversation_id
+        .starts_with(crate::desktop_assistance::COLLABORATION_KEY_PREFIX)
+        && crate::desktop_assistance::global_desktop_assistance()
+            .require_live_binding(&subject.conversation_id)
+            .is_err()
+    {
         return false;
     }
     let now = jiff::Timestamp::now();
@@ -302,7 +414,8 @@ pub async fn process_pending_permission_review(
         return true;
     }
     let mut unstarted_failures = Vec::new();
-    let mut retry_required = false;
+    let mut early_outcome: Option<bool> = None;
+    let mut claimed = Vec::new();
     for candidate in &candidates {
         let lease_owner = format!("oss-review-{}", uuid::Uuid::new_v4());
         let claim = match send_phase(|| {
@@ -324,14 +437,16 @@ pub async fn process_pending_permission_review(
                     && reason
                         == desk_diagnose_core::approval_observation::ReviewReason::Configuration
                 {
-                    return false;
+                    early_outcome = Some(false);
+                    break;
                 }
                 // An unavailable reviewer leaves the proposal to the owner.
                 if subject.kind.is_turn_proposal() {
-                    return true;
+                    early_outcome = Some(true);
+                    break;
                 }
                 if subject.kind == PendingRequestKind::Goal {
-                    return send_phase(|| {
+                    let denied = send_phase(|| {
                         crate::agent_approval_store::deny_goal_unavailable(
                             &db,
                             &subject.conversation_id,
@@ -344,6 +459,8 @@ pub async fn process_pending_permission_review(
                     })
                     .await
                     .unwrap_or(false);
+                    early_outcome = Some(denied);
+                    break;
                 }
                 let (reason_code, reason_text) =
                     desk_diagnose_core::approval_review::system_review_reason(reason);
@@ -364,33 +481,49 @@ pub async fn process_pending_permission_review(
                 continue;
             }
             Err(crate::agent_approval_store::ReviewStartError::Backend(_error)) => {
-                retry_required = true;
-                continue;
+                early_outcome = Some(false);
+                break;
             }
         };
         let Some(claim) = claim else {
             continue;
         };
-        if !phase(|| review_and_settle(&db, &connections, &subject, candidate, &claim)).await {
-            return false;
+        claimed.push((candidate, claim));
+    }
+    let mut all_settled = true;
+    if !claimed.is_empty() {
+        let responses = futures_util::future::join_all(claimed.iter().map(|(candidate, claim)| {
+            desk_diagnose_core::future::boxed(|| {
+                crate::approval_reviewer::call_claimed_permission_review(&db, candidate, claim)
+            })
+        }))
+        .await;
+        for ((candidate, claim), response) in claimed.iter().zip(responses) {
+            if !phase(|| settle_claimed(&db, &connections, &subject, candidate, claim, response))
+                .await
+            {
+                all_settled = false;
+            }
         }
     }
-    if retry_required {
+    if let Some(outcome) = early_outcome {
+        return outcome && all_settled;
+    }
+    if !all_settled {
         return false;
     }
     phase(|| finish_permission_review(db, connections, subject, candidates, unstarted_failures))
         .await
 }
 
-async fn review_and_settle(
+async fn settle_claimed(
     db: &DatabaseConnection,
     connections: &web::Data<SharedConnectionMap>,
     subject: &PendingPermissionReview,
     candidate: &ApprovalReviewCandidate,
     claim: &crate::agent_approval_store::ClaimedPermissionReview,
+    response: Result<crate::approval_reviewer::ReviewerResponse, desk_agent_protocol::AgentError>,
 ) -> bool {
-    let response =
-        crate::approval_reviewer::call_claimed_permission_review(db, candidate, claim).await;
     let current_revision =
         current_device_context(db, connections.as_ref(), subject, jiff::Timestamp::now())
             .await

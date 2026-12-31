@@ -179,6 +179,7 @@ mod tests {
             .unwrap();
         let selected = |id: &str, target: &str| FrozenRequestInput {
             issue_source: None,
+            collaboration: None,
             ask: AiAgentAsk {
                 question: format!("Inspect {id}"),
                 client_message_id: id.into(),

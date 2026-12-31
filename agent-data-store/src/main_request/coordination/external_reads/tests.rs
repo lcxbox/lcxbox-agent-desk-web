@@ -229,6 +229,7 @@ async fn setup_with_subscription(
         };
         let mut input = FrozenRequestInput {
             issue_source: None,
+            collaboration: None,
             ask: AiAgentAsk {
                 question: "Investigate the selected issue".into(),
                 client_message_id: message_id.into(),

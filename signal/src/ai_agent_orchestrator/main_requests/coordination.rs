@@ -264,6 +264,7 @@ impl SignalMainRequestExecutor {
             permission_resume: false,
             completed_compression_receipt: std::cell::RefCell::new(None),
             model_call_ordinal: std::sync::atomic::AtomicU64::new(0),
+            collaboration: None,
         };
         batch
             .route(

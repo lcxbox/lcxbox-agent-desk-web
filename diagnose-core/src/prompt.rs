@@ -26,7 +26,7 @@ pub use crate::chat::{ChatMessage, ChatRole};
 /// What `response_format` the gateway is asked for. The diagnosis-specific
 /// schema (for [`ResponseFormatSpec::JsonSchema`]) is built here and carried
 /// through, so the adapter stays generic and just serializes it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResponseFormatSpec {
     /// Omit `response_format` entirely.
     None,

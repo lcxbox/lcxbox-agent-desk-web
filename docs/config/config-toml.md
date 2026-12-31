@@ -488,3 +488,32 @@ current_memory_page_size = 64
 Add a Gitea or GitHub connection on the standalone server's **Issue connections** page. Enter HTTPS URLs for the instance and MCP service, provide a token with access to the intended issues, and enable the connection. Test it to check the account and the available read and comment tools. The server stores connections under `issue_connections` in `config.toml` and keeps subscription and task state in its runtime database.
 
 Create an agent under **AI Agent → Super Agent**. Under **Subscriptions**, select a connection, repository, and eligible accounts. You can limit a subscription to one issue and authorize automatic replies to the original issue with the account shown on the form. Choose devices for investigations under **Settings**. **Tasks** shows progress and delivery receipts. **Attention** opens questions and approvals.
+
+## Speech gateway `[speech_gateway]` {#speech-gateway}
+
+The standalone `signal` server stores ASR and TTS settings for remote desktop **AI Collaboration** under `[speech_gateway]` in `config.toml`, isolated from `[ai_gateway]` (which enforces `deny_unknown_fields`). `api_key` is redacted from debug output and never sent to browsers:
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `enabled` | `false` | Master switch for the speech gateway |
+| `asr_enabled` / `tts_enabled` | `false` | Independent switches for ASR and TTS |
+| `speech_wire_protocol` | unset | Closed enum: `deepseek_speech_v1` (`DeepseekSpeechV1`) or `openai_compatible_v1` (`OpenaiCompatibleV1`, supporting separate ASR/TTS models and audio formats with unified metering) |
+| `base_url` | unset | Base URL for the speech endpoint (HTTPS) |
+| `api_key` | unset | Server-side secret; public DTO exposes only `api_key_set` |
+| `voice` | unset | Default TTS voice name (up to 128 bytes) |
+| `request_timeout_ms` | `30000` | Request timeout in milliseconds (`1000`–`120000`) |
+| `connection_revision` / `configuration_revision` | `1` | Optimistic-concurrency revisions; manual edits bump the matching revision |
+
+```toml
+[speech_gateway]
+enabled = true
+asr_enabled = true
+tts_enabled = true
+speech_wire_protocol = "openai_compatible_v1"
+base_url = "https://api.example.com/v1"
+api_key = "your-speech-api-key"
+voice = "voice-a"
+request_timeout_ms = 30000
+```
+
+Browser voice activity detection (VAD) requires static assets served under `/vad/`. If a reverse proxy or static host returns `404` for `/vad/`, voice detection degrades with a clear notice while text collaboration remains usable.

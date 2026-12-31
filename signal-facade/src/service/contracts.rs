@@ -62,7 +62,8 @@ pub fn signaling_role(t: SignalingType) -> SignalingRole {
         | SignalingType::QueryInputSnapshot
         | SignalingType::ManageFileRecovery
         | SignalingType::StageComputerActionPayload
-        | SignalingType::VerifyDesktopObservation => Request,
+        | SignalingType::VerifyDesktopObservation
+        | SignalingType::DisplayCollaborationAnnotation => Request,
 
         SignalingType::HeartbeatAcknowledged
         | SignalingType::ConnectionsFetched
@@ -106,7 +107,8 @@ pub fn signaling_role(t: SignalingType) -> SignalingRole {
         | SignalingType::InputSnapshotQueried
         | SignalingType::FileRecoveryManaged
         | SignalingType::ComputerActionPayloadStaged
-        | SignalingType::DesktopObservationVerified => Response,
+        | SignalingType::DesktopObservationVerified
+        | SignalingType::CollaborationAnnotationDisplayed => Response,
 
         SignalingType::RevokeSupportCode
         | SignalingType::RevokeAccessGrant
@@ -184,6 +186,9 @@ pub fn response_type_for_request(t: SignalingType) -> Option<SignalingType> {
         SignalingType::QueryComputerActionTurn => SignalingType::ComputerActionTurnStatus,
         SignalingType::StageComputerActionPayload => SignalingType::ComputerActionPayloadStaged,
         SignalingType::VerifyDesktopObservation => SignalingType::DesktopObservationVerified,
+        SignalingType::DisplayCollaborationAnnotation => {
+            SignalingType::CollaborationAnnotationDisplayed
+        }
         SignalingType::AskAiAgent => SignalingType::AiAgentUpdated,
         SignalingType::GetAiAgentCapabilities => SignalingType::AiAgentCapabilitiesUpdated,
         SignalingType::UpdateAiAgentContext => SignalingType::AiAgentContextUpdated,
@@ -241,6 +246,7 @@ pub fn response_types_for_request(t: SignalingType) -> &'static [SignalingType] 
         QueryComputerActionTurn => &[ComputerActionTurnStatus],
         StageComputerActionPayload => &[ComputerActionPayloadStaged],
         VerifyDesktopObservation => &[DesktopObservationVerified],
+        DisplayCollaborationAnnotation => &[CollaborationAnnotationDisplayed],
         _ => &[],
     }
 }
@@ -265,6 +271,18 @@ mod signaling_contract_tests {
         let response = SignalingType::TerminalCompletionsGenerated;
         assert_eq!(request as i32, 620);
         assert_eq!(response as i32, 621);
+        assert_eq!(response_types_for_request(request), &[response]);
+    }
+
+    #[test]
+    fn collaboration_annotation_signaling_contract_is_request_response_pair() {
+        let request = SignalingType::DisplayCollaborationAnnotation;
+        let response = SignalingType::CollaborationAnnotationDisplayed;
+        assert_eq!(request as i32, 665);
+        assert_eq!(response as i32, 666);
+        assert_eq!(signaling_role(request), SignalingRole::Request);
+        assert_eq!(signaling_role(response), SignalingRole::Response);
+        assert_eq!(response_type_for_request(request), Some(response));
         assert_eq!(response_types_for_request(request), &[response]);
     }
 
@@ -691,6 +709,14 @@ pub trait DesktopObservationObserver: Send + Sync {
         source: &'a ConnectionState,
         model: &'a SignalingModel,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>>;
+
+    fn on_collaboration_annotation_displayed<'a>(
+        &'a self,
+        _source: &'a ConnectionState,
+        _model: &'a SignalingModel,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(async {})
+    }
 }
 
 // ====== ForwardLifecycleObserver trait ======
@@ -771,6 +797,7 @@ pub(crate) fn remote_access_frame_requires_unlocked(t: SignalingType) -> bool {
             | SignalingType::RemoteToolOutputUpdated
             | SignalingType::DesktopObservationVerified
             | SignalingType::DesktopObservationStateChanged
+            | SignalingType::CollaborationAnnotationDisplayed
             | SignalingType::SyncCommandTemplates
             | SignalingType::SyncCommandBlocklist
             | SignalingType::Error

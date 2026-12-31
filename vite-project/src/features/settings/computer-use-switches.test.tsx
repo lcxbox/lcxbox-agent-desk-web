@@ -32,7 +32,21 @@ describe('local Computer Use switches', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
         await waitFor(() => expect(api.save).toHaveBeenCalledWith({ expected_revision: 3, enabled: true,
             observe: true, office_semantic: false, iwork_semantic: false, generic_semantic_ui: true,
-            raw_input_fallback: false }));
+            raw_input_fallback: false, desktop_unattended_enabled: false,
+            output_input_unattended_enabled: false }));
+    });
+    it('allows enabling independent desktop unattended switches', async () => {
+        await open();
+        const outputSwitch = screen.getByRole('checkbox', { name: 'Allow unattended whole-output input' });
+        expect(outputSwitch).toBeDisabled();
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Allow unattended desktop actions' }));
+        expect(outputSwitch).not.toBeDisabled();
+        fireEvent.click(outputSwitch);
+        fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+        await waitFor(() => expect(api.save).toHaveBeenCalledWith(expect.objectContaining({
+            desktop_unattended_enabled: true,
+            output_input_unattended_enabled: true,
+        })));
     });
     it('shows only the switches that take effect on this platform', async () => {
         await open();

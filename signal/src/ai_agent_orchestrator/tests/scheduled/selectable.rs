@@ -66,6 +66,8 @@ async fn selectable_timer_runs_on_original_device_after_owner_clears_selection()
                 interactive_session_incarnation: "timer-worker".into(),
                 local_ceiling_revision: 1,
                 unattended_command_execution: false,
+                unattended_desktop_actions: false,
+                unattended_output_input: false,
                 capabilities: vec![ComputerUseCapabilityReadiness {
                     capability: desk_agent_protocol::Capability::SystemReadInfo,
                     adapter: ComputerUseAdapterRef {
@@ -398,6 +400,8 @@ async fn ai_proposed_timer_runs_on_the_selected_device() {
                 interactive_session_incarnation: "timer-worker".into(),
                 local_ceiling_revision: 1,
                 unattended_command_execution: false,
+                unattended_desktop_actions: false,
+                unattended_output_input: false,
                 capabilities: vec![ComputerUseCapabilityReadiness {
                     capability: desk_agent_protocol::Capability::SystemReadInfo,
                     adapter: ComputerUseAdapterRef {

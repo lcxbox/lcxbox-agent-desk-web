@@ -42,7 +42,15 @@ pub(crate) async fn current_no_review_parent_on(
     let CapabilityGrantIssuer::OwnerNoReview(parent) = &grant.issued_by else {
         return Err(invalid());
     };
-    if !crate::model_provider::load(txn).await?.exec_enabled {
+    let is_command = grant.tool_name == desk_diagnose_core::tool_names::COMMAND_RUN;
+    let is_desktop =
+        desk_diagnose_core::agent_approval_mode::is_unattended_desktop_tool(&grant.tool_name);
+    let is_desktop_read =
+        desk_diagnose_core::agent_approval_mode::is_unattended_desktop_read_tool(&grant.tool_name);
+    if !is_command && !is_desktop && !is_desktop_read {
+        return Err(invalid());
+    }
+    if is_command && !crate::model_provider::load(txn).await?.exec_enabled {
         return Err(invalid());
     }
     let preference = preference_for_session_on(txn, session)
@@ -99,6 +107,14 @@ pub async fn save_preference(
 ) -> Result<Option<AgentApprovalPreference>, DbErr> {
     let txn = crate::db::begin_write(db, agent_session::Entity).await?;
     let (row, mut preference) = root_on(&txn, actor, &change.session).await?;
+    if let Ok(session) = PersistedAgentSession::decode_boxed_json(&row.state_json)
+        && session.is_collaboration_root()
+    {
+        return Err(DbErr::Custom(
+            "collaboration root approval mode must be changed via collaboration session scope"
+                .into(),
+        ));
+    }
     if !preference.update(change) {
         return Ok(None);
     }

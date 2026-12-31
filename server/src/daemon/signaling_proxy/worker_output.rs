@@ -1203,8 +1203,14 @@ pub(in crate::daemon) async fn handle_worker_message(
         }
         WorkerToService::ComputerUseReadinessUpdated(payload) => {
             let mut readiness = payload.readiness;
-            readiness.unattended_command_execution =
-                router_ctx.settings.read().await.ai_policy.exec_enabled;
+            {
+                let settings = router_ctx.settings.read().await;
+                readiness.unattended_command_execution = settings.ai_policy.exec_enabled;
+                readiness.unattended_desktop_actions =
+                    settings.computer_use.desktop_unattended_allowed();
+                readiness.unattended_output_input =
+                    settings.computer_use.output_input_unattended_allowed();
+            }
             let request_id = format!(
                 "computer-use-readiness:{}:{}:{}",
                 readiness.interactive_session_incarnation,

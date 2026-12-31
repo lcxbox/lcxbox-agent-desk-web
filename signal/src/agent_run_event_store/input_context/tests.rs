@@ -110,6 +110,8 @@ async fn select_live_document(store: &SignalAgentRunEventStore) {
         interactive_session_incarnation: "worker-1".into(),
         local_ceiling_revision: 1,
         unattended_command_execution: false,
+        unattended_desktop_actions: false,
+        unattended_output_input: false,
         capabilities: vec![ComputerUseCapabilityReadiness {
             capability: Capability::DocumentInspectLive,
             adapter: ComputerUseAdapterRef {

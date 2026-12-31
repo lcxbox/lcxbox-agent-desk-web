@@ -69,7 +69,7 @@ fn valid_dimension(value: u32) -> bool {
     (1..=MAX_IMAGE_DIMENSION).contains(&value)
 }
 
-fn parse_jpeg_dimensions(raw: &[u8]) -> Option<(u32, u32)> {
+pub fn parse_jpeg_dimensions(raw: &[u8]) -> Option<(u32, u32)> {
     if raw.len() < 4 || raw[0] != 0xFF || raw[1] != 0xD8 {
         return None;
     }

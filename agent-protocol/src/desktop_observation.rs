@@ -81,6 +81,7 @@ pub enum DesktopObservationRevokeReason {
     SecureDesktopActive,
     PolicyRevoked,
     VideoSourceChanged,
+    SensitiveContentDetected,
 }
 
 /// Device daemon → central host push notification revoking observation.
@@ -95,6 +96,60 @@ pub struct DesktopObservationStateChangedPayload {
     pub reason: DesktopObservationRevokeReason,
     pub ai_agent_revision: u64,
     pub computer_use_revision: u64,
+}
+
+/// Closed reason enum describing why a device denied displaying collaboration annotations.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    SchemaWrite,
+    SchemaRead,
+    ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum CollaborationAnnotationDenyReason {
+    InvalidSource,
+    UpstreamMismatch,
+    SessionNotFound,
+    EpochMismatch,
+    OwnerMismatch,
+    VideoSourceChanged,
+    SecureDesktopActive,
+    AnnotationsDisabled,
+    InvalidPayload,
+    Expired,
+}
+
+/// Central host → device daemon request to render or clear transient
+/// collaboration annotations on the controlled desktop overlay.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+pub struct DisplayCollaborationAnnotationPayload {
+    pub owner_user_id: String,
+    pub controller_connection_id: String,
+    pub connection_epoch: String,
+    pub video_source_key: String,
+    pub display_key: String,
+    pub source_generation: u64,
+    pub ttl_ms: u32,
+    pub annotations: Vec<crate::desktop_assistance::DesktopAssistanceAnnotation>,
+    pub clear: bool,
+}
+
+/// Device daemon → central host response to `DisplayCollaborationAnnotation`.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+pub struct CollaborationAnnotationDisplayedPayload {
+    pub applied: bool,
+    pub reason: Option<CollaborationAnnotationDenyReason>,
 }
 
 #[cfg(test)]
@@ -129,9 +184,65 @@ mod tests {
         let rback: DesktopObservationStateChangedPayload = serde_json::from_str(&rjson).unwrap();
         assert_eq!(rback, revoked);
 
+        let sensitive =
+            serde_json::to_string(&DesktopObservationRevokeReason::SensitiveContentDetected)
+                .unwrap();
+        assert_eq!(sensitive, "\"sensitive_content_detected\"");
+        assert_eq!(
+            serde_json::from_str::<DesktopObservationRevokeReason>(&sensitive).unwrap(),
+            DesktopObservationRevokeReason::SensitiveContentDetected
+        );
+
+        let disp = DisplayCollaborationAnnotationPayload {
+            owner_user_id: "user-1".into(),
+            controller_connection_id: "ctrl-1".into(),
+            connection_epoch: "epoch-1".into(),
+            video_source_key: "display-0".into(),
+            display_key: "primary".into(),
+            source_generation: 2,
+            ttl_ms: 4000,
+            annotations: vec![crate::desktop_assistance::DesktopAssistanceAnnotation {
+                id: "a1".into(),
+                order: 1,
+                kind: crate::desktop_assistance::DesktopAssistanceAnnotationKind::Box,
+                label: "Save".into(),
+                x: 100,
+                y: 200,
+                width: 120,
+                height: 40,
+            }],
+            clear: false,
+        };
+        let djson = serde_json::to_string(&disp).unwrap();
+        assert_eq!(
+            serde_json::from_str::<DisplayCollaborationAnnotationPayload>(&djson).unwrap(),
+            disp
+        );
+        let cfg = wincode::config::Configuration::default();
+        let dbytes = wincode::config::serialize(&disp, cfg).unwrap();
+        assert_eq!(
+            wincode::config::deserialize::<DisplayCollaborationAnnotationPayload, _>(&dbytes, cfg)
+                .unwrap(),
+            disp
+        );
+
+        let displayed = CollaborationAnnotationDisplayedPayload {
+            applied: false,
+            reason: Some(CollaborationAnnotationDenyReason::VideoSourceChanged),
+        };
+        let disp_reply_json = serde_json::to_string(&displayed).unwrap();
+        assert_eq!(
+            serde_json::from_str::<CollaborationAnnotationDisplayedPayload>(&disp_reply_json)
+                .unwrap(),
+            displayed
+        );
+
         assert!(serde_json::from_str::<DesktopObservationDenyReason>("\"future_reason\"").is_err());
         assert!(
             serde_json::from_str::<DesktopObservationRevokeReason>("\"future_revoke\"").is_err()
+        );
+        assert!(
+            serde_json::from_str::<CollaborationAnnotationDenyReason>("\"future_deny\"").is_err()
         );
     }
 }

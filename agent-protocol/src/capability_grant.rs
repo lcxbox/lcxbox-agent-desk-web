@@ -331,7 +331,7 @@ impl CapabilityGrant {
             CapabilityGrantIssuer::AiApproval(parent) => parent.validate()?,
             CapabilityGrantIssuer::OwnerNoReview(parent) => {
                 parent.validate()?;
-                self.validate_exact_command()?;
+                self.validate_owner_no_review()?;
             }
             // The device-less and one-shot checks below complete the limit to
             // one use of one exact command on one device.
@@ -350,6 +350,71 @@ impl CapabilityGrant {
             return Err(CapabilityGrantError::InvalidLimitOrRevision);
         }
         Ok(())
+    }
+
+    fn validate_owner_no_review(&self) -> Result<(), CapabilityGrantError> {
+        if !self.export_destinations.is_empty() {
+            return Err(CapabilityGrantError::InvalidLimitOrRevision);
+        }
+        let allowed_one_shot_action = matches!(
+            (self.tool_name.as_str(), self.effect),
+            (crate::tool_names::COMMAND_RUN, CapabilityEffect::RunCommand)
+                | (
+                    crate::tool_names::DESKTOP_RUN_UI_ACTIONS,
+                    CapabilityEffect::MutateApplication
+                )
+                | (
+                    crate::tool_names::DESKTOP_SEND_BACKGROUND_INPUT,
+                    CapabilityEffect::MutateApplication
+                )
+                | (
+                    crate::tool_names::DESKTOP_SEND_RAW_INPUT,
+                    CapabilityEffect::InputFallback
+                )
+                | (
+                    crate::tool_names::DESKTOP_SEND_OUTPUT_INPUT,
+                    CapabilityEffect::InputFallback
+                )
+        );
+        if allowed_one_shot_action {
+            if self.use_policy != CapabilityGrantUsePolicy::OneShotExact
+                || self.remaining_uses > 1
+                || self.limits.max_calls != 1
+            {
+                return Err(CapabilityGrantError::InvalidLimitOrRevision);
+            }
+            return Ok(());
+        }
+        let allowed_desktop_read = matches!(
+            (self.tool_name.as_str(), self.effect),
+            (
+                crate::tool_names::DESKTOP_INSPECT_SESSION,
+                CapabilityEffect::ReadDevice
+            ) | (
+                crate::tool_names::DESKTOP_INSPECT_UI,
+                CapabilityEffect::ReadDevice
+            ) | (
+                crate::tool_names::DESKTOP_CAPTURE_SCREEN,
+                CapabilityEffect::CaptureScreen
+            ) | (crate::tool_names::APP_LIST, CapabilityEffect::ReadDevice)
+        );
+        if allowed_desktop_read {
+            // Bounded to `permission_tools::MAX_REQUEST_USES` (16).
+            const MAX_UNATTENDED_DESKTOP_READ_USES: u32 = 16;
+            if !matches!(
+                self.use_policy,
+                CapabilityGrantUsePolicy::Reusable | CapabilityGrantUsePolicy::OneShotExact
+            ) || (self.use_policy == CapabilityGrantUsePolicy::OneShotExact
+                && self.canonical_input_digest_sha256.is_none())
+                || self.limits.max_calls == 0
+                || self.limits.max_calls > MAX_UNATTENDED_DESKTOP_READ_USES
+                || self.remaining_uses > self.limits.max_calls
+            {
+                return Err(CapabilityGrantError::InvalidLimitOrRevision);
+            }
+            return Ok(());
+        }
+        Err(CapabilityGrantError::InvalidLimitOrRevision)
     }
 
     fn validate_fields(&self) -> Result<(), CapabilityGrantError> {
@@ -756,5 +821,116 @@ mod task_tests {
             connector_id: "connector-1".into(),
         }];
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn owner_no_review_accepts_only_exact_one_shot_command_and_desktop_actions() {
+        let no_review_issuer = CapabilityGrantIssuer::OwnerNoReview(NoReviewGrantProvenance {
+            root_conversation_id: "root-1".into(),
+            mode_revision: 2,
+            confirmation_id: "confirm-1".into(),
+            decision_event_id: "decision-1".into(),
+        });
+        for (tool, effect) in [
+            (crate::tool_names::COMMAND_RUN, CapabilityEffect::RunCommand),
+            (
+                crate::tool_names::DESKTOP_RUN_UI_ACTIONS,
+                CapabilityEffect::MutateApplication,
+            ),
+            (
+                crate::tool_names::DESKTOP_SEND_BACKGROUND_INPUT,
+                CapabilityEffect::MutateApplication,
+            ),
+            (
+                crate::tool_names::DESKTOP_SEND_RAW_INPUT,
+                CapabilityEffect::InputFallback,
+            ),
+            (
+                crate::tool_names::DESKTOP_SEND_OUTPUT_INPUT,
+                CapabilityEffect::InputFallback,
+            ),
+        ] {
+            let mut grant = exemption_grant();
+            grant.tool_name = tool.into();
+            grant.operation_scope = vec![tool.into()];
+            grant.effect = effect;
+            grant.issued_by = no_review_issuer.clone();
+            grant.validate().unwrap();
+        }
+        for (tool, effect) in [
+            (
+                crate::tool_names::DESKTOP_INSPECT_SESSION,
+                CapabilityEffect::ReadDevice,
+            ),
+            (
+                crate::tool_names::DESKTOP_INSPECT_UI,
+                CapabilityEffect::ReadDevice,
+            ),
+            (
+                crate::tool_names::DESKTOP_CAPTURE_SCREEN,
+                CapabilityEffect::CaptureScreen,
+            ),
+            (crate::tool_names::APP_LIST, CapabilityEffect::ReadDevice),
+        ] {
+            let mut grant = exemption_grant();
+            grant.tool_name = tool.into();
+            grant.operation_scope = vec![tool.into()];
+            grant.effect = effect;
+            grant.use_policy = CapabilityGrantUsePolicy::Reusable;
+            grant.canonical_input_digest_sha256 = None;
+            grant.remaining_uses = 16;
+            grant.limits.max_calls = 16;
+            grant.issued_by = no_review_issuer.clone();
+            grant.validate().unwrap();
+
+            grant.remaining_uses = 17;
+            grant.limits.max_calls = 17;
+            assert!(grant.validate().is_err(), "{tool} must cap uses at 16");
+        }
+        for (tool, effect) in [
+            (
+                crate::tool_names::FILE_READ_TEXT,
+                CapabilityEffect::ReadFile,
+            ),
+            (
+                crate::tool_names::DESKTOP_RUN_UI_ACTIONS,
+                CapabilityEffect::ReadDevice,
+            ),
+        ] {
+            let mut grant = exemption_grant();
+            grant.tool_name = tool.into();
+            grant.effect = effect;
+            grant.issued_by = no_review_issuer.clone();
+            assert!(grant.validate().is_err(), "{tool} must not be accepted");
+        }
+        let mut exporting_read = exemption_grant();
+        exporting_read.tool_name = crate::tool_names::DESKTOP_INSPECT_SESSION.into();
+        exporting_read.effect = CapabilityEffect::ReadDevice;
+        exporting_read.use_policy = CapabilityGrantUsePolicy::Reusable;
+        exporting_read.canonical_input_digest_sha256 = None;
+        exporting_read.remaining_uses = 4;
+        exporting_read.limits.max_calls = 4;
+        exporting_read.issued_by = no_review_issuer.clone();
+        exporting_read.export_destinations =
+            vec![crate::data_lineage::DestinationIdentity::WebResearch {
+                connector_id: "connector-1".into(),
+            }];
+        assert!(exporting_read.validate().is_err());
+        let mut reusable = exemption_grant();
+        reusable.tool_name = crate::tool_names::DESKTOP_RUN_UI_ACTIONS.into();
+        reusable.effect = CapabilityEffect::MutateApplication;
+        reusable.use_policy = CapabilityGrantUsePolicy::Reusable;
+        reusable.issued_by = no_review_issuer.clone();
+        assert!(reusable.validate().is_err());
+
+        let mut exporting = exemption_grant();
+        exporting.tool_name = crate::tool_names::DESKTOP_SEND_RAW_INPUT.into();
+        exporting.effect = CapabilityEffect::InputFallback;
+        exporting.issued_by = no_review_issuer;
+        exporting.export_destinations =
+            vec![crate::data_lineage::DestinationIdentity::WebResearch {
+                connector_id: "connector-1".into(),
+            }];
+        assert!(exporting.validate().is_err());
     }
 }

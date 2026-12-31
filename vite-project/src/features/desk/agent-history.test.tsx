@@ -23,7 +23,7 @@ describe('agent history', () => {
         fireEvent.click(screen.getByRole('button', { name: 'pages.aiAgent.history.delete' }));
         const dialog = screen.getByRole('dialog', { name: 'pages.aiAgent.history.deleteTitle' });
         fireEvent.click(within(dialog).getByRole('button', { name: 'pages.aiAgent.history.delete' }));
-        await waitFor(() => expect(deleted).toHaveBeenCalledWith('intent'));
+        await waitFor(() => expect(deleted).toHaveBeenCalledWith('intent', 'personal-session'));
         expect(fetcher).toHaveBeenCalledWith('/api/my/ai-agent-session/delete', expect.objectContaining({
             method: 'POST', body: JSON.stringify({ session: 'personal-session' }),
         }));
@@ -81,6 +81,59 @@ describe('agent history', () => {
         expect(await screen.findByText('pages.aiAgent.history.empty')).toBeTruthy();
     });
 
+    it('shows a distinct icon for collaboration sessions and opens them read-only by sessionId', async () => {
+        const collabRow = {
+            sessionId: 'collab:1:dev-1:abc',
+            conversationId: null,
+            title: 'Open calculator',
+            updatedAt: '2026-12-30T10:00:00Z',
+        };
+        const normalRow = {
+            sessionId: 'agent:1:dev-1:xyz',
+            conversationId: 'conv-1',
+            title: 'Normal chat',
+            updatedAt: '2026-12-30T09:00:00Z',
+        };
+        const fetcher = vi.fn(async (_url: string, options?: RequestInit) => ({
+            ok: true,
+            json: async () => options?.method === 'POST'
+                ? { data: { deleted: true } }
+                : { data: { sessions: [collabRow, normalRow] } },
+        }));
+        vi.stubGlobal('fetch', fetcher);
+        const onSelect = vi.fn().mockReturnValue(true);
+        const onSelectSession = vi.fn().mockReturnValue(true);
+        const onDeleted = vi.fn();
+        render(
+            <AgentHistory
+                deskId="d"
+                disabled={false}
+                onSelect={onSelect}
+                onSelectSession={onSelectSession}
+                onDeleted={onDeleted}
+            />,
+        );
+        fireEvent.click(screen.getByRole('button', { name: 'pages.aiAgent.history.title' }));
+        const collabTitle = await screen.findByText('Open calculator');
+        const normalTitle = await screen.findByText('Normal chat');
+        expect(screen.getAllByTestId('agent-history-collab-icon')).toHaveLength(1);
+        const collabButton = collabTitle.closest('button')!;
+        expect(collabButton).not.toBeDisabled();
+        expect(normalTitle.closest('button')!.querySelector('[data-testid="agent-history-collab-icon"]')).toBeNull();
+        fireEvent.click(collabButton);
+        expect(onSelectSession).toHaveBeenCalledWith('collab:1:dev-1:abc');
+        expect(onSelect).not.toHaveBeenCalled();
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+        fireEvent.click(screen.getByRole('button', { name: 'pages.aiAgent.history.title' }));
+        await screen.findByText('Open calculator');
+        const deleteButtons = screen.getAllByRole('button', { name: 'pages.aiAgent.history.delete' });
+        fireEvent.click(deleteButtons[0]);
+        const dialog = screen.getByRole('dialog', { name: 'pages.aiAgent.history.deleteTitle' });
+        fireEvent.click(within(dialog).getByRole('button', { name: 'pages.aiAgent.history.delete' }));
+        await waitFor(() => expect(onDeleted).toHaveBeenCalledWith(null, 'collab:1:dev-1:abc'));
+    });
+
     it('does not switch away from an active task', async () => {
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: { sessions: [
             { sessionId: 's', conversationId: 'c', title: 'Previous task', updatedAt: '' },
@@ -107,7 +160,7 @@ it('shows a running spinner and confirms deletion before sending the request', a
     expect(within(dialog).getByText('pages.aiAgent.history.deleteRunning')).toBeTruthy();
     expect(fetcher).toHaveBeenCalledTimes(1);
     fireEvent.click(within(dialog).getByRole('button', { name: 'pages.aiAgent.history.delete' }));
-    await waitFor(() => expect(deleted).toHaveBeenCalledWith('c'));
+    await waitFor(() => expect(deleted).toHaveBeenCalledWith('c', 's'));
     expect(fetcher).toHaveBeenCalledWith('/api/my/ai-agent-session/delete', expect.objectContaining({
         method: 'POST', body: JSON.stringify({ connection: 'd', session: 's' }),
     }));

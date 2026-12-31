@@ -440,6 +440,7 @@ pub struct SignalAiAgentToolState {
     original_input: OnceLock<object_read::OriginalInput>,
     verified_read_labels: Mutex<HashMap<String, VerifiedReadLabel>>,
     observation: desk_diagnose_core::model_observability::tool::ToolObservationSlot,
+    collaboration: Option<Arc<crate::desktop_assistance::CollaborationTurnGuard>>,
 }
 
 #[derive(Clone)]
@@ -664,7 +665,49 @@ impl SignalAiAgentTools {
             original_input: OnceLock::new(),
             verified_read_labels: Mutex::new(HashMap::new()),
             observation: Default::default(),
+            collaboration: None,
         }))
+    }
+
+    pub(crate) fn with_collaboration(
+        mut self,
+        collaboration: Option<Arc<crate::desktop_assistance::CollaborationTurnGuard>>,
+    ) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("configure Provider before sharing")
+            .collaboration = collaboration;
+        self
+    }
+
+    fn check_collaboration_tool_dispatch(
+        &self,
+        tool_name: &str,
+        is_mutating: bool,
+    ) -> Result<(), AgentError> {
+        let Some(collab) = self.collaboration.as_deref() else {
+            return Ok(());
+        };
+        crate::desktop_assistance::global_desktop_assistance()
+            .verify_checkpoint(
+                desk_agent_protocol::desktop_assistance::CollaborationBindingCheckpoint::ToolDispatch,
+                &collab.binding,
+                &collab.ctx.request_id,
+                collab.frame_ref.as_ref(),
+            )
+            .map_err(|err| err.into_agent_error())?;
+        if !desk_diagnose_core::collaboration_scope::is_tool_allowed(
+            collab.execution_scope,
+            tool_name,
+            !is_mutating,
+        ) {
+            return Err(error(
+                AgentErrorKind::PermissionDenied,
+                "tool is not allowed in the current collaboration scope",
+                false,
+                true,
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn with_model_egress_policy(
@@ -1171,6 +1214,7 @@ impl ToolSeam for SignalAiAgentTools {
         session: &desk_diagnose_core::session::PersistedAgentSession,
         call: &ToolCall,
     ) -> Result<ReadOutcome, AgentError> {
+        self.check_collaboration_tool_dispatch(&call.name, false)?;
         desk_diagnose_core::future::boxed(|| self.read_external_issue(session, call)).await
     }
 
@@ -1182,6 +1226,12 @@ impl ToolSeam for SignalAiAgentTools {
         policy: &desk_diagnose_core::command_confirmation::CommandPolicyContext,
         authority: &desk_diagnose_core::command_confirmation::CommandAuthority,
     ) -> desk_diagnose_core::seam::ExecCompletion {
+        if let Err(err) = self.check_collaboration_tool_dispatch(&call.name, true) {
+            return desk_diagnose_core::seam::ExecCompletion {
+                outcome: Err(err),
+                version_advance: None,
+            };
+        }
         desk_diagnose_core::seam::ExecCompletion {
             outcome: desk_diagnose_core::future::boxed(|| {
                 self.execute_request_device_command(call, ctx, policy, authority)
@@ -1214,6 +1264,7 @@ impl ToolSeam for SignalAiAgentTools {
         session: &desk_diagnose_core::session::PersistedAgentSession,
         call: &ToolCall,
     ) -> Result<ReadOutcome, AgentError> {
+        self.check_collaboration_tool_dispatch(&call.name, false)?;
         desk_diagnose_core::future::boxed(|| self.read_request_device(session, call)).await
     }
 
@@ -1421,6 +1472,7 @@ impl ToolSeam for SignalAiAgentTools {
         )
     }
     async fn run_read(&self, call: &ToolCall) -> Result<ToolRunOutput, AgentError> {
+        self.check_collaboration_tool_dispatch(&call.name, false)?;
         match self.read_outcome(call).await? {
             ReadOutcome::Completed { output, .. } => Ok(output),
             ReadOutcome::PermissionRequired { .. } | ReadOutcome::GrantRequired { .. } => {
@@ -1458,6 +1510,12 @@ impl ToolSeam for SignalAiAgentTools {
         ctx: &ExecContext,
         version: Option<&desk_diagnose_core::action_version::ActionVersion>,
     ) -> ReadCompletion {
+        if let Err(err) = self.check_collaboration_tool_dispatch(&call.name, false) {
+            return ReadCompletion {
+                outcome: Err(err),
+                version_advance: None,
+            };
+        }
         if self.selected_device_fence.is_none()
             && desk_diagnose_core::request_devices::has_device_selector(call)
             && self
@@ -1508,6 +1566,7 @@ impl ToolSeam for SignalAiAgentTools {
         call: &ToolCall,
         ctx: &ExecContext,
     ) -> Result<ExecOutcome, AgentError> {
+        self.check_collaboration_tool_dispatch(&call.name, true)?;
         if call.name == desk_agent_protocol::tool_names::COMMAND_RUN {
             return self.authorize_and_execute_command(call, ctx, None).await;
         }
@@ -1520,6 +1579,12 @@ impl ToolSeam for SignalAiAgentTools {
         ctx: &ExecContext,
         _version: Option<&desk_diagnose_core::action_version::ActionVersion>,
     ) -> desk_diagnose_core::seam::ExecCompletion {
+        if let Err(err) = self.check_collaboration_tool_dispatch(&call.name, true) {
+            return desk_diagnose_core::seam::ExecCompletion {
+                outcome: Err(err),
+                version_advance: None,
+            };
+        }
         let outcome = if self.selected_device_fence.is_none()
             && desk_diagnose_core::request_devices::has_device_selector(call)
             && desk_diagnose_core::resolved_call::requires_proposal(&call.name)

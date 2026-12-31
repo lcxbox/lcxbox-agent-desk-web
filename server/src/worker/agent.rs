@@ -385,11 +385,22 @@ async fn dispatch_read_context(
                     let start_epoch = computer_use_broker.human_input_epoch();
                     let capture_permit = computer_use_broker
                         .acquire_screen_capture_permit(&params, &resolved.video_device_name)?;
-                    let output = collectors::screen_capture::collect(
+                    let mut output = collectors::screen_capture::collect(
                         &params,
                         &resolved,
                         capture_permit.window_target(),
                     )?;
+                    let sensitivity_scan = computer_use_broker::active_screenshot_sensitivity_scan(
+                        params.window.is_some(),
+                    );
+                    if let Err(err) = capture_permit.apply_active_screenshot_blackout(
+                        &mut output,
+                        &sensitivity_scan,
+                        true,
+                    ) {
+                        drop(output);
+                        return Err(err);
+                    }
                     if let Err(err) = capture_permit.validate_window_after_capture() {
                         // Never approve the already-captured frame on post-check failure; discard it first.
                         drop(output);
@@ -401,8 +412,6 @@ async fn dispatch_read_context(
                         }
                         return Err(err);
                     }
-                    #[cfg(target_os = "macos")]
-                    let mut output = output;
                     #[cfg(target_os = "macos")]
                     if params.window.is_none() {
                         computer_use_broker.record_raw_input_observation(start_epoch, &mut output);

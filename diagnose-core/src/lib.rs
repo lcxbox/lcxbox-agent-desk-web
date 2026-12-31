@@ -52,6 +52,7 @@ pub mod capability_risk;
 pub(crate) mod change_handles;
 pub mod chat;
 pub mod chunk;
+pub mod collaboration_scope;
 pub mod command_completion;
 pub mod command_confirmation;
 pub mod communication;

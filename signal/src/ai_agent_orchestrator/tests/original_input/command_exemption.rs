@@ -116,6 +116,8 @@ pub(super) async fn new_host_with(
                 interactive_session_incarnation: "desktop:worker".into(),
                 local_ceiling_revision: 1,
                 unattended_command_execution: false,
+                unattended_desktop_actions: false,
+                unattended_output_input: false,
                 capabilities: vec![ComputerUseCapabilityReadiness {
                     capability: Capability::CommandRunConfirmed,
                     adapter: ComputerUseAdapterRef {
@@ -679,6 +681,8 @@ async fn a_template_command_after_a_free_one_runs_exempt_after_the_decision() {
                 interactive_session_incarnation: "desktop:worker".into(),
                 local_ceiling_revision: 1,
                 unattended_command_execution: false,
+                unattended_desktop_actions: false,
+                unattended_output_input: false,
                 capabilities: vec![ComputerUseCapabilityReadiness {
                     capability: Capability::CommandRunConfirmed,
                     adapter: ComputerUseAdapterRef {

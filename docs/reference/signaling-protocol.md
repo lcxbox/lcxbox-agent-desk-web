@@ -51,3 +51,15 @@ On open-source / standalone hosts, outbound remote signaling (`signaling_url`) e
 ## Video Encoder Capabilities and Fallback
 
 `RemoteAccessInitializedData.video_encoder_capabilities` and `SuggestedSessionSettings.video_encoder` use forward-compatible wire items so controllers distinguish omitted capabilities (legacy fallback) from explicit empty/unknown capability sets. If the controller and host share no known compatible video encoder, the controller blocks sending an incompatible video Offer while still allowing a non-video Offer for file management.
+
+## Desktop Observation and Read-Only Collaboration Annotations (662–666)
+
+Remote desktop **AI Collaboration** uses dedicated signaling values for observation verification, revocation, and authenticated read-only multi-monitor annotations (restricted to trusted central host ↔ device daemon links; never multiplexed onto the whiteboard channel):
+
+| Value | Variant | Role | Direction and semantics |
+| --- | --- | --- | --- |
+| `662` | `VerifyDesktopObservation` | Request | Central host → device daemon: verify one live remote-desktop session still permits desktop observation |
+| `663` | `DesktopObservationVerified` | Response | Device daemon → central host: reply allowed or a closed deny reason (correlated by `request_id`) |
+| `664` | `DesktopObservationStateChanged` | Notification | Device daemon → central host: active revocation for session close, media pause, secure desktop, policy withdrawal, video source change, or `SensitiveContentDetected` |
+| `665` | `DisplayCollaborationAnnotation` | Request | Central host → device daemon: display or clear transient read-only collaboration annotations bound to the owner's live session |
+| `666` | `CollaborationAnnotationDisplayed` | Response | Device daemon → central host: reply displayed/cleared or a closed deny reason (correlated by `request_id`) |

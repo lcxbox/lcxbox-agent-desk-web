@@ -1,1 +1,0 @@
-{"type":"object","required":["summary","instruction"],"properties":{"annotation_order":{"type":["integer","null"],"format":"int32","minimum":0},"instruction":{"type":"string"},"summary":{"type":"string"},"target_hint":{"type":["string","null"]}},"x-readme-ref-name":"DesktopAssistanceHandoffProposal"}

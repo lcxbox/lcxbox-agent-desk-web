@@ -714,6 +714,8 @@ fn readiness_feeds_the_device_sandbox_used_by_command_policy() {
         interactive_session_incarnation: "worker-1".into(),
         local_ceiling_revision: 1,
         unattended_command_execution: false,
+        unattended_desktop_actions: false,
+        unattended_output_input: false,
         exec_sandbox: ExecSandboxSupport::Supported,
         exec_identity: ROOT,
         capabilities: vec![],

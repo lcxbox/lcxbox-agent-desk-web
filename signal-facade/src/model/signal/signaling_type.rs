@@ -539,6 +539,13 @@ pub enum SignalingType {
     /// media pauses, secure desktop activates, video source changes, or policy withdraws.
     #[wincode(tag = 664)]
     DesktopObservationStateChanged = 664,
+    /// Trusted central host → device daemon only: display or clear transient
+    /// collaboration annotations on the controlled desktop overlay.
+    #[wincode(tag = 665)]
+    DisplayCollaborationAnnotation = 665,
+    /// Device daemon → central host only: reply to [`Self::DisplayCollaborationAnnotation`].
+    #[wincode(tag = 666)]
+    CollaborationAnnotationDisplayed = 666,
     /// Error
     #[wincode(tag = -1)]
     Error = -1,

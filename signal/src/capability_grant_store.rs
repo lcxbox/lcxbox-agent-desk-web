@@ -408,7 +408,12 @@ impl SignalCapabilityGrantStore {
             ) {
                 continue;
             }
-            if grant.issued_by.ai_approval().is_some() {
+            let needs_parent_check = grant.issued_by.ai_approval().is_some()
+                || matches!(
+                    grant.issued_by,
+                    desk_agent_protocol::capability_grant::CapabilityGrantIssuer::OwnerNoReview(_)
+                );
+            if needs_parent_check {
                 let txn = self.db.begin_named().await?;
                 let session_row = agent_session::Entity::find()
                     .filter(agent_session::Column::ConversationId.eq(call.run_id))
@@ -417,15 +422,24 @@ impl SignalCapabilityGrantStore {
                 let valid = if let Some(row) = session_row {
                     let session = PersistedAgentSession::decode_json(&row.state_json)
                         .map_err(|e| DbErr::Custom(format!("invalid session: {e}")))?;
-                    match crate::agent_approval_store::current_grant_parent_with_deadline_on(
-                        &txn,
-                        &session,
-                        grant,
-                        call.now_unix_ms,
-                    )
-                    .await
-                    {
-                        Ok(_) => true,
+                    let check = if grant.issued_by.ai_approval().is_some() {
+                        crate::agent_approval_store::current_grant_parent_with_deadline_on(
+                            &txn,
+                            &session,
+                            grant,
+                            call.now_unix_ms,
+                        )
+                        .await
+                        .map(|_| ())
+                    } else {
+                        crate::agent_approval_store::current_no_review_parent_on(
+                            &txn, &session, grant,
+                        )
+                        .await
+                        .map(|_| ())
+                    };
+                    match check {
+                        Ok(()) => true,
                         Err(DbErr::Custom(_)) => false,
                         Err(err) => {
                             txn.rollback().await.ok();
@@ -479,7 +493,14 @@ impl SignalCapabilityGrantStore {
         grants: Vec<CapabilityGrant>,
         now_unix_ms: u64,
     ) -> Result<Vec<CapabilityGrant>, DbErr> {
-        if !grants.iter().any(|g| g.issued_by.ai_approval().is_some()) {
+        let needs_check = |g: &CapabilityGrant| {
+            g.issued_by.ai_approval().is_some()
+                || matches!(
+                    g.issued_by,
+                    desk_agent_protocol::capability_grant::CapabilityGrantIssuer::OwnerNoReview(_)
+                )
+        };
+        if !grants.iter().any(needs_check) {
             return Ok(grants);
         }
         let txn = self.db.begin_named().await?;
@@ -494,19 +515,26 @@ impl SignalCapabilityGrantStore {
             .map_err(|e| DbErr::Custom(format!("invalid session: {e}")))?;
         let mut live = Vec::with_capacity(grants.len());
         for grant in grants {
-            if grant.issued_by.ai_approval().is_some() {
+            if needs_check(&grant) {
                 let Some(session) = session.as_ref() else {
                     continue;
                 };
-                match crate::agent_approval_store::current_grant_parent_with_deadline_on(
-                    &txn,
-                    session,
-                    &grant,
-                    now_unix_ms,
-                )
-                .await
-                {
-                    Ok(_) => live.push(grant),
+                let check = if grant.issued_by.ai_approval().is_some() {
+                    crate::agent_approval_store::current_grant_parent_with_deadline_on(
+                        &txn,
+                        session,
+                        &grant,
+                        now_unix_ms,
+                    )
+                    .await
+                    .map(|_| ())
+                } else {
+                    crate::agent_approval_store::current_no_review_parent_on(&txn, session, &grant)
+                        .await
+                        .map(|_| ())
+                };
+                match check {
+                    Ok(()) => live.push(grant),
                     Err(DbErr::Custom(_)) => continue,
                     Err(err) => {
                         txn.rollback().await.ok();

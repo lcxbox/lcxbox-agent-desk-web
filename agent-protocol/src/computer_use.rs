@@ -1535,6 +1535,30 @@ pub enum RawInputKey {
     PageDown,
 }
 
+/// Modifier keys accepted in bounded [`RawInputStep::Hotkey`] actions.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    SchemaWrite,
+    SchemaRead,
+    ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum RawInputModifier {
+    Ctrl,
+    Alt,
+    Shift,
+    Meta,
+}
+
 /// One and only one bounded raw-input fallback step. A sealed plan containing
 /// this action must contain exactly one action, and completion remains
 /// unverified until a later semantic or screen observation proves the intended
@@ -1548,6 +1572,26 @@ pub enum RawInputStep {
         x: u32,
         y: u32,
         button: RawInputMouseButton,
+    },
+    DoubleClick {
+        x: u32,
+        y: u32,
+        button: RawInputMouseButton,
+    },
+    Drag {
+        from_x: u32,
+        from_y: u32,
+        to_x: u32,
+        to_y: u32,
+        button: RawInputMouseButton,
+    },
+    Hover {
+        x: u32,
+        y: u32,
+    },
+    Hotkey {
+        modifiers: Vec<RawInputModifier>,
+        key: RawInputKey,
     },
     KeyPress {
         key: RawInputKey,
@@ -2689,11 +2733,57 @@ fn validate_raw_input_action(action: &RawInputAction) -> Result<(), ComputerUseV
         ));
     }
     match &action.step {
-        RawInputStep::Click { x, y, .. } if *x < screen.width && *y < screen.height => {}
-        RawInputStep::Click { .. } => {
+        RawInputStep::Click { x, y, .. } | RawInputStep::DoubleClick { x, y, .. }
+            if *x < screen.width && *y < screen.height => {}
+        RawInputStep::Click { .. } | RawInputStep::DoubleClick { .. } => {
             return Err(ComputerUseValidationError::InvalidContextReference(
                 "raw input click is outside the observed display",
             ));
+        }
+        RawInputStep::Hover { x, y } if *x < screen.width && *y < screen.height => {}
+        RawInputStep::Hover { .. } => {
+            return Err(ComputerUseValidationError::InvalidContextReference(
+                "raw input hover is outside the observed display",
+            ));
+        }
+        RawInputStep::Drag {
+            from_x,
+            from_y,
+            to_x,
+            to_y,
+            ..
+        } if *from_x < screen.width
+            && *from_y < screen.height
+            && *to_x < screen.width
+            && *to_y < screen.height
+            && (from_x != to_x || from_y != to_y) => {}
+        RawInputStep::Drag { .. } => {
+            return Err(ComputerUseValidationError::InvalidContextReference(
+                "raw input drag must stay within the observed display and move",
+            ));
+        }
+        RawInputStep::Hotkey { modifiers, key } => {
+            if modifiers.is_empty() || modifiers.len() > 3 {
+                return Err(ComputerUseValidationError::InvalidContextReference(
+                    "raw input hotkey requires between 1 and 3 modifiers",
+                ));
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for modifier in modifiers {
+                if !seen.insert(*modifier) {
+                    return Err(ComputerUseValidationError::InvalidContextReference(
+                        "raw input hotkey modifiers must be unique",
+                    ));
+                }
+            }
+            let is_ctrl_alt_delete = seen.contains(&RawInputModifier::Ctrl)
+                && seen.contains(&RawInputModifier::Alt)
+                && *key == RawInputKey::Delete;
+            if is_ctrl_alt_delete {
+                return Err(ComputerUseValidationError::InvalidContextReference(
+                    "raw input hotkey combination is blocked",
+                ));
+            }
         }
         RawInputStep::TypeText { text }
             if !text.is_empty()
@@ -3409,6 +3499,14 @@ pub struct ComputerUseReadiness {
     /// Stamped by the host daemon from its current command ceiling.
     #[serde(default)]
     pub unattended_command_execution: bool,
+    /// Stamped by the host daemon from its current desktop-action no-review switch.
+    /// Completely independent of `unattended_command_execution` and `exec_enabled`.
+    #[serde(default)]
+    pub unattended_desktop_actions: bool,
+    /// Stamped by the host daemon from its current whole-output input no-review switch.
+    /// Completely independent of `unattended_command_execution` and `unattended_desktop_actions`.
+    #[serde(default)]
+    pub unattended_output_input: bool,
     /// Whether this worker can run commands in the write sandbox, probed once
     /// at worker start. No default: a missing report must not read as
     /// supported or unsupported by accident.
@@ -4251,6 +4349,8 @@ mod tests {
             interactive_session_incarnation: "session-1".to_string(),
             local_ceiling_revision: 1,
             unattended_command_execution: false,
+            unattended_desktop_actions: false,
+            unattended_output_input: false,
             exec_sandbox: crate::exec::ExecSandboxSupport::Supported,
             exec_identity: crate::exec::ExecIdentity {
                 elevated: false,
@@ -4293,6 +4393,8 @@ mod tests {
             interactive_session_incarnation: "session-1".into(),
             local_ceiling_revision: 1,
             unattended_command_execution: false,
+            unattended_desktop_actions: false,
+            unattended_output_input: false,
             exec_sandbox: crate::exec::ExecSandboxSupport::Unsupported(
                 crate::exec::ExecSandboxUnsupportedReason::NotImplemented,
             ),
@@ -4333,6 +4435,79 @@ mod tests {
         }
         readiness.context_references[0].object_ref.object_kind = ObjectKind::File;
         assert!(readiness.validate().is_err());
+    }
+
+    #[test]
+    fn extended_raw_input_steps_validate_bounds_and_modifiers() {
+        let valid_double = raw_plan(RawInputStep::DoubleClick {
+            x: 10,
+            y: 20,
+            button: RawInputMouseButton::Primary,
+        });
+        assert!(valid_double.validate().is_ok());
+
+        let oob_double = raw_plan(RawInputStep::DoubleClick {
+            x: 1920,
+            y: 20,
+            button: RawInputMouseButton::Primary,
+        });
+        assert!(oob_double.validate().is_err());
+
+        let valid_hover = raw_plan(RawInputStep::Hover { x: 100, y: 200 });
+        assert!(valid_hover.validate().is_ok());
+
+        let valid_drag = raw_plan(RawInputStep::Drag {
+            from_x: 10,
+            from_y: 10,
+            to_x: 200,
+            to_y: 150,
+            button: RawInputMouseButton::Primary,
+        });
+        assert!(valid_drag.validate().is_ok());
+
+        let zero_drag = raw_plan(RawInputStep::Drag {
+            from_x: 10,
+            from_y: 10,
+            to_x: 10,
+            to_y: 10,
+            button: RawInputMouseButton::Primary,
+        });
+        assert!(zero_drag.validate().is_err());
+
+        let valid_hotkey = raw_plan(RawInputStep::Hotkey {
+            modifiers: vec![RawInputModifier::Ctrl, RawInputModifier::Shift],
+            key: RawInputKey::Tab,
+        });
+        assert!(valid_hotkey.validate().is_ok());
+
+        let empty_hotkey = raw_plan(RawInputStep::Hotkey {
+            modifiers: vec![],
+            key: RawInputKey::Enter,
+        });
+        assert!(empty_hotkey.validate().is_err());
+
+        let dup_hotkey = raw_plan(RawInputStep::Hotkey {
+            modifiers: vec![RawInputModifier::Ctrl, RawInputModifier::Ctrl],
+            key: RawInputKey::Tab,
+        });
+        assert!(dup_hotkey.validate().is_err());
+
+        let too_many_hotkey = raw_plan(RawInputStep::Hotkey {
+            modifiers: vec![
+                RawInputModifier::Ctrl,
+                RawInputModifier::Alt,
+                RawInputModifier::Shift,
+                RawInputModifier::Meta,
+            ],
+            key: RawInputKey::Tab,
+        });
+        assert!(too_many_hotkey.validate().is_err());
+
+        let blocked_hotkey = raw_plan(RawInputStep::Hotkey {
+            modifiers: vec![RawInputModifier::Ctrl, RawInputModifier::Alt],
+            key: RawInputKey::Delete,
+        });
+        assert!(blocked_hotkey.validate().is_err());
     }
 
     #[test]

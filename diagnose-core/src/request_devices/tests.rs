@@ -331,6 +331,8 @@ async fn every_request_device_read_projects_parses_and_keeps_its_exact_target() 
                 interactive_session_incarnation: "worker".into(),
                 local_ceiling_revision: 1,
                 unattended_command_execution: false,
+                unattended_desktop_actions: false,
+                unattended_output_input: false,
                 exec_sandbox: desk_agent_protocol::exec::ExecSandboxSupport::Supported,
                 exec_identity: desk_agent_protocol::exec::ExecIdentity {
                     elevated: false,
@@ -1501,6 +1503,8 @@ fn each_request_device_reports_its_command_sandbox_and_identity() {
         interactive_session_incarnation: "worker-1".into(),
         local_ceiling_revision: 1,
         unattended_command_execution: false,
+        unattended_desktop_actions: false,
+        unattended_output_input: false,
         exec_sandbox,
         exec_identity,
         capabilities: vec![],
@@ -1715,6 +1719,7 @@ async fn plan_command(
         "command-permission",
         NOW,
         Some(&policy),
+        false,
     )
     .await
     .unwrap()
@@ -1982,6 +1987,8 @@ fn c2_projected_exec_command_and_platform_specific_sandbox_notes() {
         interactive_session_incarnation: "worker-1".into(),
         local_ceiling_revision: 1,
         unattended_command_execution: false,
+        unattended_desktop_actions: false,
+        unattended_output_input: false,
         exec_sandbox,
         exec_identity: standard,
         capabilities: vec![],
@@ -2175,6 +2182,8 @@ fn prerequisite_hints_distinguish_each_subagents_file_selection_and_directory_to
         interactive_session_incarnation: "worker-1".into(),
         local_ceiling_revision: 1,
         unattended_command_execution: false,
+        unattended_desktop_actions: false,
+        unattended_output_input: false,
         exec_sandbox: desk_agent_protocol::exec::ExecSandboxSupport::Supported,
         exec_identity: desk_agent_protocol::exec::ExecIdentity {
             elevated: false,

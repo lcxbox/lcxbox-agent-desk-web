@@ -246,6 +246,62 @@ impl SharedCaptureHandle {
     pub fn latest_content_frame(&self) -> Option<Arc<SharedFrame>> {
         self.inner.geometry.latest_content()
     }
+
+    /// Return the newest frame only when it strictly satisfies capture source,
+    /// native session, geometry generation, and post-action/max-age freshness
+    /// checks. Never returns pre-lock or pre-action stale frames.
+    pub fn fresh_content_frame_if_valid(
+        &self,
+        expected_key: &CaptureKey,
+        min_source_generation: u64,
+        not_before: Instant,
+        max_age: Duration,
+        now: Instant,
+    ) -> Option<Arc<SharedFrame>> {
+        if self.key() != expected_key {
+            return None;
+        }
+        let (current_generation, _) = self.geometry_snapshot();
+        let frame = self.latest_content_frame()?;
+        is_shared_frame_reusable(
+            &frame,
+            current_generation,
+            min_source_generation,
+            not_before,
+            max_age,
+            now,
+        )
+        .then_some(frame)
+    }
+}
+
+/// Pure reuse predicate for [`SharedFrame`]: enforces geometry generation,
+/// post-action lower bound (`capture_started >= not_before`), max age, and
+/// sane buffer dimensions.
+pub fn is_shared_frame_reusable(
+    frame: &SharedFrame,
+    current_geometry_generation: u64,
+    min_source_generation: u64,
+    not_before: Instant,
+    max_age: Duration,
+    now: Instant,
+) -> bool {
+    if frame.source_generation != current_geometry_generation
+        || frame.source_generation < min_source_generation
+    {
+        return false;
+    }
+    if frame.capture_started < not_before {
+        return false;
+    }
+    if now.saturating_duration_since(frame.capture_started) > max_age {
+        return false;
+    }
+    let min_row = frame.width.saturating_mul(4) as usize;
+    frame.width > 0
+        && frame.height > 0
+        && frame.stride as usize >= min_row
+        && frame.data.len() >= (frame.stride as usize).saturating_mul(frame.height as usize)
 }
 
 /// Registry of live capture instances, keyed by `(backend,
@@ -1637,5 +1693,60 @@ mod tests {
              DXGI and floods the log at the OS refresh rate (got {gco} \
              calls in 5 frames)"
         );
+    }
+
+    #[test]
+    fn shared_frame_reuse_rejects_stale_generation_pre_action_and_expired_frames() {
+        let now = Instant::now();
+        let make_frame = |source_generation, capture_started, w, h, stride, len| SharedFrame {
+            data: Bytes::from(vec![0u8; len]),
+            width: w,
+            height: h,
+            stride,
+            image_type: ImageType::BGRA,
+            dirty_rects: None,
+            content_changed: true,
+            cursor_update: None,
+            source_generation,
+            display_info: DisplayInfo::default(),
+            capture_started,
+        };
+
+        let fresh = make_frame(3, now - Duration::from_millis(50), 4, 2, 16, 32);
+        assert!(is_shared_frame_reusable(
+            &fresh,
+            3,
+            3,
+            now - Duration::from_millis(100),
+            Duration::from_millis(500),
+            now,
+        ));
+        // Wrong geometry generation rejected.
+        assert!(!is_shared_frame_reusable(
+            &fresh,
+            4,
+            3,
+            now - Duration::from_millis(100),
+            Duration::from_millis(500),
+            now,
+        ));
+        // Pre-action frame rejected.
+        assert!(!is_shared_frame_reusable(
+            &fresh,
+            3,
+            3,
+            now - Duration::from_millis(10),
+            Duration::from_millis(500),
+            now,
+        ));
+        // Expired frame rejected.
+        assert!(!is_shared_frame_reusable(
+            &fresh,
+            3,
+            3,
+            now - Duration::from_millis(100),
+            Duration::from_millis(20),
+            now,
+        ));
     }
 }

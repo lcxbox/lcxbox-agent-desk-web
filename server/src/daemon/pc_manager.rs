@@ -633,6 +633,29 @@ fn security_permission_is_tighter(previous: Option<bool>, current: Option<bool>)
     strictness(current) < strictness(previous)
 }
 
+/// Canonical identity of a remote-desktop video source.
+///
+/// Combines the selected capture backend (when explicitly configured) with the
+/// trimmed display device name so display switches, backend switches, and
+/// empty↔named transitions are detected uniformly everywhere.
+pub(crate) fn video_source_key_from_settings(
+    settings: &desk_signal_facade::model::desk_settings::DeskSettings,
+) -> Option<String> {
+    let device = settings.video_device_name.trim();
+    if device.is_empty() {
+        return None;
+    }
+    match settings
+        .image_capture
+        .as_deref()
+        .map(str::trim)
+        .filter(|backend| !backend.is_empty())
+    {
+        Some(backend) => Some(format!("{backend}:{device}")),
+        None => Some(device.to_string()),
+    }
+}
+
 impl PcRegistry {
     pub fn new() -> Self {
         Self::default()
@@ -1344,9 +1367,23 @@ impl PcRegistry {
         if pc.media_paused.load(std::sync::atomic::Ordering::Acquire) {
             return Err(Deny::MediaPaused);
         }
-        let video_source_key = (!pc.host_settings.video_device_name.is_empty())
-            .then(|| pc.host_settings.video_device_name.clone());
+        let video_source_key = video_source_key_from_settings(&pc.host_settings);
         Ok(video_source_key)
+    }
+
+    /// Return the current owner-full remote-desktop video source key and epoch
+    /// for collaboration annotation binding and session verification.
+    pub async fn active_desktop_video_source(
+        &self,
+        controller_connection_id: &str,
+        connection_epoch: &str,
+        origin: &AdmissionOrigin,
+    ) -> Result<
+        Option<String>,
+        desk_agent_protocol::desktop_observation::DesktopObservationDenyReason,
+    > {
+        self.verify_desktop_observation_session(controller_connection_id, connection_epoch, origin)
+            .await
     }
 
     pub async fn connections_for_origin(&self, origin: &AdmissionOrigin) -> Vec<String> {

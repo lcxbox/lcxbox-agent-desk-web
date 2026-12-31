@@ -1,4 +1,4 @@
-//! Host-side `deepseek_speech_v1` ASR (HTTPS multipart) and TTS (`wss://` PCM)
+//! Host-side `deepseek_speech_v1` and `openai_compatible_v1` ASR and TTS
 //! dialing for the OSS signal server.
 //!
 //! Reuses `model_dial::SsrfResolver`, `shared_tls_config()`, and
@@ -24,6 +24,84 @@ use crate::speech_gateway::SpeechGatewayConfig;
 
 const MAX_ASR_RESPONSE_BYTES: usize = 256 * 1024;
 const CONNECT_TIMEOUT_SECS: u64 = 15;
+const OPENAI_COMPAT_ASR_MODEL: &str = "whisper-1";
+const OPENAI_COMPAT_TTS_MODEL: &str = "tts-1";
+const OPENAI_COMPAT_DEFAULT_VOICE: &str = "alloy";
+const TTS_HTTP_CHUNK_READ_LIMIT: usize = 64 * 1024;
+
+/// Build the OpenAI-compatible ASR endpoint URL from a validated base URL.
+pub(crate) fn openai_asr_url(base_url: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if trimmed.ends_with("/v1") {
+        format!("{trimmed}/audio/transcriptions")
+    } else {
+        format!("{trimmed}/v1/audio/transcriptions")
+    }
+}
+
+/// Build the OpenAI-compatible TTS endpoint URL from a validated base URL.
+pub(crate) fn openai_tts_url(base_url: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if trimmed.ends_with("/v1") {
+        format!("{trimmed}/audio/speech")
+    } else {
+        format!("{trimmed}/v1/audio/speech")
+    }
+}
+
+fn encode_openai_multipart_wav(boundary: &str, filename: &str, wav_bytes: &[u8]) -> Vec<u8> {
+    let safe_name = filename.replace(['"', '\r', '\n', '\\'], "_");
+    let mut body = Vec::with_capacity(wav_bytes.len() + 384);
+    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    body.extend_from_slice(b"Content-Disposition: form-data; name=\"model\"\r\n\r\n");
+    body.extend_from_slice(OPENAI_COMPAT_ASR_MODEL.as_bytes());
+    body.extend_from_slice(format!("\r\n--{boundary}\r\n").as_bytes());
+    body.extend_from_slice(
+        format!("Content-Disposition: form-data; name=\"file\"; filename=\"{safe_name}\"\r\n")
+            .as_bytes(),
+    );
+    body.extend_from_slice(b"Content-Type: audio/wav\r\n\r\n");
+    body.extend_from_slice(wav_bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    body
+}
+
+pub(crate) fn parse_openai_asr_response(
+    body: &str,
+    estimated_duration_ms: u64,
+) -> Result<DeepseekAsrResponse, &'static str> {
+    #[derive(serde::Deserialize)]
+    struct OpenAiAsrBody {
+        text: String,
+        #[serde(default)]
+        duration: Option<f64>,
+    }
+    let parsed: OpenAiAsrBody = serde_json::from_str(body).map_err(|_| "invalid_asr_response")?;
+    let duration_ms = parsed
+        .duration
+        .filter(|d| d.is_finite() && *d >= 0.0)
+        .map(|d| (d * 1000.0).round() as u64)
+        .unwrap_or(estimated_duration_ms);
+    Ok(DeepseekAsrResponse {
+        request_id: String::new(),
+        text: parsed.text,
+        duration_ms,
+    })
+}
+
+pub(crate) fn encode_openai_tts_body(text: &str, voice: Option<&str>) -> String {
+    let selected_voice = voice
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or(OPENAI_COMPAT_DEFAULT_VOICE);
+    serde_json::json!({
+        "model": OPENAI_COMPAT_TTS_MODEL,
+        "input": text,
+        "voice": selected_voice,
+        "response_format": "pcm",
+    })
+    .to_string()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpeechDialError {
@@ -103,7 +181,7 @@ fn encode_multipart_wav(boundary: &str, filename: &str, wav_bytes: &[u8]) -> Vec
     body
 }
 
-/// Submit a single WAV utterance to `<base_url>/v1/tools/asr`.
+/// Submit a single WAV utterance using the configured speech wire protocol.
 pub async fn transcribe_wav(
     cfg: &SpeechGatewayConfig,
     wav_bytes: &[u8],
@@ -113,9 +191,9 @@ pub async fn transcribe_wav(
     if !cfg.enabled || !cfg.asr_enabled {
         return Err(SpeechDialError::Disabled);
     }
-    if cfg.speech_wire_protocol != Some(SpeechWireProtocol::DeepseekSpeechV1) {
-        return Err(SpeechDialError::Misconfigured("unsupported_protocol"));
-    }
+    let protocol = cfg
+        .speech_wire_protocol
+        .ok_or(SpeechDialError::Misconfigured("unsupported_protocol"))?;
     let base_url = cfg
         .base_url
         .as_deref()
@@ -134,9 +212,17 @@ pub async fn transcribe_wav(
 
     let timeout = Duration::from_millis(u64::from(cfg.request_timeout_ms));
     let client = build_client(base_url, timeout)?;
-    let url = deepseek_asr_url(base_url);
     let boundary = format!("lad-asr-{}", uuid::Uuid::new_v4().simple());
-    let body = encode_multipart_wav(&boundary, filename, wav_bytes);
+    let (url, body) = match protocol {
+        SpeechWireProtocol::DeepseekSpeechV1 => (
+            deepseek_asr_url(base_url),
+            encode_multipart_wav(&boundary, filename, wav_bytes),
+        ),
+        SpeechWireProtocol::OpenaiCompatibleV1 => (
+            openai_asr_url(base_url),
+            encode_openai_multipart_wav(&boundary, filename, wav_bytes),
+        ),
+    };
     let content_type = format!("multipart/form-data; boundary={boundary}");
 
     let send_fut = client
@@ -172,10 +258,19 @@ pub async fn transcribe_wav(
             message: msg,
         });
     }
-    parse_deepseek_asr_response(&text).map_err(|e| SpeechDialError::PostDispatch(e.to_string()))
+    match protocol {
+        SpeechWireProtocol::DeepseekSpeechV1 => parse_deepseek_asr_response(&text)
+            .map_err(|e| SpeechDialError::PostDispatch(e.to_string())),
+        SpeechWireProtocol::OpenaiCompatibleV1 => {
+            let est = desk_diagnose_core::desktop_assistance::estimate_wav_duration_ms(wav_bytes)
+                .unwrap_or(0);
+            parse_openai_asr_response(&text, est)
+                .map_err(|e| SpeechDialError::PostDispatch(e.to_string()))
+        }
+    }
 }
 
-/// Stream 24 kHz mono 16-bit PCM chunks from `wss://<host>/v1/tools/tts?format=pcm`.
+/// Stream 24 kHz mono 16-bit PCM chunks using the configured speech wire protocol.
 pub async fn stream_tts_pcm(
     cfg: &SpeechGatewayConfig,
     text: &str,
@@ -186,9 +281,9 @@ pub async fn stream_tts_pcm(
     if !cfg.enabled || !cfg.tts_enabled {
         return Err(SpeechDialError::Disabled);
     }
-    if cfg.speech_wire_protocol != Some(SpeechWireProtocol::DeepseekSpeechV1) {
-        return Err(SpeechDialError::Misconfigured("unsupported_protocol"));
-    }
+    let protocol = cfg
+        .speech_wire_protocol
+        .ok_or(SpeechDialError::Misconfigured("unsupported_protocol"))?;
     let base_url = cfg
         .base_url
         .as_deref()
@@ -205,10 +300,83 @@ pub async fn stream_tts_pcm(
         return Err(SpeechDialError::Cancelled);
     }
 
-    let ws_url = deepseek_tts_ws_url(base_url).map_err(SpeechDialError::Misconfigured)?;
     let timeout = Duration::from_millis(u64::from(cfg.request_timeout_ms));
     let client = build_client(base_url, timeout)?;
     let voice = voice_override.or(cfg.voice.as_deref());
+
+    if protocol == SpeechWireProtocol::OpenaiCompatibleV1 {
+        let url = openai_tts_url(base_url);
+        let body = encode_openai_tts_body(text, voice);
+        let send_fut = client
+            .post(&url)
+            .insert_header(("Authorization", format!("Bearer {api_key}")))
+            .insert_header(("Content-Type", "application/json"))
+            .send_body(body);
+        let mut response = tokio::select! {
+            _ = cancel.cancelled() => return Err(SpeechDialError::Cancelled),
+            res = send_fut => res.map_err(|e| SpeechDialError::PostDispatch(e.to_string()))?,
+        };
+        let status = response.status();
+        if !status.is_success() {
+            let payload = response
+                .body()
+                .limit(MAX_ASR_RESPONSE_BYTES)
+                .await
+                .unwrap_or_default();
+            let err_text = String::from_utf8_lossy(&payload);
+            let msg = serde_json::from_str::<serde_json::Value>(&err_text)
+                .ok()
+                .and_then(|v| {
+                    v.get("error")
+                        .and_then(|e| e.get("message"))
+                        .and_then(|m| m.as_str())
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| "upstream_tts_error".to_string());
+            return Err(SpeechDialError::UpstreamHttp {
+                status: status.as_u16(),
+                message: msg,
+            });
+        }
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mut pcm_bytes: u64 = 0;
+        let mut carry: Option<u8> = None;
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => return Err(SpeechDialError::Cancelled),
+                _ = tokio::time::sleep_until(deadline) => {
+                    return Err(SpeechDialError::PostDispatch("tts_timeout".into()));
+                }
+                chunk = response.next() => match chunk {
+                    Some(Ok(bytes)) => {
+                        let mut buf = Vec::with_capacity(bytes.len() + usize::from(carry.is_some()));
+                        if let Some(prev) = carry.take() {
+                            buf.push(prev);
+                        }
+                        buf.extend_from_slice(&bytes);
+                        if buf.len() % 2 == 1 {
+                            carry = buf.pop();
+                        }
+                        for piece in buf.chunks(TTS_HTTP_CHUNK_READ_LIMIT) {
+                            if piece.is_empty() {
+                                continue;
+                            }
+                            pcm_bytes = pcm_bytes.saturating_add(piece.len() as u64);
+                            if chunk_tx.send(piece.to_vec()).await.is_err() {
+                                return Err(SpeechDialError::Cancelled);
+                            }
+                        }
+                    }
+                    Some(Err(e)) => {
+                        return Err(SpeechDialError::PostDispatch(e.to_string()));
+                    }
+                    None => return Ok(pcm_bytes),
+                }
+            }
+        }
+    }
+
+    let ws_url = deepseek_tts_ws_url(base_url).map_err(SpeechDialError::Misconfigured)?;
 
     let connect_fut = client
         .ws(&ws_url)
@@ -300,6 +468,37 @@ mod tests {
         assert!(text.contains("filename=\"clip_1__.wav\""));
         assert!(text.contains("Content-Type: audio/wav"));
         assert!(body.windows(wav.len()).any(|w| w == wav));
+    }
+
+    #[test]
+    fn openai_compatible_v1_urls_and_codecs_work() {
+        assert_eq!(
+            openai_asr_url("https://api.example.com"),
+            "https://api.example.com/v1/audio/transcriptions"
+        );
+        assert_eq!(
+            openai_asr_url("https://api.example.com/v1/"),
+            "https://api.example.com/v1/audio/transcriptions"
+        );
+        assert_eq!(
+            openai_tts_url("https://api.example.com"),
+            "https://api.example.com/v1/audio/speech"
+        );
+        assert_eq!(
+            openai_tts_url("https://api.example.com/v1"),
+            "https://api.example.com/v1/audio/speech"
+        );
+        let parsed =
+            parse_openai_asr_response(r#"{"text":"hello world","duration":1.25}"#, 999).unwrap();
+        assert_eq!(parsed.text, "hello world");
+        assert_eq!(parsed.duration_ms, 1250);
+        let fallback = parse_openai_asr_response(r#"{"text":"fallback"}"#, 800).unwrap();
+        assert_eq!(fallback.duration_ms, 800);
+        let body: serde_json::Value =
+            serde_json::from_str(&encode_openai_tts_body("hi", None)).unwrap();
+        assert_eq!(body["response_format"], "pcm");
+        assert_eq!(body["voice"], "alloy");
+        assert_eq!(body["input"], "hi");
     }
 
     #[actix_web::test]

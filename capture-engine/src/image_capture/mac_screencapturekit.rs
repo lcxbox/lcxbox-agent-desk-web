@@ -589,8 +589,10 @@ impl MacScreencaptureKitImageCapture {
         let height = display.height();
         self.width = width;
         self.height = height;
-        self.current_display.desktop_coordinates.right = width as i32;
-        self.current_display.desktop_coordinates.bottom = height as i32;
+        self.current_display.desktop_coordinates.right =
+            self.current_display.desktop_coordinates.left + width as i32;
+        self.current_display.desktop_coordinates.bottom =
+            self.current_display.desktop_coordinates.top + height as i32;
         self.current_display.resolutions = vec![Resolution::new(width, height)];
         self.current_display.current_capture_resolution = Some(Resolution::new(width, height));
 
@@ -710,8 +712,10 @@ impl MacScreencaptureKitImageCapture {
         self.backing_scale = display_backing_scale(self.target_display_id);
         self.width = width;
         self.height = height;
-        self.current_display.desktop_coordinates.right = width as i32;
-        self.current_display.desktop_coordinates.bottom = height as i32;
+        self.current_display.desktop_coordinates.right =
+            self.current_display.desktop_coordinates.left + width as i32;
+        self.current_display.desktop_coordinates.bottom =
+            self.current_display.desktop_coordinates.top + height as i32;
         self.current_display.resolutions = vec![Resolution::new(width, height)];
         self.current_display.current_capture_resolution = Some(Resolution::new(width, height));
         log::info!(

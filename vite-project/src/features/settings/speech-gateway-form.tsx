@@ -10,7 +10,11 @@ import { useSettingsDraft, useSettingsSaved } from '../flags/settings-drafts';
 
 const MIN_TIMEOUT_MS = 1_000;
 const MAX_TIMEOUT_MS = 120_000;
-const DEFAULT_PROTOCOL = 'deepseek_speech_v1';
+const DEFAULT_PROTOCOL: SpeechWireProtocol = 'deepseek_speech_v1';
+
+export type SpeechWireProtocol = 'deepseek_speech_v1' | 'openai_compatible_v1';
+export type SpeechAudioFormat = 'pcm' | 'wav' | 'mp3' | 'opus';
+export type SpeechBillingUnit = 'seconds' | 'chars' | 'tokens';
 
 export interface SpeechGatewayPublicView {
     enabled: boolean;
@@ -23,6 +27,10 @@ export interface SpeechGatewayPublicView {
     base_url?: string | null;
     api_key_set: boolean;
     voice?: string | null;
+    asr_model?: string | null;
+    tts_model?: string | null;
+    audio_format?: string | null;
+    billing_unit?: string | null;
     request_timeout_ms: number;
     connection_revision: string;
     configuration_revision: string;
@@ -38,6 +46,10 @@ export interface SpeechGatewayUpdatePayload {
     base_url?: string | null;
     api_key?: string | null;
     voice?: string | null;
+    asr_model?: string | null;
+    tts_model?: string | null;
+    audio_format?: string | null;
+    billing_unit?: string | null;
     request_timeout_ms?: number | null;
 }
 
@@ -55,9 +67,13 @@ export function SpeechGatewayForm({ api }: { api: SpeechGatewaySettingsApi }) {
     const [enabled, setEnabled] = useState(false);
     const [asrEnabled, setAsrEnabled] = useState(false);
     const [ttsEnabled, setTtsEnabled] = useState(false);
-    const [protocol, setProtocol] = useState(DEFAULT_PROTOCOL);
+    const [protocol, setProtocol] = useState<string>(DEFAULT_PROTOCOL);
     const [baseUrl, setBaseUrl] = useState('');
     const [voice, setVoice] = useState('');
+    const [asrModel, setAsrModel] = useState('');
+    const [ttsModel, setTtsModel] = useState('');
+    const [audioFormat, setAudioFormat] = useState<string>('pcm');
+    const [billingUnit, setBillingUnit] = useState<string>('chars');
     const [timeoutMs, setTimeoutMs] = useState('30000');
     const [keyMode, setKeyMode] = useState<KeyMode>('keep');
     const [apiKey, setApiKey] = useState('');
@@ -72,6 +88,7 @@ export function SpeechGatewayForm({ api }: { api: SpeechGatewaySettingsApi }) {
     const timeoutInvalid = !Number.isInteger(parsedTimeout) || parsedTimeout < MIN_TIMEOUT_MS || parsedTimeout > MAX_TIMEOUT_MS;
     const keyInvalid = keyMode === 'replace' && !apiKey.trim();
 
+    const isOpenAiCompat = protocol === 'openai_compatible_v1';
     const dirty = Boolean(
         config && (
             enabled !== config.enabled
@@ -80,6 +97,10 @@ export function SpeechGatewayForm({ api }: { api: SpeechGatewaySettingsApi }) {
             || protocol !== (config.speech_wire_protocol ?? DEFAULT_PROTOCOL)
             || baseUrl !== (config.base_url ?? '')
             || voice !== (config.voice ?? '')
+            || asrModel !== (config.asr_model ?? '')
+            || ttsModel !== (config.tts_model ?? '')
+            || audioFormat !== (config.audio_format ?? 'pcm')
+            || billingUnit !== (config.billing_unit ?? 'chars')
             || timeoutMs !== String(config.request_timeout_ms)
             || keyMode !== 'keep'
         ),
@@ -94,6 +115,10 @@ export function SpeechGatewayForm({ api }: { api: SpeechGatewaySettingsApi }) {
         setProtocol(value.speech_wire_protocol ?? DEFAULT_PROTOCOL);
         setBaseUrl(value.base_url ?? '');
         setVoice(value.voice ?? '');
+        setAsrModel(value.asr_model ?? '');
+        setTtsModel(value.tts_model ?? '');
+        setAudioFormat(value.audio_format ?? 'pcm');
+        setBillingUnit(value.billing_unit ?? 'chars');
         setTimeoutMs(String(value.request_timeout_ms));
         setKeyMode('keep');
         setApiKey('');
@@ -144,6 +169,14 @@ export function SpeechGatewayForm({ api }: { api: SpeechGatewaySettingsApi }) {
             voice: voice.trim(),
             request_timeout_ms: parsedTimeout,
             api_key: keyMode === 'clear' ? '' : keyMode === 'replace' ? apiKey.trim() : null,
+            ...(isOpenAiCompat
+                ? {
+                    asr_model: asrModel.trim() || null,
+                    tts_model: ttsModel.trim() || null,
+                    audio_format: audioFormat || null,
+                    billing_unit: billingUnit || null,
+                }
+                : {}),
         };
         try {
             const updated = await api.save(payload);
@@ -199,8 +232,51 @@ export function SpeechGatewayForm({ api }: { api: SpeechGatewaySettingsApi }) {
                                 <span>{t('pages.speechGateway.protocol')}</span>
                                 <SelectField value={protocol} disabled={busy} onValueChange={setProtocol}>
                                     <SelectItem value="deepseek_speech_v1">deepseek_speech_v1</SelectItem>
+                                    <SelectItem value="openai_compatible_v1">openai_compatible_v1</SelectItem>
                                 </SelectField>
                             </label>
+
+                            {isOpenAiCompat && (
+                                <div className="grid gap-4 rounded-md border p-3 sm:grid-cols-2">
+                                    <label className="block space-y-2 text-sm">
+                                        <span>{t('pages.speechGateway.asrModel')}</span>
+                                        <Input
+                                            value={asrModel}
+                                            disabled={busy}
+                                            maxLength={128}
+                                            placeholder="whisper-1"
+                                            onChange={(event) => setAsrModel(event.target.value)}
+                                        />
+                                    </label>
+                                    <label className="block space-y-2 text-sm">
+                                        <span>{t('pages.speechGateway.ttsModel')}</span>
+                                        <Input
+                                            value={ttsModel}
+                                            disabled={busy}
+                                            maxLength={128}
+                                            placeholder="gpt-4o-mini-tts"
+                                            onChange={(event) => setTtsModel(event.target.value)}
+                                        />
+                                    </label>
+                                    <label className="block space-y-2 text-sm">
+                                        <span>{t('pages.speechGateway.audioFormat')}</span>
+                                        <SelectField value={audioFormat} disabled={busy} onValueChange={setAudioFormat}>
+                                            <SelectItem value="pcm">pcm</SelectItem>
+                                            <SelectItem value="wav">wav</SelectItem>
+                                            <SelectItem value="mp3">mp3</SelectItem>
+                                            <SelectItem value="opus">opus</SelectItem>
+                                        </SelectField>
+                                    </label>
+                                    <label className="block space-y-2 text-sm">
+                                        <span>{t('pages.speechGateway.billingUnit')}</span>
+                                        <SelectField value={billingUnit} disabled={busy} onValueChange={setBillingUnit}>
+                                            <SelectItem value="seconds">{t('pages.speechGateway.billingUnit.seconds')}</SelectItem>
+                                            <SelectItem value="chars">{t('pages.speechGateway.billingUnit.chars')}</SelectItem>
+                                            <SelectItem value="tokens">{t('pages.speechGateway.billingUnit.tokens')}</SelectItem>
+                                        </SelectField>
+                                    </label>
+                                </div>
+                            )}
 
                             <label className="block space-y-2 text-sm">
                                 <span>{t('pages.speechGateway.baseUrl')}</span>

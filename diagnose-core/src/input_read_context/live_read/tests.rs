@@ -22,6 +22,8 @@ fn readiness() -> ComputerUseReadiness {
         interactive_session_incarnation: "worker-1".into(),
         local_ceiling_revision: 1,
         unattended_command_execution: false,
+        unattended_desktop_actions: false,
+        unattended_output_input: false,
         exec_sandbox: desk_agent_protocol::exec::ExecSandboxSupport::Supported,
         exec_identity: desk_agent_protocol::exec::ExecIdentity {
             elevated: false,

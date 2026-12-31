@@ -3,24 +3,24 @@
 * Do not edit manually.
 */
 
-import type { DesktopAssistanceTtsWsQueryResponse } from "../../types.ts";
+import type { DesktopAssistanceTtsWsQueryResponse, DesktopAssistanceTtsWsQueryParams } from "../../types.ts";
 import type { Client, RequestConfig, ResponseErrorConfig } from "@/lib/kubb-client";
 import type { QueryKey, QueryClient, UseSuspenseQueryOptions, UseSuspenseQueryResult } from "@tanstack/react-query";
 import { desktopAssistanceTtsWs } from "../../clients.ts";
 import { queryOptions, useSuspenseQuery } from "@tanstack/react-query";
 
-export const desktopAssistanceTtsWsSuspenseQueryKey = () => [{ url: '/api/desktop-assistance/tts/ws' }] as const
+export const desktopAssistanceTtsWsSuspenseQueryKey = (params?: DesktopAssistanceTtsWsQueryParams) => [{ url: '/api/desktop-assistance/tts/ws' }, ...(params ? [params] : [])] as const
 
 export type DesktopAssistanceTtsWsSuspenseQueryKey = ReturnType<typeof desktopAssistanceTtsWsSuspenseQueryKey>
 
-export function desktopAssistanceTtsWsSuspenseQueryOptions(config: Partial<RequestConfig> & { client?: Client } = {}) {
+export function desktopAssistanceTtsWsSuspenseQueryOptions(params?: DesktopAssistanceTtsWsQueryParams, config: Partial<RequestConfig> & { client?: Client } = {}) {
 
-        const queryKey = desktopAssistanceTtsWsSuspenseQueryKey()
+        const queryKey = desktopAssistanceTtsWsSuspenseQueryKey(params)
         return queryOptions<DesktopAssistanceTtsWsQueryResponse, ResponseErrorConfig<Error>, DesktopAssistanceTtsWsQueryResponse, typeof queryKey>({
          
          queryKey,
          queryFn: async ({ signal }) => {
-            return desktopAssistanceTtsWs({ ...config, signal: config.signal ?? signal })
+            return desktopAssistanceTtsWs(params, { ...config, signal: config.signal ?? signal })
          },
         })
 
@@ -30,7 +30,7 @@ export function desktopAssistanceTtsWsSuspenseQueryOptions(config: Partial<Reque
  * @summary Open authenticated WebSocket for desktop assistance TTS PCM playback
  * {@link /api/desktop-assistance/tts/ws}
  */
-export function useDesktopAssistanceTtsWsSuspense<TData = DesktopAssistanceTtsWsQueryResponse, TQueryKey extends QueryKey = DesktopAssistanceTtsWsSuspenseQueryKey>(options: 
+export function useDesktopAssistanceTtsWsSuspense<TData = DesktopAssistanceTtsWsQueryResponse, TQueryKey extends QueryKey = DesktopAssistanceTtsWsSuspenseQueryKey>(params?: DesktopAssistanceTtsWsQueryParams, options: 
 {
   query?: Partial<UseSuspenseQueryOptions<DesktopAssistanceTtsWsQueryResponse, ResponseErrorConfig<Error>, TData, TQueryKey>> & { client?: QueryClient },
   client?: Partial<RequestConfig> & { client?: Client }
@@ -39,11 +39,11 @@ export function useDesktopAssistanceTtsWsSuspense<TData = DesktopAssistanceTtsWs
 
          const { query: queryConfig = {}, client: config = {} } = options ?? {}
          const { client: queryClient, ...resolvedOptions } = queryConfig
-         const queryKey = resolvedOptions?.queryKey ?? desktopAssistanceTtsWsSuspenseQueryKey()
+         const queryKey = resolvedOptions?.queryKey ?? desktopAssistanceTtsWsSuspenseQueryKey(params)
          
 
          const query = useSuspenseQuery({
-          ...desktopAssistanceTtsWsSuspenseQueryOptions(config),
+          ...desktopAssistanceTtsWsSuspenseQueryOptions(params, config),
           ...resolvedOptions,
           queryKey,
          } as unknown as UseSuspenseQueryOptions, queryClient) as UseSuspenseQueryResult<TData, ResponseErrorConfig<Error>> & { queryKey: TQueryKey }

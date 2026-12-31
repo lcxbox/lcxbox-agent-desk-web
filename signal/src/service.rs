@@ -57,6 +57,14 @@ impl Drop for CentralPendingConnectionGuard {
             .drain_for_connection(&self.connection_id);
         self.computer_action_pending
             .drain_for_connection(&self.connection_id);
+        let desk_assist = crate::desktop_assistance::global_desktop_assistance();
+        desk_assist
+            .pending_verify()
+            .drain_for_connection(&self.connection_id);
+        desk_assist
+            .pending_annotations()
+            .drain_for_connection(&self.connection_id);
+        desk_assist.revoke_for_controller_connection(&self.connection_id);
         let connection_id = self.connection_id.clone();
         let registry = crate::exec_pty_carrier::global_exec_pty_carriers();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {

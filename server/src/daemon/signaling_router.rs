@@ -226,7 +226,9 @@ pub fn classify(signaling_type: SignalingType) -> RouteOwnership {
         | SignalingType::ComputerActionTurnStatus
         | SignalingType::VerifyDesktopObservation
         | SignalingType::DesktopObservationVerified
-        | SignalingType::DesktopObservationStateChanged => RouteOwnership::Daemon,
+        | SignalingType::DesktopObservationStateChanged
+        | SignalingType::DisplayCollaborationAnnotation
+        | SignalingType::CollaborationAnnotationDisplayed => RouteOwnership::Daemon,
 
         // Browser → daemon media control. This is a local bounded restart of
         // the already-negotiated pipeline and never enters the worker's generic
@@ -1387,8 +1389,12 @@ pub async fn route(model: &SignalingModel, ctx: &RouterContext) -> Result<(), Ro
         SignalingType::VerifyDesktopObservation => {
             handle_verify_desktop_observation_inbound(ctx, model).await
         }
+        SignalingType::DisplayCollaborationAnnotation => {
+            handle_display_collaboration_annotation_inbound(ctx, model).await
+        }
         SignalingType::DesktopObservationVerified
-        | SignalingType::DesktopObservationStateChanged => Ok(()),
+        | SignalingType::DesktopObservationStateChanged
+        | SignalingType::CollaborationAnnotationDisplayed => Ok(()),
         SignalingType::SelectAiAgentSession => {
             handle_select_ai_agent_session(ctx, model)
         }

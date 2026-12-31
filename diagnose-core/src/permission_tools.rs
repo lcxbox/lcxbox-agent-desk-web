@@ -516,6 +516,24 @@ pub fn build_permission_request(
     input_revision: u64,
     created_at: String,
 ) -> Result<PermissionRequest, AgentError> {
+    build_permission_request_with_exact_desktop(
+        call,
+        registry,
+        request_id,
+        input_revision,
+        created_at,
+        false,
+    )
+}
+
+pub(crate) fn build_permission_request_with_exact_desktop(
+    call: &ToolCall,
+    registry: &ProviderRegistry,
+    request_id: String,
+    input_revision: u64,
+    created_at: String,
+    allow_exact_desktop_action: bool,
+) -> Result<PermissionRequest, AgentError> {
     if call.name != REQUEST_CAPABILITY_GRANTS_TOOL_NAME {
         return Err(invalid(format!("unexpected tool `{}`", call.name)));
     }
@@ -559,11 +577,20 @@ pub fn build_permission_request(
                 item.item_id, item.tool_name
             )));
         }
+        let exact_desktop_action = allow_exact_desktop_action
+            && matches!(
+                capability.required_capability,
+                Capability::DesktopRunUiActionsConfirmed
+                    | Capability::DesktopSendBackgroundInputConfirmed
+            )
+            && application_scope.is_none()
+            && item.exact_input.is_some();
         if matches!(
             capability.required_capability,
             Capability::DesktopRunUiActionsConfirmed
                 | Capability::DesktopSendBackgroundInputConfirmed
-        ) && (application_scope.is_none() || item.exact_input.is_some())
+        ) && !exact_desktop_action
+            && (application_scope.is_none() || item.exact_input.is_some())
         {
             return Err(invalid(format!(
                 r#"item_id={} tool_name={}: native UI permission requires application_scope, never exact_input. Required shape: {{"application_scope":{{"application_id":"<observed application ID>","actions":["invoke","set_value"]}}}}. Load the tool details first. If no application ID is known, request prerequisite desktop reads and observe the application before requesting actions"#,
@@ -814,12 +841,42 @@ pub fn build_permission_request(
         } else {
             None
         };
+        let exact_desktop_scope = if exact_desktop_action {
+            let canonical = canonical_input_json
+                .as_deref()
+                .ok_or_else(|| invalid("exact desktop action requires canonical exact_input"))?;
+            let native = ToolCall {
+                id: item.item_id.clone(),
+                name: item.tool_name.clone(),
+                arguments_json: canonical.to_string(),
+            };
+            let application = match capability.required_capability {
+                Capability::DesktopRunUiActionsConfirmed => {
+                    crate::provider_preflight::ui_action_from_call(&native)?;
+                    crate::provider_preflight::ui_application_from_call(&native)?
+                }
+                Capability::DesktopSendBackgroundInputConfirmed => {
+                    crate::provider_preflight::background_input_from_call(&native)?;
+                    crate::provider_preflight::background_application_from_call(&native)?
+                }
+                _ => return Err(invalid("unsupported exact desktop action capability")),
+            };
+            let steps = crate::application_batch::actions(&native)?;
+            Some((
+                crate::application_ui::resource(&application),
+                crate::application_batch::operation_scope(&steps),
+            ))
+        } else {
+            None
+        };
         let compiled_scope = canonical_compiled_scope(
             &capability.wire.authorization_hint.resources,
             capability.wire.effect,
         );
         let resource_scope = if let Some(scope) = &application_scope {
             crate::application_ui::resource(&scope.application)
+        } else if let Some((resources, _)) = &exact_desktop_scope {
+            resources.clone()
         } else if let Some(targets) = exact_semantic_refs.as_ref() {
             if capability.required_capability == Capability::DesktopSendOutputInputConfirmed {
                 crate::provider_preflight::wayland_output::output_resource_scope(&targets[0])
@@ -885,6 +942,8 @@ pub fn build_permission_request(
                         crate::application_ui::operation_for_tool(&item.tool_name, action)
                     })
                     .collect()
+            } else if let Some((_, operations)) = exact_desktop_scope {
+                operations
             } else {
                 compiled_scope
                     .ok_or_else(|| invalid("Provider has no compiled operation-scope resolver"))?
@@ -919,6 +978,7 @@ pub fn build_permission_request(
                 || exact_command
                 || exact_outlook_handoff
                 || exact_semantic_action
+                || exact_desktop_action
                 || item.tool_name == crate::tool_names::SKILL_MATERIALIZE_BUNDLE
             {
                 1
@@ -1211,11 +1271,22 @@ pub(crate) const SYNTHESIZED_REASON: &str = "Requested by the agent's tool call.
 /// fixed by the server: exact tools bind these arguments, side-effecting tools
 /// always bind them, read-only tools request a reusable scope, and native UI
 /// tools request the actions this call uses with `application_scope_uses` uses.
+#[cfg(test)]
 pub(crate) fn synthesize_request_call(
     call: &ToolCall,
     registry: &ProviderRegistry,
     conversation: &[crate::chat::ChatMessage],
     application_scope_uses: u32,
+) -> Result<ToolCall, AgentError> {
+    synthesize_request_call_for_mode(call, registry, conversation, application_scope_uses, false)
+}
+
+pub(crate) fn synthesize_request_call_for_mode(
+    call: &ToolCall,
+    registry: &ProviderRegistry,
+    conversation: &[crate::chat::ChatMessage],
+    application_scope_uses: u32,
+    prefer_exact_desktop_action: bool,
 ) -> Result<ToolCall, AgentError> {
     let capability = registry
         .capability_for_tool(&call.name)
@@ -1230,6 +1301,10 @@ pub(crate) fn synthesize_request_call(
     item.insert("item_id".into(), json!(call.id));
     item.insert("tool_name".into(), json!(call.name));
     match permission_input_mode(capability) {
+        "application_scope" if prefer_exact_desktop_action => {
+            item.insert("exact_input".into(), input);
+            item.insert("suggested_max_uses".into(), json!(1));
+        }
         "application_scope" => {
             let native = ToolCall {
                 arguments_json: input.to_string(),

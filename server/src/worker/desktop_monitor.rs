@@ -116,20 +116,24 @@ impl DesktopMonitorState {
         now: Instant,
         forced: bool,
     ) -> Option<((String, bool), bool)> {
+        let is_error = matches!(probe, InputDesktopProbe::OtherError(_));
         let current = match probe {
             InputDesktopProbe::Name(name) => (name, false),
             InputDesktopProbe::Restricted => (RESTRICTED_DESKTOP_NAME.to_string(), true),
             InputDesktopProbe::OtherError(msg) => {
-                // Log only on transitions between distinct errors to avoid
-                // one warning per poll when the platform API is unavailable.
+                // Fail closed continuously on monitor errors (M4): report a
+                // restricted desktop until a valid unlocked probe succeeds so
+                // a pre-failure unlocked state can never linger.
                 if self.last_logged_other_err.as_deref() != Some(msg.as_str()) {
-                    log::warn!("[DesktopMonitor] OpenInputDesktop error: {msg}");
+                    log::warn!("[DesktopMonitor] probe error (failing closed): {msg}");
                     self.last_logged_other_err = Some(msg);
                 }
-                return None;
+                (RESTRICTED_DESKTOP_NAME.to_string(), true)
             }
         };
-        self.last_logged_other_err = None;
+        if !is_error {
+            self.last_logged_other_err = None;
+        }
         let changed = self.last_reported.as_ref() != Some(&current);
         let due = self
             .last_sent_at
@@ -217,7 +221,87 @@ pub fn probe_input_desktop() -> InputDesktopProbe {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+pub fn probe_input_desktop() -> InputDesktopProbe {
+    use core_foundation::base::{CFRelease, TCFType};
+    use core_foundation::boolean::CFBoolean;
+    use core_foundation::dictionary::CFDictionaryRef;
+    use core_foundation::string::CFString;
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
+    }
+
+    unsafe {
+        let dict = CGSessionCopyCurrentDictionary();
+        if dict.is_null() {
+            return InputDesktopProbe::OtherError(
+                "CGSessionCopyCurrentDictionary returned null".to_string(),
+            );
+        }
+        let key = CFString::new("CGSSessionScreenIsLocked");
+        let mut value: *const std::ffi::c_void = std::ptr::null();
+        let found = core_foundation::dictionary::CFDictionaryGetValueIfPresent(
+            dict,
+            key.as_concrete_TypeRef() as *const _,
+            &mut value,
+        ) != 0;
+        let locked = if found && !value.is_null() {
+            core_foundation::base::CFGetTypeID(value)
+                == core_foundation::boolean::CFBoolean::type_id()
+                && CFBoolean::wrap_under_get_rule(value as _).into()
+        } else {
+            false
+        };
+        CFRelease(dict as *const _);
+        if locked {
+            InputDesktopProbe::Restricted
+        } else {
+            InputDesktopProbe::Name("Aqua".to_string())
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn probe_input_desktop() -> InputDesktopProbe {
+    let session_id = match std::env::var("XDG_SESSION_ID") {
+        Ok(id) if !id.trim().is_empty() => id,
+        _ => {
+            return InputDesktopProbe::OtherError(
+                "XDG_SESSION_ID unavailable for logind lock-state query".to_string(),
+            );
+        }
+    };
+    let output = match std::process::Command::new("loginctl")
+        .args([
+            "show-session",
+            session_id.trim(),
+            "-p",
+            "LockedHint",
+            "--value",
+        ])
+        .output()
+    {
+        Ok(out) if out.status.success() => out,
+        Ok(out) => {
+            return InputDesktopProbe::OtherError(format!(
+                "loginctl exited with status {}",
+                out.status
+            ));
+        }
+        Err(err) => {
+            return InputDesktopProbe::OtherError(format!("loginctl unavailable: {err}"));
+        }
+    };
+    match String::from_utf8_lossy(&output.stdout).trim() {
+        "yes" => InputDesktopProbe::Restricted,
+        "no" => InputDesktopProbe::Name("LinuxSession".to_string()),
+        other => InputDesktopProbe::OtherError(format!("unexpected LockedHint value: {other}")),
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 pub fn probe_input_desktop() -> InputDesktopProbe {
     InputDesktopProbe::OtherError("not supported on this platform".to_string())
 }
@@ -294,18 +378,25 @@ mod tests {
     }
 
     #[test]
-    fn errors_send_nothing_and_are_logged_once() {
+    fn errors_fail_closed_and_are_logged_once() {
         let mut state = DesktopMonitorState::default();
         let now = Instant::now();
         let error = || InputDesktopProbe::OtherError("failure".into());
 
-        assert_eq!(state.observe(error(), now, true), None);
-        assert_eq!(state.observe(error(), now, true), None);
+        // First error transitions into fail-closed restricted state.
+        assert_eq!(
+            state.observe(error(), now, false),
+            Some(((RESTRICTED_DESKTOP_NAME.to_string(), true), true))
+        );
+        // Repeated error keeps reporting restricted on forced refresh.
+        assert_eq!(
+            state.observe(error(), now, true),
+            Some(((RESTRICTED_DESKTOP_NAME.to_string(), true), false))
+        );
         assert!(state.last_logged_other_err.is_some());
-        assert!(
-            state
-                .observe(InputDesktopProbe::Name("Default".into()), now, false)
-                .is_some()
+        assert_eq!(
+            state.observe(InputDesktopProbe::Name("Default".into()), now, false),
+            Some((("Default".to_string(), false), true))
         );
         assert_eq!(state.last_logged_other_err, None);
     }

@@ -180,11 +180,13 @@ async fn plan_call(
     };
     let call = &resolved;
     let application_scope_uses = deps.session_seam.application_scope_default_uses().await;
-    let synthesized = crate::permission_tools::synthesize_request_call(
+    let no_review_active = deps.session_seam.session_no_review_active(session).await;
+    let synthesized = crate::permission_tools::synthesize_request_call_for_mode(
         call,
         registry,
         &session.conversation,
         application_scope_uses,
+        no_review_active,
     )
     .ok()?;
     let synthesized = permission_proposal::bind_request_device(synthesized, call, session).ok()?;
@@ -210,6 +212,7 @@ async fn plan_call(
         created_at,
         context,
         true,
+        no_review_active,
     )
     .await;
     let request = request.ok()?;

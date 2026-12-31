@@ -195,8 +195,11 @@ impl SignalAiAgentTools {
             } else {
                 {
                     let grants = desk_diagnose_core::future::boxed(|| async {
-                        store
+                        let grants = store
                             .list_for_subject(&self.run_id, &self.actor_id, &self.target_device_id)
+                            .await?;
+                        store
+                            .filter_live_ai_parents(&self.run_id, grants, call_authority.now_unix_ms)
                             .await
                     })
                     .await

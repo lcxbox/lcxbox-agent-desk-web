@@ -1,9 +1,9 @@
 //! Device-local Computer Use capability ceiling.
 //!
-//! The master switch and the desktop and application capabilities (observe,
-//! Office, iWork, generic UI, raw input fallback, and browser semantic adapter)
-//! default on; the high-risk communication handoff and send switches default off
-//! until the owner opts in.
+//! The master switch, the desktop and application capabilities (observe,
+//! Office, iWork, generic UI, raw input fallback, and browser semantic adapter),
+//! and the independent desktop unattended switches default on; the high-risk
+//! communication handoff switch defaults off until the owner opts in.
 //! Every action still needs its own authorization. The file workspace
 //! (directory approval, text files, generated documents) is not Computer Use
 //! and is not governed here. A config file keeps whatever it states: settings
@@ -43,6 +43,16 @@ pub struct ComputerUseSettings {
     pub generic_semantic_ui: bool,
     /// Allow raw input fallback after its independent beta gate.
     pub raw_input_fallback: bool,
+    /// Allow unattended (no-review) desktop UI actions when the central host
+    /// requests them for an eligible owner session. Defaults on (still gated
+    /// by `enabled` and explicit `false` in config) and is completely
+    /// independent of `ai_policy.exec_enabled`.
+    pub desktop_unattended_enabled: bool,
+    /// Allow unattended (no-review) whole-output input actions when the central
+    /// host requests them for an eligible owner session. Defaults on (still
+    /// gated by `enabled` and explicit `false` in config) and is completely
+    /// independent of `ai_policy.exec_enabled` and `desktop_unattended_enabled`.
+    pub output_input_unattended_enabled: bool,
     /// Exact executable image paths whose application/window objects may be
     /// surfaced. Empty means no additional static application restriction.
     pub allowed_application_paths: Vec<String>,
@@ -60,6 +70,8 @@ impl Default for ComputerUseSettings {
             communication_handoff: false,
             generic_semantic_ui: true,
             raw_input_fallback: true,
+            desktop_unattended_enabled: true,
+            output_input_unattended_enabled: true,
             allowed_application_paths: Vec::new(),
         }
     }
@@ -69,6 +81,16 @@ impl ComputerUseSettings {
     #[must_use]
     pub const fn observation_enabled(&self) -> bool {
         self.enabled && self.observe
+    }
+
+    #[must_use]
+    pub const fn desktop_unattended_allowed(&self) -> bool {
+        self.enabled && self.desktop_unattended_enabled
+    }
+
+    #[must_use]
+    pub const fn output_input_unattended_allowed(&self) -> bool {
+        self.enabled && self.output_input_unattended_enabled
     }
 
     /// Whether this platform's input-ownership monitor (a global input hook)
@@ -160,6 +182,10 @@ pub struct ComputerUseSwitches {
     pub iwork_semantic: bool,
     pub generic_semantic_ui: bool,
     pub raw_input_fallback: bool,
+    #[serde(default)]
+    pub desktop_unattended_enabled: bool,
+    #[serde(default)]
+    pub output_input_unattended_enabled: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
@@ -172,6 +198,10 @@ pub struct ComputerUseSwitchesUpdate {
     pub iwork_semantic: bool,
     pub generic_semantic_ui: bool,
     pub raw_input_fallback: bool,
+    #[serde(default)]
+    pub desktop_unattended_enabled: Option<bool>,
+    #[serde(default)]
+    pub output_input_unattended_enabled: Option<bool>,
 }
 
 impl ComputerUseSettings {
@@ -204,6 +234,8 @@ impl ComputerUseSettings {
             iwork_semantic: self.iwork_semantic,
             generic_semantic_ui: self.generic_semantic_ui,
             raw_input_fallback: self.raw_input_fallback,
+            desktop_unattended_enabled: self.desktop_unattended_enabled,
+            output_input_unattended_enabled: self.output_input_unattended_enabled,
         }
     }
 
@@ -219,6 +251,12 @@ impl ComputerUseSettings {
         self.iwork_semantic = update.iwork_semantic;
         self.generic_semantic_ui = update.generic_semantic_ui;
         self.raw_input_fallback = update.raw_input_fallback;
+        if let Some(desktop_unattended) = update.desktop_unattended_enabled {
+            self.desktop_unattended_enabled = desktop_unattended;
+        }
+        if let Some(output_input_unattended) = update.output_input_unattended_enabled {
+            self.output_input_unattended_enabled = output_input_unattended;
+        }
         self.revision = revision;
         Ok(())
     }
@@ -391,6 +429,10 @@ mod tests {
         assert!(settings.browser_semantic);
         assert!(!settings.communication_handoff);
         assert!(!settings.communication_handoff_enabled());
+        assert!(settings.desktop_unattended_enabled);
+        assert!(settings.output_input_unattended_enabled);
+        assert!(settings.desktop_unattended_allowed());
+        assert!(settings.output_input_unattended_allowed());
         assert!(settings.allowed_application_paths.is_empty());
         let switches = settings.switches();
         assert!(
@@ -400,7 +442,21 @@ mod tests {
                 && switches.iwork_semantic
                 && switches.generic_semantic_ui
                 && switches.raw_input_fallback
+                && switches.desktop_unattended_enabled
+                && switches.output_input_unattended_enabled
         );
+        let mut disabled = settings.clone();
+        disabled.enabled = false;
+        assert!(!disabled.desktop_unattended_allowed());
+        assert!(!disabled.output_input_unattended_allowed());
+        let explicit_off: ComputerUseSettings = serde_json::from_str(
+            r#"{"desktop_unattended_enabled":false,"output_input_unattended_enabled":false}"#,
+        )
+        .unwrap();
+        assert!(!explicit_off.desktop_unattended_enabled);
+        assert!(!explicit_off.output_input_unattended_enabled);
+        assert!(!explicit_off.desktop_unattended_allowed());
+        assert!(!explicit_off.output_input_unattended_allowed());
         assert_eq!(
             serde_json::from_str::<ComputerUseSettings>("{}").unwrap(),
             settings
@@ -422,6 +478,8 @@ mod tests {
             iwork_semantic: false,
             generic_semantic_ui: true,
             raw_input_fallback: false,
+            desktop_unattended_enabled: None,
+            output_input_unattended_enabled: None,
         };
         settings.update_switches(update(0, false)).unwrap();
         assert!(!settings.enabled && settings.observe && settings.generic_semantic_ui);
