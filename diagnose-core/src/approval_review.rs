@@ -2061,9 +2061,8 @@ pub fn permission_item_action_json(
     })
 }
 
-/// Classify the persisted request using the closed tool contract, not a key
-/// guessed from model-authored JSON. Native UI requests contain an application
-/// scope in the canonical field; other canonical inputs bind an exact call.
+/// Native UI permissions can bind a reusable application scope or a single
+/// host-resolved batch. Capacity preflight runs before the no-review decision.
 pub fn permission_review_input_kind(
     item: &crate::dynamic_run::GrantRequestItem,
 ) -> Result<ApprovalInputKind, ApprovalReviewError> {
@@ -2077,10 +2076,19 @@ pub fn permission_review_input_kind(
         let object = value
             .as_object()
             .ok_or(ApprovalReviewError::InvalidCandidate)?;
-        if object.len() != 1 || !object.contains_key("application_scope") {
+        if object.len() == 1 && object.contains_key("application_scope") {
+            return Ok(ApprovalInputKind::Scope);
+        }
+        if item.suggested_max_uses != 1 {
             return Err(ApprovalReviewError::InvalidCandidate);
         }
-        Ok(ApprovalInputKind::Scope)
+        crate::application_batch::actions(&crate::chat::ToolCall {
+            id: item.item_id.clone(),
+            name: item.tool_name.clone(),
+            arguments_json: raw.to_owned(),
+        })
+        .map_err(|_| ApprovalReviewError::InvalidCandidate)?;
+        Ok(ApprovalInputKind::ExactCall)
     } else if item.canonical_input_json.is_some() {
         Ok(ApprovalInputKind::ExactCall)
     } else {
@@ -3109,6 +3117,87 @@ pub(crate) mod tests {
             }
         }
         assert!(action.get("exact_input").is_none());
+    }
+
+    #[test]
+    fn one_shot_desktop_actions_pass_capacity_preflight_with_active_delegation() {
+        use serde_json::json;
+        let registry = crate::ai_agent::ai_agent_provider_registry_ref();
+        let (mut session, delegation) = file_review_session();
+        let mut request = session.permission_requests.remove(0);
+        request.items.truncate(1);
+        session.conversation[0].text = "Calculate 4455 * 245 / 24 in Calculator".into();
+        let app = json!({"token":"app", "snapshot_id":"snap", "object_kind":"application"});
+        let button = json!({"token":"button", "snapshot_id":"snap", "object_kind":"ui_element"});
+        let window = json!({"token":"window", "snapshot_id":"snap", "object_kind":"window"});
+        for (tool, provider, operation, input) in [
+            (
+                "desktop_run_ui_actions",
+                crate::ai_agent::DESKTOP_UI_ACTION_PROVIDER_ID,
+                "ui:invoke",
+                json!({"application":app, "target":button, "action":{"kind":"invoke"}}),
+            ),
+            (
+                "desktop_send_background_input",
+                "desktop.background_input",
+                "background_input:type_text",
+                json!({
+                    "application":app, "target":window, "action":{"kind":"type_text","text":"4455"},
+                    "remaining_steps":[{"application":app, "target":window, "action":{"kind":"type_text","text":"*245/24"}}]
+                }),
+            ),
+        ] {
+            let item = &mut request.items[0];
+            item.provider_id = provider.into();
+            item.tool_name = tool.into();
+            item.expected_effect = CapabilityEffect::MutateApplication;
+            item.resource_scope =
+                crate::application_ui::resource(&serde_json::from_value(app.clone()).unwrap());
+            item.operation_scope = vec![operation.into()];
+            let raw = input.to_string();
+            item.canonical_input_digest_sha256 =
+                Some(format!("{:x}", Sha256::digest(raw.as_bytes())));
+            item.canonical_input_json = Some(raw);
+            item.selected_device_target = Some(crate::request_devices::SelectedDeviceTarget {
+                device_id: "device".into(),
+                target_ref: "device".into(),
+                connection_id: "live".into(),
+                readiness_revision: 1,
+            });
+            for surface in [
+                ProductSurface::OssPersonalOwner,
+                ProductSurface::ManagerPersonalOwner,
+            ] {
+                preflight_review_capacity(
+                    &session,
+                    &request,
+                    &delegation,
+                    None,
+                    registry,
+                    surface,
+                    MAX_APPROVAL_CONTEXT_TOKENS,
+                )
+                .unwrap();
+            }
+            let item = &request.items[0];
+            let kind = permission_review_input_kind(item).unwrap();
+            assert_eq!(kind, ApprovalInputKind::ExactCall);
+            let action: serde_json::Value =
+                serde_json::from_str(&permission_item_action_json(&[], item, kind).unwrap())
+                    .unwrap();
+            assert_eq!(action["exact_input"], input);
+            assert_eq!(action["selected_device_target"]["device_id"], "device");
+            let mut reusable = item.clone();
+            reusable.suggested_max_uses = 2;
+            assert!(permission_review_input_kind(&reusable).is_err());
+            if tool == crate::tool_names::DESKTOP_SEND_BACKGROUND_INPUT {
+                let mut mixed = item.clone();
+                let mut batch = input;
+                batch["remaining_steps"][0]["target"]["token"] = json!("other-window");
+                mixed.canonical_input_json = Some(batch.to_string());
+                assert!(permission_review_input_kind(&mixed).is_err());
+            }
+        }
     }
 
     #[test]
