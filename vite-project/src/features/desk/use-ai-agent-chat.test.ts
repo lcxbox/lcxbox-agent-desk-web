@@ -62,6 +62,43 @@ function hostRetryHarness() {
 }
 
 describe('useAiAgentChat', () => {
+    it('uses ordinary input IDs, binds desktop input to this epoch, and never replays into a new one', async () => {
+        const host = hostRetryHarness();
+        const sendMessage = vi.fn((_type: number, _payload: unknown, _to?: string, request?: string) => request!);
+        const source = { controller_connection_id: 'ctrl', connection_epoch: 'old' };
+        const { result, rerender } = renderHook(({ desktopSource }) => useAiAgentChat({
+            deskId: 'remote', subscribe: host.subscribe, sendMessage, desktopSource,
+        }), { initialProps: { desktopSource: source } });
+        const submission = { conversation: result.current.ensureConversation(), message: 'client-message',
+            desktop: { ...source, execution_scope: 'explain_only' as const, mode_revision: 4, control_revision: 7, frame_ref_id: 'frame-id' } };
+        const ask = (ids: string[]) => result.current.start('Describe', 'en', ids, false, null, [], undefined,
+            [], [], [], [], null, undefined, [], [], undefined, submission);
+        act(() => {
+            expect(result.current.start('Without source')).toBe(false);
+            expect(ask(['desktop.capture.screen'])).toBe(false);
+            expect(ask([])).toBe(true);
+        });
+        const payload = sendMessage.mock.calls[0][1];
+        expect(payload).toMatchObject({ conversation_id: submission.conversation, client_message_id: submission.message,
+            desktop: submission.desktop, question: 'Describe' });
+        expect(payload).not.toHaveProperty('collaboration');
+        expect(JSON.stringify(localStorage)).not.toContain('frame-id');
+        rerender({ desktopSource: { ...source, connection_epoch: 'new' } });
+        await host.retry(sendMessage.mock.calls[0][3]!);
+        expect(sendMessage).toHaveBeenCalledOnce();
+        expect(result.current.deliveryState).toBeNull();
+        expect(ask([])).toBe(false);
+    });
+
+    it('omits the remote input envelope on the standalone page', () => {
+        const sendMessage = vi.fn((_type: number, _payload: unknown, _to?: string, request?: string) => request!);
+        const { result } = renderHook(() => useAiAgentChat({
+            deskId: 'standalone', subscribe: hostRetryHarness().subscribe, sendMessage,
+        }));
+        act(() => { expect(result.current.start('Help')).toBe(true); });
+        expect(sendMessage.mock.calls[0][1]).not.toHaveProperty('desktop');
+    });
+
     it('submits to a workbench queue without a root chat snapshot and recovers its receipt', async () => {
         let accepted: { clientMessageId: string; requestId: string; state: 'queued' } | undefined;
         const fetchMock = vi.fn(async (_url: string) => ({

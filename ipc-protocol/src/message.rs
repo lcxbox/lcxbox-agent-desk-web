@@ -334,6 +334,11 @@ pub enum ServiceToWorker {
     /// [`WorkerToService::StartApplicationHost`]. Not delivered while remote
     /// access is locked; the worker's wait then times out.
     ApplicationHostStarted(ApplicationHostStartOutcome),
+    /// Install the desktop revision cutoff before cancelling matching executions.
+    InterruptDesktopActions {
+        request_id: String,
+        interrupt: desk_agent_protocol::desktop_assistance::InterruptDesktopActionsPayload,
+    },
 }
 
 impl ServiceToWorker {
@@ -651,6 +656,11 @@ pub enum WorkerToService {
     /// worker's session and user, and answers with
     /// [`ServiceToWorker::ApplicationHostStarted`].
     StartApplicationHost(ApplicationHostStart),
+    /// Local receipt from the worker that installed the cutoff.
+    DesktopActionsInterrupted {
+        request_id: String,
+        applied: bool,
+    },
 }
 
 impl WorkerToService {
@@ -722,6 +732,7 @@ impl WorkerToService {
             Self::LinuxAiInputEndpoint(_)
             | Self::ComputerTurnQuery(_)
             | Self::LocalFileRecoveryManaged(_)
+            | Self::DesktopActionsInterrupted { .. }
             | Self::ExecSandboxLabelsRevoked(_)
             | Self::StartApplicationHost(_)
             | Self::RemoteReadCompleted(_)

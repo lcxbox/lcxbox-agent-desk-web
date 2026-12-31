@@ -692,7 +692,7 @@ impl SignalAiAgentTools {
                 desk_agent_protocol::desktop_assistance::CollaborationBindingCheckpoint::ToolDispatch,
                 &collab.binding,
                 &collab.ctx.request_id,
-                collab.frame_ref.as_ref(),
+                None,
             )
             .map_err(|err| err.into_agent_error())?;
         if !desk_diagnose_core::collaboration_scope::is_tool_allowed(

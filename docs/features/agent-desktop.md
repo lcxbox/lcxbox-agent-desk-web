@@ -123,16 +123,28 @@ Open-source Signal also revalidates the original input, current grant and readin
 
 If input or authority changes while a read is in flight, the received Provider outcome remains durably recorded but its content is withheld; a known response is not converted into an automatic-retry `OutcomeUnknown` state.
 
-## Remote desktop AI Collaboration
+## Use the agent in remote desktop
 
-Opening the AI panel inside remote desktop on a device you own lands on **AI Collaboration** as the default first tab, with **AI Agent** as the second tab (the standalone **AI Agent** page has no **AI Collaboration** tab). **AI Collaboration** runs directly on a dedicated device-bound `agent_session`, executing requests in one step while choosing the fastest path between commands and UI actions.
+Open a remote desktop on a device you own and select **AI Agent**. Continue a regular conversation for that device or start a new one. View-only records cannot be resumed. Send text without attaching an image. Opening the panel does not upload your screen or start recording.
 
-An **Unverified** action ran on the device, but its effect has yet to be confirmed. If you see **Partially executed** or **Outcome unknown**, check the screen before continuing to avoid repeating an action.
+### Attach a frame or select a region
 
-When the agent asks a question, answer it in the conversation. If the original observation is still active, the agent continues within its original scope. If the observation has stopped, expired, or changed, your submitted answer is saved. Start a new observation and send a follow-up in the same conversation. The new observation does not automatically run the previous action.
+1. Choose **Attach current frame** to ask about the screen. To highlight an area, choose **Select a region**, drag a box on the frozen preview, then choose **Use selection**.
+2. Check the entire preview for private information, including pop-ups and notifications. **The selection highlights an area. The model receives the full frame.** Remove or replace the frame before sending without losing your text. Each message can include one remote frame. Choose either that frame or a screenshot taken by the device.
+3. Enter your question, such as “What does the highlighted button do?” The frame uploads when you send. The agent may mark locations on the matching screen. Capture a fresh frame after switching displays or reconnecting. Opening an older reply does not draw its annotations on the current screen.
 
-- **Ephemeral frame intake**: Live frames use the singular `POST /api/desktop-assistance/frame` endpoint (`multipart/form-data` with JSON `meta` and JPEG `image` parts, max 400,000 bytes). It returns a one-shot lease-bound frame reference isolated from persistent conversation uploads.
-- **Default no-review and ExplainOnly**: First startup selects **No review** by default with explicit disclosures covering screen egress and untrusted on-screen content, requiring owner confirmation. Local device unattended policies (`unattended_desktop_actions`, Linux `unattended_output_input`) are independent of `exec_enabled`. Users can switch anytime to **AI review** or **ExplainOnly**.
-- **Speech and playback drain**: Supports `deepseek_speech_v1` and `openai_compatible_v1` (see [`[speech_gateway]`](/config/config-toml#speech-gateway)). TTS playback uses five-layer playback identifiers, short-lived WebSocket tickets, and client playback-drain confirmation; disconnect or lease expiry immediately invalidates the playback generation and flushes queued/paused audio. Browser VAD requires static assets served at `/vad/`.
-- **Echo fallback and capsule**: When recording overlaps playback and echo cannot be excluded—including short commands or numeric confirmations under 8 characters—transcripts downgrade to editable drafts instead of auto-executing. The panel collapses into a floating capsule with status and pause controls, supports circle-to-ask focus regions, and pairs with native PTT voice and 1× vector annotations on mobile.
-- **Read-only host annotations**: Approved annotations can be displayed read-only on the controlled host's multi-monitor overlay via signaling `665` / `666`, bound to the owner's live session rather than reusing the whiteboard channel.
+While the agent is busy, you can queue a message with a frame. If it expires, capture another or remove it to send just the text. You can still send text when video or a vision model is unavailable. Privacy mode, a locked screen or sensitive windows may prevent capture. Screenshots taken by the device mask sensitive windows. If the system cannot identify them reliably, it blocks the capture or masks the entire screen.
+
+### Dictation and playback
+
+When speech is configured, switch off the remote microphone and select **Dictate into draft**. Audio goes to the configured speech service. Check the transcript for errors, especially short commands, numbers or possible echoes. Edit it and send it yourself. Select **Read answer aloud** for a completed reply or enable **Read new answers aloud**. Stop playback at any time.
+
+### Control actions
+
+- Select **Explain only** to ask for guidance. After switching back to **Can act**, request the action again. Action scope and approval mode have separate controls.
+- Personal conversations on your devices use AI approval by default. To skip individual approvals, you must confirm the risks. Instructions in web pages, pop-ups, files or logs can mislead the agent into taking actions without individual review. Host and device policies still apply.
+- Minimize the panel to see progress and use **Pause AI** to pause actions on this remote connection. After **Resume AI**, check the task before continuing. Use the stop button in the conversation to end the current task.
+- Choose **Emergency stop** or press `Esc` twice on a computer to interrupt foreground input, background input and cancellable commands associated with the connection. If the stop is unconfirmed, check the device and use its local emergency stop if needed.
+- Check the actual result before repeating any action marked **Unverified**, **Partial** or **Unknown**. Answer questions in the original conversation. If the connection has changed, check the current state before making a new request.
+
+See [Speech gateway](/config/config-toml#speech-gateway) for speech settings and browser resources.

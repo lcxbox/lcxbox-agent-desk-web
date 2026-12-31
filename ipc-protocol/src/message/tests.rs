@@ -1734,6 +1734,7 @@ fn service_to_worker_all_variants_round_trip() {
             },
         }),
         ServiceToWorker::ExecPlan(ExecPlanPayload {
+            desktop_authority: None,
             request_id: "r-exec".to_string(),
             connection_id: Some("c".to_string()),
             plan: sample_exec_plan(),
@@ -2733,6 +2734,8 @@ fn sample_computer_use_readiness() -> desk_agent_protocol::computer_use::Compute
         interactive_session_incarnation: "session-1".to_string(),
         local_ceiling_revision: 1,
         unattended_command_execution: false,
+        unattended_desktop_actions: false,
+        unattended_output_input: false,
         exec_sandbox: desk_agent_protocol::exec::ExecSandboxSupport::Supported,
         exec_identity: desk_agent_protocol::exec::ExecIdentity {
             elevated: false,
@@ -2759,6 +2762,7 @@ fn sample_exec_plan() -> desk_agent_protocol::exec::ExecPlan {
         ApprovalId, ExecExecutionBasis, ExecIoMode, ExecPlan, ExecRequestId, ExecShellKind,
     };
     ExecPlan {
+        desktop: None,
         execution_generation: "gen-1".into(),
         exec_request_id: ExecRequestId("exec-1".to_string()),
         program: "docker".to_string(),
@@ -2788,6 +2792,7 @@ fn sample_exec_plan() -> desk_agent_protocol::exec::ExecPlan {
 #[test]
 fn exec_plan_and_result_round_trip_wincode() {
     let plan_msg = ServiceToWorker::ExecPlan(ExecPlanPayload {
+        desktop_authority: None,
         request_id: "r-exec".to_string(),
         connection_id: Some("conn-1".to_string()),
         plan: sample_exec_plan(),
@@ -2898,6 +2903,7 @@ fn exec_snapshot_binding_and_file_changes_round_trip_wincode() {
         owner: "7".into(),
     };
     match wincode_round_trip(&ServiceToWorker::ExecPlan(ExecPlanPayload {
+        desktop_authority: None,
         request_id: "r-exec".into(),
         connection_id: None,
         plan: plan.clone(),
@@ -3002,6 +3008,7 @@ fn exec_pty_start_carries_the_authoritative_capability_snapshot() {
         initial_cols: 80,
     };
     let message = ServiceToWorker::ExecPtyStart(ExecPtyStartPayload {
+        desktop_authority: None,
         request_id: "generation-1".to_string(),
         connection_id: Some("controller-1".to_string()),
         exec_pty: true,
@@ -3264,6 +3271,7 @@ fn computer_action_turn_scope_survives_worker_transport() {
     use desk_agent_protocol::computer_use::ComputerActionTurnScope;
     let mut sealed = sample_computer_action_plan();
     sealed.turn_scope = Some(ComputerActionTurnScope {
+        desktop: None,
         conversation_id: "conversation".into(),
         turn_id: "turn".into(),
         input_revision: 2,
@@ -3613,6 +3621,7 @@ fn computer_turn_probe_ipc_is_user_only_and_preserves_all_correlations() {
         query: ComputerActionTurnQuery {
             actor_id: "7".into(),
             scope: ComputerActionTurnScope {
+                desktop: None,
                 conversation_id: "conversation".into(),
                 turn_id: "turn".into(),
                 input_revision: 1,
@@ -3734,5 +3743,52 @@ async fn both_transports_require_the_current_layout_before_decoding_agent_data()
             panic!()
         };
         assert_eq!(p.readiness, readiness);
+    }
+}
+
+#[test]
+fn desktop_interrupt_is_a_correlated_session_user_only_round_trip() {
+    use desk_agent_protocol::desktop_assistance::{
+        DesktopActionBinding, InterruptDesktopActionsPayload,
+    };
+    let payload = InterruptDesktopActionsPayload {
+        scope_only: true,
+        binding: DesktopActionBinding {
+            controller_connection_id: "ctrl".into(),
+            connection_epoch: "e".into(),
+            conversation_id: "chat".into(),
+            mode_revision: 7,
+            control_revision: 8,
+        },
+    };
+    let message = ServiceToWorker::InterruptDesktopActions {
+        request_id: "id".into(),
+        interrupt: payload.clone(),
+    };
+    assert!(message.allowed_for_profile(WorkerProfile::SessionUser));
+    assert!(!message.allowed_for_profile(WorkerProfile::RestrictedDesktop));
+    let ServiceToWorker::InterruptDesktopActions {
+        request_id,
+        interrupt,
+    } = wincode_round_trip(&message)
+    else {
+        panic!("unexpected request")
+    };
+    assert_eq!(interrupt, payload);
+    for applied in [true, false] {
+        let reply = WorkerToService::DesktopActionsInterrupted {
+            request_id: request_id.clone(),
+            applied,
+        };
+        assert!(!reply.allowed_for_profile(WorkerProfile::RestrictedDesktop));
+        let WorkerToService::DesktopActionsInterrupted {
+            request_id: id,
+            applied: status,
+        } = wincode_round_trip(&reply)
+        else {
+            panic!("unexpected reply")
+        };
+        assert_eq!(id, "id");
+        assert_eq!(status, applied);
     }
 }

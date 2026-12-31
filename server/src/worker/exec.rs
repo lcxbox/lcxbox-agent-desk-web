@@ -1782,6 +1782,7 @@ mod tests {
             vec!["-c".to_string(), snippet.to_string()],
         );
         ExecPlan {
+            desktop: None,
             exec_request_id: desk_agent_protocol::exec::ExecRequestId("exec_t".into()),
             // Windows containment uses this value as the job-object name. Keep
             // concurrently running test commands isolated from one another.

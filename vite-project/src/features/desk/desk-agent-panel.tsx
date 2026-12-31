@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { GripHorizontal, Grip, X } from 'lucide-react';
+import { GripHorizontal, Grip, Minimize2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { AiAgentIcon } from '@/components/ai-agent-icon';
 
@@ -15,9 +15,10 @@ export function constrainAgentPanel(panel: Geometry, bounds: Bounds): Geometry {
 }
 
 /** Hide without unmounting: the shared workspace continues receiving its run events. */
-export function DeskAgentPanel({ open, onClose, onFocus, children }: {
+export function DeskAgentPanel({ open, onClose, onFocus, onMinimize, children }: {
     open: boolean;
     onClose: () => void;
+    onMinimize?: () => void;
     onFocus: () => void;
     children: ReactNode;
 }) {
@@ -79,6 +80,8 @@ export function DeskAgentPanel({ open, onClose, onFocus, children }: {
                     <span className="truncate font-medium">{t('pages.aiAgent.title')}</span>
                     <GripHorizontal className="ml-auto h-4 w-4 shrink-0 text-muted-foreground" />
                 </div>
+                {onMinimize && <Button type="button" variant="ghost" size="icon" onClick={onMinimize}
+                    aria-label={t('pages.desktopAssist.minimize')}><Minimize2 className="h-4 w-4" /></Button>}
                 <Button ref={closeRef} type="button" variant="ghost" size="icon" onClick={onClose}
                     aria-label={t('pages.aiAgent.hidePanel')}><X className="h-4 w-4" /></Button>
             </header>

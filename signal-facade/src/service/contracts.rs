@@ -3,6 +3,59 @@
 use super::*;
 use async_trait::async_trait;
 
+/// Build a short-lived, audience-bound withdrawal. It grants no capabilities.
+pub fn desktop_interrupt_frame(
+    id: &str,
+    audience: &str,
+    issuer: &str,
+    actor: i32,
+    device: Option<i32>,
+    payload: &desk_agent_protocol::desktop_assistance::InterruptDesktopActionsPayload,
+) -> Result<SignalingModel, serde_json::Error> {
+    use desk_agent_protocol::authz::{
+        AUTHORIZATION_BLOCK_VERSION, AuthorizationBlock, AuthorizedControlPayload, AuthzActor,
+        AuthzDevice, ExecAdmissionPolicy,
+    };
+    let authz = AuthorizationBlock {
+        version: AUTHORIZATION_BLOCK_VERSION,
+        actor: AuthzActor {
+            user_id: Some(actor),
+        },
+        device: AuthzDevice { device_id: device },
+        issuer: issuer.into(),
+        audience: audience.into(),
+        request_id: id.into(),
+        session_id: Some(payload.binding.conversation_id.clone()),
+        scope: desk_agent_protocol::AgentScope {
+            granted: Vec::new(),
+            expires_at: None,
+            policy_name: None,
+        },
+        orchestrator_grants: Vec::new(),
+        max_risk: desk_agent_protocol::RiskLevel::Low,
+        exec_admission_policy: ExecAdmissionPolicy::TemplateOnly,
+        signature: None,
+        expires_at: Some(format!(
+            "{:.0}",
+            jiff::Timestamp::now() + jiff::SignedDuration::from_secs(15)
+        )),
+        snapshot_input: None,
+        file_recovery_registration: None,
+    };
+    let data = serde_json::to_value(AuthorizedControlPayload {
+        inner: payload,
+        authz,
+    })?;
+    Ok(SignalingModel::new(
+        id,
+        SignalingType::InterruptDesktopActions,
+        None,
+        None,
+        Some(data),
+        None,
+    ))
+}
+
 /// One wire role per signaling discriminant. Streaming responses remain
 /// responses even when their frames intentionally omit `response_state`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +116,7 @@ pub fn signaling_role(t: SignalingType) -> SignalingRole {
         | SignalingType::ManageFileRecovery
         | SignalingType::StageComputerActionPayload
         | SignalingType::VerifyDesktopObservation
+        | SignalingType::InterruptDesktopActions
         | SignalingType::DisplayCollaborationAnnotation => Request,
 
         SignalingType::HeartbeatAcknowledged
@@ -108,6 +162,7 @@ pub fn signaling_role(t: SignalingType) -> SignalingRole {
         | SignalingType::FileRecoveryManaged
         | SignalingType::ComputerActionPayloadStaged
         | SignalingType::DesktopObservationVerified
+        | SignalingType::DesktopActionsInterrupted
         | SignalingType::CollaborationAnnotationDisplayed => Response,
 
         SignalingType::RevokeSupportCode
@@ -186,6 +241,7 @@ pub fn response_type_for_request(t: SignalingType) -> Option<SignalingType> {
         SignalingType::QueryComputerActionTurn => SignalingType::ComputerActionTurnStatus,
         SignalingType::StageComputerActionPayload => SignalingType::ComputerActionPayloadStaged,
         SignalingType::VerifyDesktopObservation => SignalingType::DesktopObservationVerified,
+        SignalingType::InterruptDesktopActions => SignalingType::DesktopActionsInterrupted,
         SignalingType::DisplayCollaborationAnnotation => {
             SignalingType::CollaborationAnnotationDisplayed
         }
@@ -246,6 +302,7 @@ pub fn response_types_for_request(t: SignalingType) -> &'static [SignalingType] 
         QueryComputerActionTurn => &[ComputerActionTurnStatus],
         StageComputerActionPayload => &[ComputerActionPayloadStaged],
         VerifyDesktopObservation => &[DesktopObservationVerified],
+        InterruptDesktopActions => &[DesktopActionsInterrupted],
         DisplayCollaborationAnnotation => &[CollaborationAnnotationDisplayed],
         _ => &[],
     }
@@ -280,6 +337,18 @@ mod signaling_contract_tests {
         let response = SignalingType::CollaborationAnnotationDisplayed;
         assert_eq!(request as i32, 665);
         assert_eq!(response as i32, 666);
+        assert_eq!(signaling_role(request), SignalingRole::Request);
+        assert_eq!(signaling_role(response), SignalingRole::Response);
+        assert_eq!(response_type_for_request(request), Some(response));
+        assert_eq!(response_types_for_request(request), &[response]);
+    }
+
+    #[test]
+    fn desktop_interrupt_requires_a_dedicated_response() {
+        let request = SignalingType::InterruptDesktopActions;
+        let response = SignalingType::DesktopActionsInterrupted;
+        assert_eq!(request as i32, 667);
+        assert_eq!(response as i32, 668);
         assert_eq!(signaling_role(request), SignalingRole::Request);
         assert_eq!(signaling_role(response), SignalingRole::Response);
         assert_eq!(response_type_for_request(request), Some(response));
@@ -710,6 +779,14 @@ pub trait DesktopObservationObserver: Send + Sync {
         model: &'a SignalingModel,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>>;
 
+    fn on_desktop_actions_interrupted<'a>(
+        &'a self,
+        _source: &'a ConnectionState,
+        _model: &'a SignalingModel,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(async {})
+    }
+
     fn on_collaboration_annotation_displayed<'a>(
         &'a self,
         _source: &'a ConnectionState,
@@ -797,6 +874,7 @@ pub(crate) fn remote_access_frame_requires_unlocked(t: SignalingType) -> bool {
             | SignalingType::RemoteToolOutputUpdated
             | SignalingType::DesktopObservationVerified
             | SignalingType::DesktopObservationStateChanged
+            | SignalingType::DesktopActionsInterrupted
             | SignalingType::CollaborationAnnotationDisplayed
             | SignalingType::SyncCommandTemplates
             | SignalingType::SyncCommandBlocklist

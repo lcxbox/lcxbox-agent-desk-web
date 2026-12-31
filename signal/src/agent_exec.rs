@@ -807,6 +807,19 @@ impl SignalAgentTools {
                 return Err(error);
             }
         };
+        if let Some(binding) = plan.desktop.as_ref()
+            && !target.client_id.as_deref().is_some_and(|device| {
+                crate::desktop_assistance::global_desktop_assistance().valid_action(device, binding)
+            })
+        {
+            if preclaimed {
+                exec_store.mark_unsent(&request_id).await?;
+            }
+            return Err(safe(
+                AgentErrorKind::PermissionDenied,
+                "desktop action authorization changed",
+            ));
+        }
         if let Err(error) = crate::remote_tool_edge::check_target_version(
             &target,
             crate::remote_tool_edge::TargetVersionGate::EdgeExec,
@@ -1162,6 +1175,10 @@ impl SignalAgentTools {
         let mut plan =
             ExecPlan::from_draft(exec_request_id, execution_generation, approval_id, draft);
         plan.authorization = authorization;
+        plan.desktop = session
+            .desktop
+            .as_ref()
+            .map(|input| input.binding(&session.conversation_id));
         let background = plan.run_mode.is_background();
         let actor_user_id = ctx.actor_id.parse::<i32>().map_err(|_| {
             safe(
@@ -1539,12 +1556,16 @@ impl ToolSeam for SignalAgentTools {
             });
         }
         let execution_id = uuid::Uuid::new_v4().to_string();
-        let plan = ExecPlan::from_draft(
+        let mut plan = ExecPlan::from_draft(
             exec_request_id.clone(),
             execution_id.clone(),
             ApprovalId(uuid::Uuid::new_v4().to_string()),
             draft,
         );
+        plan.desktop = ctx
+            .agent_turn_fence
+            .as_ref()
+            .and_then(|f| f.desktop.clone());
         let actor_user_id = ctx.actor_id.parse::<i32>().map_err(|_| {
             safe(
                 AgentErrorKind::PermissionDenied,

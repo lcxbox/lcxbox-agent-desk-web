@@ -2186,6 +2186,8 @@ pub struct ComputerActionDraft {
 )]
 #[serde(deny_unknown_fields)]
 pub struct ComputerActionTurnScope {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop: Option<crate::desktop_assistance::DesktopActionBinding>,
     pub conversation_id: String,
     pub turn_id: String,
     pub input_revision: u64,
@@ -3832,6 +3834,7 @@ mod tests {
                 .is_none()
         );
         let scope = ComputerActionTurnScope {
+            desktop: None,
             conversation_id: "conversation".into(),
             turn_id: "turn".into(),
             input_revision: 2,

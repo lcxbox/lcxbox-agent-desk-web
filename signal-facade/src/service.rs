@@ -1453,6 +1453,14 @@ impl<U: SignalingUser> SignalingHandler<U> {
                     self.connection_state.model.connection_id
                 );
             }
+            SignalingType::InterruptDesktopActions => {
+                log::warn!("Ignoring inbound central-only desktop interruption");
+            }
+            SignalingType::DesktopActionsInterrupted => {
+                if let Some(observer) = self.desktop_observation_observer.clone() {
+                    observer.on_desktop_actions_interrupted(&self.connection_state,&signaling_model).await;
+                }
+            }
             SignalingType::DisplayCollaborationAnnotation => {
                 // Central host → daemon only. A client sending it inbound is a
                 // protocol error and is dropped fail closed.

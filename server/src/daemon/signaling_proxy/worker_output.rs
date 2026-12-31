@@ -1142,6 +1142,12 @@ pub(in crate::daemon) async fn handle_worker_message(
         WorkerToService::ExecOutputRead(reply) => {
             router_ctx.exec_output_reads.complete(reply);
         }
+        WorkerToService::DesktopActionsInterrupted {
+            request_id,
+            applied,
+        } => {
+            worker_mgr.complete_desktop_interrupt(worker_incarnation, &request_id, applied);
+        }
         WorkerToService::ExecSandboxLabelsRevoked(reply) => {
             // Only a resident session worker is ever asked to revoke.
             #[cfg(windows)]

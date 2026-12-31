@@ -70,6 +70,7 @@ pub enum WriterLeaseStatus {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WriterLeaseState {
+    pub desktop: Option<desk_agent_protocol::desktop_assistance::DesktopActionBinding>,
     pub request: WriterLeaseRequest,
     pub input_epoch_at_acquire: u64,
     pub status: WriterLeaseStatus,
@@ -267,6 +268,15 @@ impl WriterLeaseCoordinator {
         request: WriterLeaseRequest,
         current_input_epoch: u64,
     ) -> Result<WriterLeaseState, AgentError> {
+        self.acquire_desktop(request, current_input_epoch, None)
+    }
+
+    pub(crate) fn acquire_desktop(
+        &self,
+        request: WriterLeaseRequest,
+        current_input_epoch: u64,
+        desktop: Option<desk_agent_protocol::desktop_assistance::DesktopActionBinding>,
+    ) -> Result<WriterLeaseState, AgentError> {
         validate_request(&request)?;
         if matches!(
             request.scope,
@@ -299,6 +309,7 @@ impl WriterLeaseCoordinator {
         if let Some(existing) = slot.as_ref() {
             if existing.status == WriterLeaseStatus::Active
                 && existing.request == request
+                && existing.desktop == desktop
                 && (existing.request.scope.survives_human_input()
                     || existing.input_epoch_at_acquire == current_input_epoch)
             {
@@ -311,6 +322,7 @@ impl WriterLeaseCoordinator {
             ));
         }
         let state = WriterLeaseState {
+            desktop,
             request,
             input_epoch_at_acquire: current_input_epoch,
             status: WriterLeaseStatus::Active,

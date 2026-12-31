@@ -85,6 +85,56 @@ afterEach(() => {
     vi.unstubAllGlobals(); localStorage.clear(); signaling.sendMessage.mockClear(); useGetModelProviderMock.mockClear(); connections.data = []; selections.clear();
 });
 
+it.each(['new', 'existing', 'deleted'])('sends a text-only desktop input through the existing connection (%s)', async mode => {
+    const key = 'ai-agent-conversation:stable';
+    if (mode !== 'new') localStorage.setItem(key, 'saved');
+    vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }));
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => ({ ok: true, json: async () => {
+        if (url.endsWith('/control')) return { success: true, code: deskErrorCodeEnum.SUCCESS, data: {
+            execution_scope: 'explain_only', mode_revision: 4, control_revision: 8, paused: false,
+        } };
+        if (url.includes('/requests?')) return { success: true, data: { sessionId: 'old', items: [] } };
+        if (mode === 'deleted') return { success: false, code: deskErrorCodeEnum.PERMISSION_ERROR, data: null };
+        return { success: true, code: deskErrorCodeEnum.SUCCESS, data: {
+            ...fullSnapshotSections(), sessionId: 'original', seq: 1, inputRevision: 2, controlRevision: 1,
+            mainStopped: false, active: false, messages: [], subagents: { subagents: [], parent_session_id: null, subagent_id: null },
+        } };
+    } })));
+    const sendMessage = vi.fn().mockReturnValue('embedded');
+    const desktop = {
+        signaling: { ...signaling, controllerConnectionId: 'controller', sendMessage }, connectionEpoch: 'epoch',
+        videoRef: { current: null }, remoteStream: null, videoSource: 'screen', videoReady: false,
+        controls: { current: document.createElement('div') }, open: true, minimized: false,
+        remoteMicActive: false, onExpand: vi.fn(), onAnnotations: vi.fn(),
+    } as unknown as import('./desktop-assistance/use-desktop-control').AgentDesktop;
+    render(<QueryClientProvider client={new QueryClient()}><MemoryRouter>
+        <AiAgentWorkspace deskId="desk" stableDeviceId="stable" desktop={desktop} agentEnabled
+            featureProfile={{ schema_version: 1, turn_stream: true, capability_inventory: true, full_session_snapshot: true,
+                permission_decision: true, approval_delegation: true, grant_revoke: true,
+                background_task_cancel: true, object_context: true, exec_pty: true, device_settings: true }} />
+    </MemoryRouter></QueryClientProvider>);
+    act(() => listeners.forEach(listener => listener({
+        request_id: 'embedded', signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_SESSION_SELECTED,
+        response_state: { error_code: 0, message: '' },
+        signaling_data: { target: { target_id: 'desktop' } },
+    })));
+    const input = screen.getByRole('textbox');
+    await waitFor(() => expect(input).toBeEnabled());
+    fireEvent.change(input, { target: { value: 'Explain' } });
+    const send = screen.getByRole('button', { name: 'Send' });
+    await waitFor(() => expect(send).toBeEnabled());
+    expect(screen.getByRole('button', { name: 'Attach current frame' })).toBeDisabled();
+    fireEvent.click(send);
+    expect(signaling.sendMessage).not.toHaveBeenCalled();
+    const asks = sendMessage.mock.calls.filter(([type]) => type === SIGNALING_TYPE_CODE_ASK_AI_AGENT);
+    expect(asks).toHaveLength(1);
+    expect(asks[0][1]).toMatchObject({ question: 'Explain', conversation_id: localStorage.getItem(key),
+        desktop: { controller_connection_id: 'controller', connection_epoch: 'epoch', execution_scope: 'explain_only',
+            mode_revision: 4, control_revision: 8 } });
+    expect(asks[0][1].desktop).not.toHaveProperty('frame_ref_id');
+    expect(asks[0][1].conversation_id === 'saved').toBe(mode === 'existing');
+});
+
 it('keeps the terminal socket and draft alive when opening agent pages under the console basename', async () => {
     const open = vi.fn().mockReturnValue(null);
     const close = vi.fn();

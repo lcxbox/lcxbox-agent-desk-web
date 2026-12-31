@@ -1,79 +1,49 @@
-import { deskErrorCodeEnum, type DecisionPauseDto, type AiAgentAsk, type SnapshotToolCallDto } from '@/services/types';
-import type {
-    DesktopAssistanceFocusRegion,
-} from './annotation-state';
+import { deskErrorCodeEnum } from '@/services/types';
+import type { DesktopAssistanceFocusRegion } from './annotation-state';
 
-export interface CollaborationAskContext {
-    observation_id: string;
-    request_id: string;
-    input_kind: CollaborationInputKind;
-    mode_revision: number;
-    frame_ref_id?: string | null;
-    user_focus_region?: DesktopAssistanceFocusRegion | null;
-}
+export type ExecutionScope = 'executable' | 'explain_only';
 
-export type CollaborationAiAgentAsk = AiAgentAsk & {
-    collaboration?: CollaborationAskContext | null;
-};
-
-export type DesktopAssistanceMode = 'ask_once' | 'continuous_observe';
-export type DesktopAssistanceStatus = 'active' | 'completed' | 'stopped' | 'expired' | 'revoked';
-export type DesktopAssistanceTrigger = 'initial' | 'change' | 'follow_up';
-
-export type CollaborationExecutionScope = 'executable' | 'explain_only';
-export type CollaborationInputKind =
-    | 'owner_new_request'
-    | 'owner_follow_up'
-    | 'auto_observation_update';
-export type CollaborationApprovalMode = 'no_review' | 'ai_review';
-
-export interface EphemeralCollaborationFrameRef {
-    frame_ref_id: string;
-    observation_id: string;
-    frame_seq: number;
-    width: number;
-    height: number;
-    video_source_key: string | null;
-    expires_at_unix_ms: number;
-    request_id: string;
-}
-
-export interface InitCollaborationSessionRequest {
-    device_id: string;
+export interface DesktopSource {
     controller_connection_id: string;
     connection_epoch: string;
-    execution_scope: CollaborationExecutionScope;
-    approval_mode?: CollaborationApprovalMode | null;
-    client_conversation_id?: string | null;
-    confirmed_no_review_id?: string | null;
 }
 
-export interface InitCollaborationSessionResponse {
-    root_conversation_id: string;
+export interface DesktopTarget extends DesktopSource {
     device_id: string;
-    execution_scope: CollaborationExecutionScope;
+    conversation_id: string;
+}
+
+export interface DesktopControl {
+    execution_scope: ExecutionScope;
     mode_revision: number;
-    start_generation: number;
-    observation_id: string | null;
-    source_generation: number;
+    control_revision: number;
+    paused: boolean;
 }
 
-export interface UpdateCollaborationScopeRequest {
-    root_conversation_id: string;
-    device_id: string;
-    expected_mode_revision: number;
-    execution_scope: CollaborationExecutionScope;
-    approval_mode?: CollaborationApprovalMode | null;
-    confirmed_no_review_id?: string | null;
+export interface DesktopInput extends DesktopSource, Omit<DesktopControl, 'paused'> {
+    frame_ref_id?: string;
+    utterance_id?: string;
 }
 
-export interface UpdateCollaborationScopeResponse {
-    root_conversation_id: string;
-    execution_scope: CollaborationExecutionScope;
-    mode_revision: number;
+export type DesktopSubmission = { conversation: string; message: string; desktop: DesktopInput };
+
+export type ControlAction = 'status' | 'set_scope' | 'pause' | 'resume' | 'emergency_stop';
+
+export function desktopControl(target: DesktopTarget, action: ControlAction, state: DesktopControl,
+    scope = state.execution_scope, signal?: AbortSignal) {
+    return requestJson<DesktopControl>('/api/desktop-assistance/control', {
+        method: 'POST', body: JSON.stringify({ ...target, action, execution_scope: scope,
+            expected_mode_revision: state.mode_revision, expected_control_revision: state.control_revision }), signal,
+    });
 }
 
-export interface IssueDesktopAssistanceTtsTicketRequest {
+export function previewFrame(target: DesktopTarget, signal: AbortSignal) {
+    return requestJson<DesktopAssistanceSessionView>('/api/desktop-assistance/preview', {
+        method: 'POST', body: JSON.stringify(target), signal,
+    });
+}
+
+export interface IssueDesktopAssistanceTtsTicketRequest extends DesktopSource {
     observation_id: string;
     root_conversation_id: string;
     turn_id: string;
@@ -99,8 +69,6 @@ export interface DesktopAssistanceCapabilities {
     max_duration_secs: number;
     max_images: number;
     min_image_interval_secs: number;
-    lease_renew_secs: number;
-    lease_ttl_secs: number;
     annotations_supported?: boolean;
     unattended_desktop_actions?: boolean;
     unattended_output_input?: boolean;
@@ -110,31 +78,14 @@ export interface DesktopAssistanceCapabilities {
 export interface DesktopAssistanceSessionView {
     observation_id: string;
     device_id: string;
-    mode: DesktopAssistanceMode;
-    prompt: string;
-    input_version: number;
     expires_at_unix_ms: number;
-    remaining_images: number;
-    status: DesktopAssistanceStatus;
     video_source_key: string | null;
-    last_answer_id: string | null;
-    last_answer_text: string | null;
 }
 
 export interface SubmitFrameResponse {
     observation_id: string;
     request_id: string;
-    input_kind: CollaborationInputKind;
-    frame_ref: EphemeralCollaborationFrameRef;
-    input_version: number;
-    remaining_images: number;
-    completed: boolean;
-    tts_available: boolean;
-    play_generation: number;
-    root_conversation_id?: string | null;
-    execution_scope?: CollaborationExecutionScope | null;
-    mode_revision?: number | null;
-    expires_at_unix_ms?: number;
+    frame_ref: { frame_ref_id: string };
 }
 
 export interface UtteranceResponse {
@@ -161,14 +112,11 @@ export class DesktopAssistanceApiError extends Error {
     }
 }
 
-async function requestJson<T>(url: string, init?: RequestInit, orgId?: number): Promise<T> {
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         ...(init?.headers as Record<string, string> | undefined),
     };
-    if (orgId != null) {
-        headers['X-Org-Id'] = String(orgId);
-    }
     const res = await fetch(url, {
         ...init,
         credentials: 'same-origin',
@@ -196,28 +144,6 @@ export function fetchCapabilities(signal?: AbortSignal) {
     });
 }
 
-export function initCollaborationSession(
-    body: InitCollaborationSessionRequest,
-    orgId?: number,
-    signal?: AbortSignal,
-) {
-    return requestJson<InitCollaborationSessionResponse>(
-        '/api/desktop-assistance/session/init',
-        { method: 'POST', body: JSON.stringify(body), signal },
-        orgId,
-    );
-}
-
-export function updateCollaborationScope(
-    body: UpdateCollaborationScopeRequest,
-    signal?: AbortSignal,
-) {
-    return requestJson<UpdateCollaborationScopeResponse>(
-        '/api/desktop-assistance/session/scope',
-        { method: 'POST', body: JSON.stringify(body), signal },
-    );
-}
-
 export function issueTtsTicket(
     body: IssueDesktopAssistanceTtsTicketRequest,
     signal?: AbortSignal,
@@ -228,64 +154,17 @@ export function issueTtsTicket(
     );
 }
 
-export function startObservation(
-    body: {
-        device_id: string;
-        controller_connection_id: string;
-        connection_epoch: string;
-        mode: DesktopAssistanceMode;
-        prompt: string;
-        utterance_id?: string | null;
-        input_version?: number;
-    },
-    orgId?: number,
-    signal?: AbortSignal,
-) {
-    return requestJson<DesktopAssistanceSessionView>(
-        '/api/desktop-assistance/start',
-        { method: 'POST', body: JSON.stringify(body), signal },
-        orgId,
-    );
-}
-
-export function renewObservation(
-    body: {
-        observation_id: string;
-        controller_connection_id: string;
-        connection_epoch: string;
-    },
-    signal?: AbortSignal,
-) {
-    return requestJson<DesktopAssistanceSessionView>('/api/desktop-assistance/renew', {
-        method: 'POST',
-        body: JSON.stringify(body),
-        signal,
-    });
-}
-
-export function stopObservation(observationId: string, reason?: string) {
-    return requestJson<{ observation_id: string; status: DesktopAssistanceStatus }>(
-        '/api/desktop-assistance/stop',
-        {
-            method: 'POST',
-            body: JSON.stringify({ observation_id: observationId, reason }),
-            keepalive: true,
-        },
-    );
-}
-
 export async function submitObservationFrame(
     meta: {
         observation_id: string;
         request_id: string;
-        input_kind: CollaborationInputKind;
+        input_kind: 'owner_new_request';
         controller_connection_id: string;
         connection_epoch: string;
         frame_seq: number;
         input_version: number;
-        trigger: DesktopAssistanceTrigger;
+        trigger: 'initial';
         prompt_override?: string | null;
-        utterance_id?: string | null;
         width: number;
         height: number;
         include_annotations?: boolean;
@@ -320,7 +199,6 @@ export async function submitObservationFrame(
 
 export function transcribeUtterance(
     body: {
-        observation_id?: string | null;
         wav_base64: string;
         filename?: string;
     },
@@ -346,74 +224,6 @@ export function cancelObservationTts(
             play_generation: playGeneration,
         }),
     });
-}
-
-/** Extract the canonical owning conversation id from a streamed `AgentEvent` payload. */
-export function extractAiAgentEventConversationId(
-    data: { main_request_session_id?: unknown; conversation_id?: unknown } | null | undefined,
-): string | null {
-    if (!data) return null;
-    if (typeof data.main_request_session_id === 'string' && data.main_request_session_id.length > 0) {
-        return data.main_request_session_id;
-    }
-    if (typeof data.conversation_id === 'string' && data.conversation_id.length > 0) {
-        return data.conversation_id;
-    }
-    return null;
-}
-
-export interface CollaborationSnapshotMessage {
-    id: string;
-    role: string;
-    text?: string;
-    finalAnswer?: boolean;
-    toolCalls?: Pick<SnapshotToolCallDto, 'id' | 'name'>[];
-    toolCallId?: string | null;
-    toolOk?: boolean | null;
-    toolStatus?: string | null;
-}
-
-export interface CollaborationSessionSnapshot {
-    sessionId: string;
-    active: boolean;
-    mainStopped?: boolean;
-    decisionPause?: DecisionPauseDto | null;
-    terminalError?: { message?: string | null; error_code?: number | null } | null;
-    messages?: CollaborationSnapshotMessage[];
-}
-
-const META_FENCE_RE = /```desktop_assist_meta\b[\s\S]*?(?:```|$)/g;
-const SECRET_TAG_RE = /<secret:[^>]*>/g;
-
-/** Strip `desktop_assist_meta` fenced blocks and `<secret:...>` placeholders from snapshot text. */
-export function stripCollaborationMeta(text: string): string {
-    return text.replace(META_FENCE_RE, '').replace(SECRET_TAG_RE, '').trim();
-}
-
-/** Fetch the authoritative server snapshot for a collaboration root session. */
-export async function fetchCollaborationSessionSnapshot(
-    sessionId: string,
-    signal?: AbortSignal,
-): Promise<CollaborationSessionSnapshot | null> {
-    const url = `/api/my/ai-agent-session?session=${encodeURIComponent(sessionId)}`;
-    const res = await fetch(url, {
-        method: 'GET',
-        credentials: 'same-origin',
-        cache: 'no-store',
-        headers: { Accept: 'application/json' },
-        signal,
-    }).catch(() => null);
-    if (!res || !res.ok) return null;
-    let envelope: RestEnvelope<CollaborationSessionSnapshot> | null = null;
-    try {
-        envelope = (await res.json()) as RestEnvelope<CollaborationSessionSnapshot>;
-    } catch {
-        return null;
-    }
-    if (!envelope?.success || envelope.code !== deskErrorCodeEnum.SUCCESS || !envelope.data) {
-        return null;
-    }
-    return envelope.data;
 }
 
 export function buildTtsWsUrl(ticket?: string): string {

@@ -10,6 +10,7 @@ pub(super) struct Dispatch<'a> {
     pub file_recovery_quota: &'a QuotaClient,
     pub writer_tx: &'a mpsc::UnboundedSender<WorkerToService>,
     pub action_requeue_tx: &'a mpsc::UnboundedSender<Option<ServiceToWorker>>,
+    pub desktop_fence: &'a crate::desktop_interrupt::DesktopFence,
     pub cold_start_waits: &'a mut super::input_window_admission::ColdStartWaits,
 }
 
@@ -23,19 +24,27 @@ impl Dispatch<'_> {
             writer_tx,
             action_requeue_tx,
             cold_start_waits,
+            desktop_fence,
         } = self;
         let file_recovery_quota = file_recovery_quota.clone();
         let plan = payload.plan;
+        let raw = plan.turn_scope.as_ref().and_then(|s| s.desktop.as_ref());
+        let desktop = raw
+            .zip(payload.turn_authority.as_deref())
+            .map(|(b, a)| crate::desktop_interrupt::scoped(a, b));
+        let revoked = raw.is_some() && desktop.as_ref().is_none_or(|b| desktop_fence.revoked(b));
         let reject_reason = plan
             .validate()
             .err()
             .map(|error| format!("invalid Computer Use plan: {error}"))
+            .or_else(|| revoked.then(|| "desktop action was revoked".to_string()))
             .or_else(|| {
                 (plan.actions.len() != 1
                     && !crate::worker::agent::application_batch::supports(&plan.actions))
                 .then(|| "the edge Computer Action broker accepts exactly one action".to_string())
             });
         if let Some(reason) = reject_reason {
+            cold_start_waits.discard(&plan.execution_generation);
             let _ = writer_tx.send(WorkerToService::ComputerActionStarted(
                 ComputerActionStartedPayload {
                     request_id: payload.request_id.clone(),
@@ -291,7 +300,7 @@ impl Dispatch<'_> {
         };
         let preflight = action_preflight.and_then(|()| {
             computer_use_broker
-                .acquire_writer_lease(lease)
+                .acquire_desktop_writer(lease, desktop)
                 .map(|_| ())
                 .map_err(|error| error.message)?;
             #[cfg(target_os = "linux")]

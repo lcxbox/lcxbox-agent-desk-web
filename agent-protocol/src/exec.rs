@@ -871,6 +871,8 @@ pub enum ApprovalExemption {
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
 pub struct ExecPlan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop: Option<crate::desktop_assistance::DesktopActionBinding>,
     /// The task axis: stable across retries, and what a control end correlates a
     /// result to for display.
     pub exec_request_id: ExecRequestId,
@@ -959,6 +961,7 @@ impl ExecPlan {
         draft: ExecPlanDraft,
     ) -> Self {
         ExecPlan {
+            desktop: None,
             exec_request_id,
             execution_generation: execution_generation.into(),
             program: draft.program,

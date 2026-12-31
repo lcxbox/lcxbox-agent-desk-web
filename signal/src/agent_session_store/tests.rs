@@ -3693,3 +3693,66 @@ async fn snapshot_reads_perform_zero_sqlite_writes_even_across_lease_expiry() {
     assert_eq!(bumped.session.seq, first.session.seq + 1);
     assert_eq!(bumped.session.session_generation, 1);
 }
+
+#[tokio::test]
+async fn desktop_revocation_supersedes_only_its_own_pending_resumes() {
+    use crate::entity::agent_permission_resume as resume;
+    let owner = store().await;
+    let mut session = owner.claim_turn(claim("desktop-control")).await.unwrap();
+    let row = agent_session::Entity::find()
+        .one(&owner.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let txn = crate::db::begin_write(&owner.db, agent_session::Entity)
+        .await
+        .unwrap();
+    let now = desk_agent_data_store::datetime::utc_now();
+    for (id, rev) in [
+        ("current", session.input_revision as i64),
+        ("unrelated", session.input_revision as i64 + 1),
+    ] {
+        resume::ActiveModel {
+            permission_id: Set(id.into()),
+            decision_event_id: Set(id.into()),
+            run_id: Set(row.conversation_id.clone()),
+            request_id: Set(id.into()),
+            actor_id: Set(row.actor_id.clone()),
+            device_id: Set(row.device_id.clone()),
+            input_revision: Set(rev),
+            state: Set("pending".into()),
+            turn_id: Set(None),
+            version: Set(1),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+        .insert(&txn)
+        .await
+        .unwrap();
+    }
+    crate::desktop_assistance::close_desktop_wait(&txn, &row, &mut session)
+        .await
+        .unwrap();
+    txn.commit().await.unwrap();
+    let rows = resume::Entity::find()
+        .order_by_asc(resume::Column::Id)
+        .all(&owner.db)
+        .await
+        .unwrap();
+    assert_eq!(rows[0].state, "superseded");
+    assert_eq!(rows[0].version, 2);
+    assert_eq!(rows[1].state, "pending");
+    let saved = agent_session::Entity::find_by_id(row.id)
+        .one(&owner.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.version, row.version + 1);
+    assert_eq!(
+        PersistedAgentSession::decode_boxed_json(&saved.state_json)
+            .unwrap()
+            .version,
+        saved.version
+    );
+}

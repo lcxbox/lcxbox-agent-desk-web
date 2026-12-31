@@ -336,6 +336,7 @@ async fn invalid_action_replies_in_order_without_starting_or_requeueing() {
         file_recovery_quota: &QuotaClient::new(writer_tx.clone()),
         writer_tx: &writer_tx,
         action_requeue_tx: &action_requeue_tx,
+        desktop_fence: &Default::default(),
         cold_start_waits: &mut ColdStartWaits::default(),
     }
     .start(ComputerActionPlanPayload {
@@ -394,6 +395,7 @@ async fn cold_start_requeues_the_dispatched_ui_readback_snapshot() {
         file_recovery_quota: &QuotaClient::new(writer_tx.clone()),
         writer_tx: &writer_tx,
         action_requeue_tx: &action_requeue_tx,
+        desktop_fence: &Default::default(),
         cold_start_waits: &mut waits,
     }
     .start(ComputerActionPlanPayload {

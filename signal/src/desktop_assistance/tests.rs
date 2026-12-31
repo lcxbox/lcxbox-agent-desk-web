@@ -123,6 +123,19 @@ fn capabilities_reflect_image_support_and_speech_config() {
         Some("vision_model_image_unsupported")
     );
 
+    let audio = SpeechGatewayConfig {
+        enabled: true,
+        asr_enabled: true,
+        tts_enabled: true,
+        base_url: Some("https://speech.example.test".into()),
+        api_key: Some("test".into()),
+        speech_wire_protocol: Some(
+            desk_agent_protocol::speech::SpeechWireProtocol::OpenaiCompatibleV1,
+        ),
+        ..Default::default()
+    };
+    let voice = svc.capabilities(&model, &audio);
+    assert!(!voice.vision_available && voice.asr_available && voice.tts_available);
     model.supports_image_input = true;
     let caps = svc.capabilities(&model, &speech);
     assert!(caps.available);
@@ -536,6 +549,8 @@ fn ephemeral_frame_atomic_single_claim_and_sensitive_revoke_cleanup() {
         .issue_tts_ticket(
             &owner,
             &IssueDesktopAssistanceTtsTicketRequest {
+                controller_connection_id: "ctrl-1".into(),
+                connection_epoch: "ep-1".into(),
                 observation_id: "obs-ef".into(),
                 root_conversation_id: "root".into(),
                 turn_id: "t1".into(),
@@ -573,6 +588,7 @@ fn ephemeral_frame_atomic_single_claim_and_sensitive_revoke_cleanup() {
     svc.revoke_from_device(
         "dev-1",
         &DesktopObservationStateChangedPayload {
+            revocation_generation: 0,
             controller_connection_id: None,
             connection_epoch: None,
             reason: DesktopObservationRevokeReason::SensitiveContentDetected,
@@ -752,6 +768,15 @@ fn h7_utterance_overlap_downgrades_auto_submit_and_prose_filter_strips_secrets()
 
 #[test]
 fn explain_only_filters_tools_blocks_delegation_and_command_exemption() {
+    let mut questions = desk_diagnose_core::owner_question::registry();
+    filter_tools_for_collaboration_scope(CollaborationExecutionScope::ExplainOnly, &mut questions);
+    strip_indirect_delegation_tools(&mut questions);
+    assert_eq!(questions.len(), 1);
+    assert_eq!(
+        questions[0].name(),
+        desk_diagnose_core::tool_names::ASK_USER
+    );
+
     let mut tools = desk_diagnose_core::read_tools::read_tool_registry();
     let initial = tools.len();
     filter_tools_for_collaboration_scope(CollaborationExecutionScope::ExplainOnly, &mut tools);
@@ -825,6 +850,8 @@ fn tts_ticket_is_single_use_and_annotation_relay_blocks_unapproved_payloads() {
         .issue_tts_ticket(
             &owner,
             &IssueDesktopAssistanceTtsTicketRequest {
+                controller_connection_id: "ctrl-1".into(),
+                connection_epoch: "ep-1".into(),
                 observation_id: "obs-t".into(),
                 root_conversation_id: "r1".into(),
                 turn_id: "turn-1".into(),
@@ -953,7 +980,7 @@ async fn end_to_end_collaboration_intake_frame_claim_scope_prose_and_restart_fai
     let db = setup_db().await;
     let owner = SINGLE_ACCOUNT_USER_ID.to_string();
     let svc = OssDesktopAssistanceService::default();
-    let connections = SharedConnectionMap::new_oss();
+    let connections = Arc::new(SharedConnectionMap::new_oss());
 
     // Build real in-process WS connections for controller browser and target host.
     async fn ws_pair() -> (actix_web::body::BoxBody, actix_ws::Session) {
@@ -1051,17 +1078,67 @@ async fn end_to_end_collaboration_intake_frame_claim_scope_prose_and_restart_fai
         map.insert("dev-conn-1".into(), dev_state);
     }
 
-    // Spawn device verifier responder for `start` and `submit_frame`.
+    let desktop_observer = SignalDesktopObservationObserver::new(svc.clone(), connections.clone());
+    let device = connections.read().await.get("dev-conn-1").unwrap().clone();
+    let wrong_peer = connections.read().await.get("ctrl-1").unwrap().clone();
     let pending_verify = svc.pending_verify();
     let responder = actix_web::rt::spawn(async move {
-        for _ in 0..2 {
+        for _ in 0..13 {
             let raw = next_ws_text(&mut dev_body).await;
             let frame: SignalingModel = serde_json::from_str(&raw).unwrap();
+            if frame.signaling_type == SignalingType::InterruptDesktopActions {
+                use desk_agent_protocol::desktop_assistance::{
+                    DesktopActionsInterruptedPayload, InterruptDesktopActionsPayload,
+                };
+                let stamped = frame
+                    .get_data::<desk_agent_protocol::authz::AuthorizedControlPayload<
+                        InterruptDesktopActionsPayload,
+                    >>()
+                    .unwrap();
+                stamped
+                    .authz
+                    .validate(
+                        &frame.request_id,
+                        "dev-1",
+                        &desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+                    )
+                    .unwrap();
+                let msg = stamped.inner;
+                assert!(!msg.scope_only);
+                assert_eq!(msg.binding.control_revision, 0);
+                let reply = SignalingModel::new(
+                    &frame.request_id,
+                    SignalingType::DesktopActionsInterrupted,
+                    None,
+                    None,
+                    Some(
+                        serde_json::to_value(DesktopActionsInterruptedPayload { applied: true })
+                            .unwrap(),
+                    ),
+                    None,
+                );
+                desktop_observer
+                    .on_desktop_actions_interrupted(&wrong_peer, &reply)
+                    .await;
+                assert!(
+                    desktop_observer
+                        .service
+                        .interrupts
+                        .lock()
+                        .unwrap()
+                        .contains_key(&frame.request_id)
+                );
+                desktop_observer
+                    .on_desktop_actions_interrupted(&device, &reply)
+                    .await;
+                continue;
+            }
             if frame.signaling_type == SignalingType::VerifyDesktopObservation {
                 pending_verify.complete(
                     &frame.request_id,
                     "dev-conn-1",
                     DesktopObservationVerifiedPayload {
+                        revocation_generation: 0,
                         controller_connection_id: "ctrl-1".into(),
                         connection_epoch: "ep-1".into(),
                         allowed: true,
@@ -1074,6 +1151,290 @@ async fn end_to_end_collaboration_intake_frame_claim_scope_prose_and_restart_fai
             }
         }
     });
+
+    let model_cfg = ModelProviderConfig {
+        base_url: Some("https://llm.example.com".into()),
+        api_key: Some("k".into()),
+        model: Some("vision-m".into()),
+        supports_image_input: true,
+        ..ModelProviderConfig::default()
+    };
+    let speech_cfg = SpeechGatewayConfig::default();
+
+    {
+        use desk_agent_protocol::desktop_assistance::{DesktopInput, DesktopPreviewRequest};
+        let root = desk_diagnose_core::conversation_key::derive_conversation_key(
+            &owner,
+            "dev-1",
+            Some("regular"),
+            "",
+        );
+        let permit = svc
+            .preview_with_model(
+                &db,
+                &connections,
+                &owner,
+                DesktopPreviewRequest {
+                    device_id: "dev-1".into(),
+                    controller_connection_id: "ctrl-1".into(),
+                    connection_epoch: "ep-1".into(),
+                    conversation_id: "regular".into(),
+                },
+                &model_cfg,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            permit.expires_at_unix_ms,
+            svc.state.lock().unwrap().observations[&permit.observation_id].lease_expires_at_unix_ms
+        );
+        let meta = SubmitDesktopAssistanceFrameRequest {
+            observation_id: permit.observation_id.clone(),
+            request_id: "regular-1".into(),
+            input_kind: CollaborationInputKind::OwnerNewRequest,
+            controller_connection_id: "ctrl-1".into(),
+            connection_epoch: "ep-1".into(),
+            frame_seq: 1,
+            input_version: 1,
+            trigger: DesktopAssistanceTrigger::Initial,
+            prompt_override: None,
+            utterance_id: None,
+            width: 640,
+            height: 360,
+            include_annotations: false,
+            user_focus_region: Some(DesktopAssistanceFocusRegion {
+                x: 1,
+                y: 2,
+                width: 300,
+                height: 200,
+            }),
+        };
+        let jpeg = || validate_jpeg_bytes(&minimal_jpeg(640, 360)).unwrap();
+        let upload =
+            |r| svc.submit_preview(&owner, &connections, &model_cfg, &speech_cfg, r, jpeg());
+        let receipt = upload(meta.clone()).await.unwrap();
+        assert_eq!(receipt, upload(meta.clone()).await.unwrap());
+        assert!(
+            upload(SubmitDesktopAssistanceFrameRequest {
+                user_focus_region: None,
+                ..meta
+            })
+            .await
+            .is_err()
+        );
+        let input = DesktopInput {
+            controller_connection_id: "ctrl-1".into(),
+            connection_epoch: "ep-1".into(),
+            execution_scope: CollaborationExecutionScope::Executable,
+            mode_revision: 0,
+            control_revision: 0,
+            frame_ref_id: Some(receipt.frame_ref.frame_ref_id),
+            utterance_id: None,
+        };
+        assert!(
+            svc.admit_desktop(
+                &db,
+                &connections,
+                &owner,
+                "dev-1",
+                "other",
+                &input,
+                "regular-1",
+                true
+            )
+            .await
+            .is_err()
+        );
+        let queued = svc
+            .admit_desktop(
+                &db,
+                &connections,
+                &owner,
+                "dev-1",
+                &root,
+                &input,
+                "regular-1",
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(queued.ephemeral_image_data_url().is_none());
+        let guard = svc
+            .admit_desktop(
+                &db,
+                &connections,
+                &owner,
+                "dev-1",
+                &root,
+                &input,
+                "regular-1",
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(guard.ephemeral_image_data_url().is_some());
+        assert_eq!(guard.ctx.user_focus_region.unwrap().width, 300);
+        let first_message = desk_diagnose_core::model_message_labels::model_bound_user_message(
+            "regular-1".into(),
+            "Explain the selected area".into(),
+            desk_agent_protocol::data_lineage::DestinationIdentity::Model {
+                connection_id: "conn-1".into(),
+                connection_revision: 1,
+                model_id: "vision-m".into(),
+                profile_revision: 1,
+            },
+        )
+        .unwrap();
+        let request = desk_diagnose_core::seam::ModelRequest::text_only(
+            vec![first_message],
+            desk_diagnose_core::prompt::ResponseFormatSpec::None,
+        );
+        let mut outbound = request.clone();
+        let expiry = guard.pending_frame().unwrap().expires_at_unix_ms;
+        {
+            let state = svc.state.lock().unwrap();
+            for (time, valid) in [(expiry - 1, true), (expiry, false), (expiry + 1, false)] {
+                assert_eq!(
+                    state
+                        .desktop
+                        .check(&guard.binding, guard.pending_frame(), time)
+                        .is_ok(),
+                    valid,
+                );
+            }
+        }
+        guard.project_model_request(&mut outbound).unwrap();
+        assert_eq!(outbound.messages[0].image_data_urls.len(), 1);
+        assert!(outbound.messages[0].text.contains("width=300"));
+        guard.clear_ephemeral_image();
+        let mut next = request.clone();
+        guard.project_model_request(&mut next).unwrap();
+        assert!(next.messages[0].image_data_urls.is_empty());
+        assert_eq!(next.messages[0].text, request.messages[0].text);
+        assert!(
+            svc.admit_desktop(
+                &db,
+                &connections,
+                &owner,
+                "dev-1",
+                &root,
+                &input,
+                "regular-1",
+                true
+            )
+            .await
+            .is_err()
+        );
+        {
+            let mut state = svc.state.lock().unwrap();
+            state.observations.remove(&permit.observation_id);
+            state.desktop.permits.remove(&permit.observation_id);
+            assert!(
+                state
+                    .desktop
+                    .check(&guard.binding, guard.frame_ref.as_ref(), expiry + 1)
+                    .is_err()
+            );
+            state
+                .desktop
+                .check(&guard.binding, guard.pending_frame(), expiry + 1)
+                .unwrap();
+        }
+        for point in [
+            CollaborationBindingCheckpoint::ApprovalResume,
+            CollaborationBindingCheckpoint::ToolDispatch,
+            CollaborationBindingCheckpoint::ModelEgress,
+            CollaborationBindingCheckpoint::FinalDelivery,
+        ] {
+            svc.verify_checkpoint(point, &guard.binding, "regular-1", guard.pending_frame())
+                .unwrap();
+        }
+        let resumed = svc
+            .admit_desktop(
+                &db,
+                &connections,
+                &owner,
+                "dev-1",
+                &root,
+                &DesktopInput {
+                    frame_ref_id: None,
+                    ..input
+                },
+                "resume",
+                false,
+            )
+            .await
+            .unwrap();
+        let check = || {
+            svc.verify_checkpoint(
+                CollaborationBindingCheckpoint::ModelEgress,
+                &resumed.binding,
+                "resume",
+                None,
+            )
+        };
+        assert!(check().is_ok());
+        use desk_agent_protocol::desktop_assistance::{
+            DesktopControlAction, DesktopControlRequest,
+        };
+        let mut control = DesktopControlRequest {
+            device_id: "dev-1".into(),
+            controller_connection_id: "ctrl-1".into(),
+            connection_epoch: "ep-1".into(),
+            conversation_id: "regular".into(),
+            action: DesktopControlAction::EmergencyStop,
+            execution_scope: CollaborationExecutionScope::Executable,
+            expected_mode_revision: 0,
+            expected_control_revision: 0,
+        };
+        let stopped = svc
+            .control(&db, &connections, &owner, control.clone())
+            .await
+            .unwrap();
+        assert!(stopped.paused);
+        assert_eq!(stopped.control_revision, 1);
+        assert!(check().is_err());
+        control.action = DesktopControlAction::Resume;
+        assert!(
+            svc.control(&db, &connections, &owner, control.clone())
+                .await
+                .is_err()
+        );
+        control.expected_control_revision = 1;
+        let current = svc
+            .control(&db, &connections, &owner, control)
+            .await
+            .unwrap();
+        assert_eq!(current.control_revision, 2);
+        assert!(!current.paused);
+        assert!(check().is_err());
+        let action = desk_agent_protocol::desktop_assistance::DesktopActionBinding {
+            controller_connection_id: "ctrl-1".into(),
+            connection_epoch: "ep-1".into(),
+            conversation_id: root.clone(),
+            mode_revision: 0,
+            control_revision: 2,
+        };
+        assert!(svc.valid_action("dev-1", &action));
+        let mut revoke = DesktopObservationStateChangedPayload {
+            controller_connection_id: Some("ctrl-1".into()),
+            connection_epoch: Some("ep-1".into()),
+            reason: DesktopObservationRevokeReason::VideoSourceChanged,
+            ai_agent_revision: 1,
+            computer_use_revision: 1,
+            revocation_generation: 3,
+        };
+        assert_eq!(svc.revoke_from_device("dev-1", &revoke).len(), 1);
+        revoke.reason = DesktopObservationRevokeReason::SessionClosed;
+        revoke.revocation_generation = 2;
+        assert!(svc.revoke_from_device("dev-1", &revoke).is_empty());
+        assert!(svc.valid_action("dev-1", &action));
+        revoke.revocation_generation = 4;
+        assert_eq!(svc.revoke_from_device("dev-1", &revoke).len(), 1);
+        assert!(!svc.valid_action("dev-1", &action));
+        svc.revoke_for_controller_connection("ctrl-1");
+        assert!(check().is_err());
+    }
 
     // 1. init_collaboration_session
     let init = svc
@@ -1095,15 +1456,6 @@ async fn end_to_end_collaboration_intake_frame_claim_scope_prose_and_restart_fai
         .unwrap();
     let root = init.root_conversation_id.clone();
     assert!(is_reserved_collaboration_key(&root));
-
-    let model_cfg = ModelProviderConfig {
-        base_url: Some("https://llm.example.com".into()),
-        api_key: Some("k".into()),
-        model: Some("vision-m".into()),
-        supports_image_input: true,
-        ..ModelProviderConfig::default()
-    };
-    let speech_cfg = SpeechGatewayConfig::default();
 
     // 2. start observation (attaches to live collaboration root)
     let obs = svc
@@ -1191,24 +1543,25 @@ async fn end_to_end_collaboration_intake_frame_claim_scope_prose_and_restart_fai
         conversation_id: Some(root.clone()),
         question: "打开计算器".into(),
         client_message_id: "msg-e2e-1".into(),
-        collaboration: Some(CollaborationAskContext {
-            observation_id: obs.observation_id.clone(),
-            request_id: "collab-req-1".into(),
-            input_kind: CollaborationInputKind::OwnerNewRequest,
-            mode_revision: init.mode_revision,
-            frame_ref_id: Some(frame_resp.frame_ref.frame_ref_id.clone()),
-            user_focus_region: Some(region),
-        }),
         ..Default::default()
     };
+    let ctx = CollaborationAskContext {
+        observation_id: obs.observation_id.clone(),
+        request_id: "collab-req-1".into(),
+        input_kind: CollaborationInputKind::OwnerNewRequest,
+        mode_revision: init.mode_revision,
+        frame_ref_id: Some(frame_resp.frame_ref.frame_ref_id.clone()),
+        user_focus_region: Some(region),
+    };
     let guard = svc
-        .admit_collaboration_ask(&owner, "dev-1", "ctrl-1", &collab_ask, true)
+        .admit_collaboration_ask(&owner, "dev-1", "ctrl-1", &collab_ask, &ctx, true)
         .unwrap();
     assert!(guard.has_ephemeral_frame());
     assert!(guard.ephemeral_image_data_url().is_some());
 
     // Second claim fails closed (NEVER silently downgrades to text-only).
-    let second_claim = svc.admit_collaboration_ask(&owner, "dev-1", "ctrl-1", &collab_ask, true);
+    let second_claim =
+        svc.admit_collaboration_ask(&owner, "dev-1", "ctrl-1", &collab_ask, &ctx, true);
     assert!(second_claim.is_err());
 
     // Transient frame projection injects image + focus region into request copy only.
@@ -1256,6 +1609,17 @@ async fn end_to_end_collaboration_intake_frame_claim_scope_prose_and_restart_fai
             current_memories: Vec::new(),
         },
     ));
+    let mut with_attachment = outbound.clone();
+    with_attachment.messages[0].set_image(Some("data:image/jpeg;base64,b3duZXI=".into()));
+    guard.project_model_request(&mut with_attachment).unwrap();
+    assert_eq!(with_attachment.messages[0].image_data_urls.len(), 2);
+    assert_eq!(
+        with_attachment.messages[0].image_data_urls[0],
+        "data:image/jpeg;base64,b3duZXI="
+    );
+    let mut missing = outbound.clone();
+    missing.messages.clear();
+    assert!(guard.project_model_request(&mut missing).is_err());
     guard.project_model_request(&mut outbound).unwrap();
     assert!(persisted_msg.image_data_urls.is_empty());
     assert_eq!(outbound.messages[0].image_data_urls.len(), 1);
@@ -1338,7 +1702,7 @@ async fn end_to_end_collaboration_intake_frame_claim_scope_prose_and_restart_fai
     // 9. Restart fail-closed invalidation: fresh service lacks in-memory binding.
     let restarted = OssDesktopAssistanceService::default();
     let restart_err = restarted
-        .admit_collaboration_ask(&owner, "dev-1", "ctrl-1", &collab_ask, false)
+        .admit_collaboration_ask(&owner, "dev-1", "ctrl-1", &collab_ask, &ctx, false)
         .unwrap_err();
     assert!(matches!(
         restart_err,

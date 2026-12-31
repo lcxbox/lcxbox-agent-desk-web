@@ -82,6 +82,8 @@ pub struct SignalAgentSessionStore {
     surface: AgentSessionSurface,
     context_selection: Option<ContextSelectionClaim>,
     expected_input_revision: Option<u64>,
+    pub(crate) desktop_guard:
+        Option<std::sync::Arc<crate::desktop_assistance::CollaborationTurnGuard>>,
     queued_input: Option<(String, String)>,
     work_event: Option<String>,
     permission_resume: Option<permission_resume::ClaimBinding>,
@@ -103,6 +105,7 @@ impl SignalAgentSessionStore {
             surface: AgentSessionSurface::Unknown,
             context_selection: None,
             expected_input_revision: None,
+            desktop_guard: None,
             queued_input: None,
             work_event: None,
             permission_resume: None,
@@ -922,7 +925,7 @@ impl SignalAgentSessionStore {
             steering::stream::started();
         }
         session.version = new_version;
-        if session.is_collaboration_root()
+        if (session.is_collaboration_root() || session.desktop.is_some())
             && let Some(connections) = &self.immediate_no_review_connections
         {
             for proposal in &proposals {

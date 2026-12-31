@@ -27,7 +27,7 @@ export function AgentGoalPanel({ goal, connected, main, enabled, busy, onDetails
     onDetails: () => void;
     onAction: (action: AiAgentGoalOwnerAction) => void;
     onReply: () => void;
-    onContinue: () => void;
+    onContinue?: () => void;
 }) {
     const { t } = useTranslation();
     const [expanded, setExpanded] = useState(false);
@@ -72,7 +72,7 @@ export function AgentGoalPanel({ goal, connected, main, enabled, busy, onDetails
                         {!terminal && <Button type="button" size="sm" variant="ghost" disabled={!enabled || busy} onClick={() => onAction('cancel')}>
                             {t('pages.aiAgent.goalCancel')}
                         </Button>}
-                        {goal.state === 'completed' && <Button type="button" size="sm" variant="outline" disabled={!enabled || busy} onClick={onContinue}>
+                        {onContinue && goal.state === 'completed' && <Button type="button" size="sm" variant="outline" disabled={!enabled || busy} onClick={onContinue}>
                             {t('pages.aiAgent.goalStillIncomplete')}
                         </Button>}
                     </>}

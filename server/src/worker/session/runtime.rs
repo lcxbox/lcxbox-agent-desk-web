@@ -771,6 +771,7 @@ impl WorkerSession {
             mpsc::unbounded_channel::<Option<ServiceToWorker>>();
         // Computer Use actions parked for a monitor start re-enter the loop here.
         let action_requeue_tx = service_msg_tx.clone();
+        let mut desktop_fence = crate::desktop_interrupt::DesktopFence::default();
         let mut cold_start_waits = super::input_window_admission::ColdStartWaits::default();
         spawn_inbound_reader(
             event_rx,
@@ -2246,6 +2247,12 @@ impl WorkerSession {
                                     #[cfg(not(target_os = "linux"))]
                                     let _ = reply;
                                 }
+                                ServiceToWorker::InterruptDesktopActions { request_id, interrupt } => {
+                                    desktop_fence.apply(&interrupt);
+                                    exec_registry.interrupt_desktop(&desktop_fence);
+                                    let applied = computer_use_broker.interrupt_desktop_writer(&desktop_fence);
+                                    let _ = writer_tx.send(WorkerToService::DesktopActionsInterrupted { request_id, applied });
+                                }
                                 ServiceToWorker::ComputerActionPlan(payload) => {
                                     super::computer_action::Dispatch {
                                         computer_use_broker: &computer_use_broker,
@@ -2254,6 +2261,7 @@ impl WorkerSession {
                                         file_recovery_quota: &file_recovery_quota,
                                         writer_tx: &writer_tx,
                                         action_requeue_tx: &action_requeue_tx,
+                                        desktop_fence: &desktop_fence,
                                         cold_start_waits: &mut cold_start_waits,
                                     }.start(payload).await;
                                 }
@@ -2304,6 +2312,10 @@ impl WorkerSession {
                                         ),
                                     );
                                 }
+                                revoked @ (ServiceToWorker::ExecPlan(_) | ServiceToWorker::ExecPtyStart(_))
+                                    if desktop_fence.rejects(&revoked) => {
+                                        reject_exec(&writer_tx, revoked, "Command was not started: desktop execution revoked");
+                                    }
                                 ServiceToWorker::ExecPlan(payload) => {
                                     info!(
                                         "Worker received ExecPlan req={} template={} conn={:?}",
@@ -2320,7 +2332,9 @@ impl WorkerSession {
                                     // Register before the execution starts, so a
                                     // cancel racing the spawn still finds it.
                                     let (cancel, registration) =
-                                        exec_registry.register(&payload.plan.execution_generation);
+                                        exec_registry.register_desktop(&payload.plan.execution_generation,
+                                            payload.plan.desktop.as_ref().zip(payload.desktop_authority.as_deref())
+                                                .map(|(b, a)| crate::desktop_interrupt::scoped(a,b)));
                                     // Both background commands and foreground commands promoted
                                     // to background stay readable while they run.
                                     let output = Arc::new(
@@ -2503,7 +2517,9 @@ impl WorkerSession {
                                     let registration_generation = exec_registration_generation;
                                     let worker_incarnation = exec_worker_incarnation;
                                     let (cancel, registration) =
-                                        registry.register(&payload.plan.execution_generation);
+                                        registry.register_desktop(&payload.plan.execution_generation,
+                                            payload.plan.desktop.as_ref().zip(payload.desktop_authority.as_deref())
+                                                .map(|(b, a)| crate::desktop_interrupt::scoped(a,b)));
                                     let snapshots = exec_snapshots.clone();
                                     let sandbox = Arc::clone(&exec_sandbox);
                                     tokio::spawn(async move {
@@ -3114,6 +3130,18 @@ pub(super) fn reject_locked_exec(
     writer_tx: &mpsc::UnboundedSender<WorkerToService>,
     msg: ServiceToWorker,
 ) {
+    reject_exec(
+        writer_tx,
+        msg,
+        "Command was not started: remote access to this device is locked",
+    );
+}
+
+fn reject_exec(
+    writer_tx: &mpsc::UnboundedSender<WorkerToService>,
+    msg: ServiceToWorker,
+    message: &str,
+) {
     let (request_id, connection_id, exec_request_id, audit_source_request_id) = match msg {
         ServiceToWorker::ExecPlan(payload) => (
             payload.request_id,
@@ -3129,7 +3157,6 @@ pub(super) fn reject_locked_exec(
         ),
         _ => return,
     };
-    let message = "Command was not started: remote access to this device is locked";
     let _ = writer_tx.send(WorkerToService::ExecSpawnReport(ExecSpawnReportPayload {
         request_id: request_id.clone(),
         connection_id: connection_id.clone(),

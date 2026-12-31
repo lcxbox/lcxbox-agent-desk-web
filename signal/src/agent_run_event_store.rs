@@ -520,6 +520,24 @@ impl SignalAgentRunEventStore {
                     Some(head)
                 }
             };
+            if let Some(queued) = activation.as_ref()
+                && admission.steering().is_none()
+            {
+                let frozen =
+                    desk_agent_data_store::main_request::FrozenRequestInput::decode(queued)
+                        .map_err(|e| e.into_agent_error())?;
+                if let Some(d) = frozen.ask.desktop.as_ref() {
+                    let scope = desk_agent_protocol::desktop_assistance::DesktopScope {
+                        mode_revision: d.mode_revision,
+                        execution_scope: d.execution_scope,
+                    };
+                    if !owner_sourced || session.desktop_scope.is_some_and(|s| s != scope) {
+                        return Ok(OwnerAdmissionResult::SourceRejected);
+                    }
+                    session.desktop_scope = Some(scope);
+                }
+                session.desktop = frozen.ask.desktop;
+            }
             if let Some(expected) = admission.steering() {
                 let queued = activation
                     .as_ref()

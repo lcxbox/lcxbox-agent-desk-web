@@ -1,0 +1,1 @@
+{"type":"string","enum":["status","set_scope","pause","resume","emergency_stop"],"x-readme-ref-name":"DesktopControlAction"}

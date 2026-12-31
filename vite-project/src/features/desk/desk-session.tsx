@@ -1,15 +1,8 @@
 import { useDeskFileUpload } from './use-desk-file-upload';
 import { AiAgentWorkspace } from "./ai-agent-page"
 import { DeskAgentPanel } from "./desk-agent-panel"
-import { DesktopAssistancePanel } from "./desktop-assistance/DesktopAssistancePanel"
-import { extractAiAgentEventConversationId } from "./desktop-assistance/api"
 import { DesktopAssistanceAnnotationOverlay } from "./desktop-assistance/DesktopAssistanceAnnotationOverlay"
-import type { CollaborationAiAgentAsk } from "./desktop-assistance/api"
-import type { AiAgentEvent } from "./ai-agent-event"
-import type {
-    DesktopAssistanceAnnotation,
-    DesktopAssistanceFocusRegion,
-} from "./desktop-assistance/annotation-state"
+import type { DesktopAssistanceAnnotation } from "./desktop-assistance/annotation-state"
 import { hasAiAgentBrowserEntry, type AiAgentFeatureProfile } from "./ai-agent-features"
 import { useQueryServerInfo } from "@/services/hooks/systemController/useQueryServerInfo"
 import { isAiAgentEnabled } from "./ai-agent-switch"
@@ -17,7 +10,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo } fr
 import { useNavigate } from "react-router-dom"
 import { useTranslation } from "react-i18next"
 import { v4 } from "uuid"
-import { AlertTriangle, Eye, Loader2, Maximize2, Pause, Play } from "lucide-react"
+import { AlertTriangle, Loader2 } from "lucide-react"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { ShellStatus, useShellHeader } from "@/features/layout/shell-header"
 
@@ -110,9 +103,6 @@ import {
     SIGNALING_TYPE_CODE_ERROR,
     SIGNALING_TYPE_CODE_REMOTE_ACCESS_INITIALIZED,
     SIGNALING_TYPE_CODE_OFFER,
-    SIGNALING_TYPE_CODE_ASK_AI_AGENT,
-    SIGNALING_TYPE_CODE_AI_AGENT_UPDATED,
-    SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED,
 } from "./constants"
 import { AdmissionRetrySchedule, isRetryableAdmissionError } from "./admission-retry"
 import { usePrivateScreenPending } from "./use-private-screen-pending"
@@ -189,15 +179,10 @@ export default function DeskSession({
     const navigate = useNavigate()
     const [agentOpen, setAgentOpen] = useState(false)
     const [agentMounted, setAgentMounted] = useState(false)
-    const [agentTab, setAgentTab] = useState<'assist' | 'agent'>('assist')
-    const [inspectAgentSession, setInspectAgentSession] = useState<{ sessionId: string; nonce: number } | null>(null)
+    const desktopControls = useRef<HTMLDivElement>(null)
     const [assistAnnotations, setAssistAnnotations] = useState<DesktopAssistanceAnnotation[]>([])
-    const [assistFocusRegion, setAssistFocusRegion] = useState<DesktopAssistanceFocusRegion | null>(null)
-    const [circleToAskActive, setCircleToAskActive] = useState(false)
     const [activeAnnotationOrder, setActiveAnnotationOrder] = useState<number | null>(null)
     const [assistMinimized, setAssistMinimized] = useState(false)
-    const [assistPaused, setAssistPaused] = useState(false)
-    const [assistStatus, setAssistStatus] = useState({ active: false, remainingSecs: 0 })
     const agentConnection = target.connection
     const { t } = useTranslation()
     const { toast } = useToast()
@@ -215,7 +200,7 @@ export default function DeskSession({
     const stableAgentDeviceId = agentConnection?.device_id ?? '';
     useEffect(() => {
         setAssistAnnotations([]);
-        setCircleToAskActive(false);
+        setAssistMinimized(false);
     }, [deskId, stableAgentDeviceId, orgId, target.accountKey]);
     // Session resume across the remount a host restart causes (see
     // `session-resume.ts`). `reachedConnectedRef` is sticky so arming does not
@@ -238,46 +223,20 @@ export default function DeskSession({
         timer: null as number | null,
     });
 
-    const { isConnected, controllerConnectionId, lastCloseCode, fatalVersionError, subscribe, sendMessage, sendTracked, cancelQueued, cancelQueuedScope } = useDeskSignaling({ usePrepared: true })
-
-    const sendCollaborationAsk = useCallback((ask: CollaborationAiAgentAsk, requestId?: string) => {
-        return sendMessage(
-            SIGNALING_TYPE_CODE_ASK_AI_AGENT,
-            ask,
-            deskId || undefined,
-            requestId,
-        );
-    }, [deskId, sendMessage]);
-
-    const subscribeAiAgentEvent = useCallback((
-        handler: (event: AiAgentEvent, conversationId?: string | null) => void,
-    ) => subscribe((message) => {
-        if (
-            message.signaling_type !== SIGNALING_TYPE_CODE_AI_AGENT_UPDATED
-            && message.signaling_type !== SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED
-        ) return;
-        const event = message.signaling_data as AiAgentEvent | undefined;
-        if (!event?.request_id) return;
-        const convId = extractAiAgentEventConversationId(message.signaling_data);
-        handler(event, convId);
-    }), [subscribe]);
+    const signaling = useDeskSignaling({ usePrepared: true })
+    const { isConnected, lastCloseCode, fatalVersionError, subscribe, sendMessage, sendTracked, cancelQueued, cancelQueuedScope } = signaling
 
     // Restriction state derived from the redeemed grant (if any) for this target.
     const restricted = useRestrictedSession(deskId);
     const shellHeader = useShellHeader();
-    const agentAvailable = showAgent && restricted.ownerPlaneVisible
+    const agentAvailable = showAgent && orgId == null && restricted.ownerPlaneVisible
         && isAiAgentEnabled(agentConnection?.ai_agent_settings)
         && hasAiAgentBrowserEntry(agentFeatureProfile);
     useEffect(() => {
         setAgentOpen(false);
         setAgentMounted(false);
-        setCircleToAskActive(false);
+        setAssistMinimized(false);
     }, [deskId, agentAvailable]);
-    useEffect(() => {
-        if (!agentOpen || agentTab !== 'assist' || assistMinimized) {
-            setCircleToAskActive(false);
-        }
-    }, [agentOpen, agentTab, assistMinimized]);
     const grantSessionId = restricted.grantSessionId;
     // Grant classification happens before resolving any persistent device key.
     // Restricted sessions are always memory-only even if the target itself has
@@ -2039,15 +1998,6 @@ export default function DeskSession({
                             annotations={assistAnnotations}
                             videoTransform={mobileInteraction.model.videoTransform}
                             activeOrder={activeAnnotationOrder}
-                            focusRegion={assistFocusRegion}
-                            circleToAskActive={circleToAskActive}
-                            onFocusRegionSelected={region => {
-                                setAssistFocusRegion(region)
-                                setCircleToAskActive(false)
-                                setAgentOpen(true)
-                                setAgentTab('assist')
-                                setAssistMinimized(false)
-                            }}
                             onAnnotationClick={order => setActiveAnnotationOrder(order)}
                         />
                         </div>
@@ -2288,110 +2238,31 @@ export default function DeskSession({
                             <ResolutionStatusToast toast={resolutionToast} />
                         )}
 
+                        <div ref={desktopControls} data-file-drop-ignore />
                         {agentAvailable && agentMounted && deskId && agentConnection && agentFeatureProfile && (
-                            <DeskAgentPanel open={agentOpen && !(agentTab === 'assist' && assistMinimized)}
-                                onClose={() => setAgentOpen(false)} onFocus={releaseAllInputs}>
-                                <div className="mb-2 flex shrink-0 gap-1 border-b pb-2">
-                                    <Button type="button" size="sm"
-                                        variant={agentTab === 'assist' ? 'secondary' : 'ghost'}
-                                        onClick={() => setAgentTab('assist')}>
-                                        {t('pages.desktopAssist.tab')}
-                                    </Button>
-                                    <Button type="button" size="sm"
-                                        variant={agentTab === 'agent' ? 'secondary' : 'ghost'}
-                                        onClick={() => {
-                                            setCircleToAskActive(false);
-                                            setAgentTab('agent');
-                                        }}>
-                                        {t('pages.aiAgent.title')}
-                                    </Button>
-                                </div>
-                                <div className={agentTab === 'agent' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-                                    <AiAgentWorkspace key={deskId}
-                                        deskId={deskId}
-                                        stableDeviceId={agentConnection.device_id ?? ''}
-                                        featureProfile={agentFeatureProfile}
-                                        agentEnabled={true}
-                                        inspectSessionRequest={inspectAgentSession}
-                                        onBackToCollaboration={() => setAgentTab('assist')}
-                                    />
-                                </div>
-                                <div className={agentTab === 'assist' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-                                    <DesktopAssistancePanel
-                                        active={agentOpen}
-                                        deviceId={agentConnection.device_id ?? ''}
-                                        controllerConnectionId={controllerConnectionId}
-                                        connectionEpoch={initData?.connection_epoch ?? null}
-                                        captureTargetKey={agentConnection.device_id ?? deskId}
-                                        videoRef={videoRef}
-                                        remoteStream={remoteStream}
-                                        isConnected={isConnected}
-                                        isRtcConnected={isRTCConnected}
-                                        remoteMicActive={microphone.isMicActive}
-                                        orgId={orgId}
-                                        onInspectSession={(sessionId) => {
-                                            setCircleToAskActive(false);
-                                            setInspectAgentSession(prev => ({ sessionId, nonce: (prev?.nonce ?? 0) + 1 }));
-                                            setAgentTab('agent');
-                                        }}
-                                        focusRegion={assistFocusRegion}
-                                        circleToAskActive={circleToAskActive}
-                                        activeAnnotationOrder={activeAnnotationOrder}
-                                        paused={assistPaused}
-                                        onPausedChange={setAssistPaused}
-                                        onStatusSnapshot={setAssistStatus}
-                                        minimized={false}
-                                        onMinimizedChange={setAssistMinimized}
-                                        onCircleToAskToggle={setCircleToAskActive}
-                                        onClearFocusRegion={() => setAssistFocusRegion(null)}
-                                        onActiveAnnotationOrderChange={setActiveAnnotationOrder}
-                                        onAnnotationsChange={setAssistAnnotations}
-                                        onStopFailed={msg => toast({ title: msg, variant: 'destructive' })}
-                                        sendCollaborationAsk={sendCollaborationAsk}
-                                        subscribeAiAgentEvent={subscribeAiAgentEvent}
-                                    />
-                                </div>
+                            <DeskAgentPanel open={agentOpen && !assistMinimized} onFocus={releaseAllInputs}
+                                onMinimize={() => setAssistMinimized(true)}
+                                onClose={() => setAgentOpen(false)}>
+                                <AiAgentWorkspace key={deskId}
+                                    deskId={deskId}
+                                    stableDeviceId={stableAgentDeviceId}
+                                    featureProfile={agentFeatureProfile}
+                                    agentEnabled={true}
+                                    desktop={{
+                                        signaling,
+                                        controls: desktopControls,
+                                        connectionEpoch: initData?.connection_epoch ?? null,
+                                        videoRef, remoteStream, videoSource: adaptiveTargetKey,
+                                        videoReady: isRTCConnected && isVideoReady && !isVideoTransitioning && !isPrivateScreen,
+                                        remoteMicActive: microphone.isMicActive,
+                                        open: agentOpen,
+                                        minimized: assistMinimized,
+                                        onExpand: () => setAssistMinimized(false),
+                                        onAnnotations: setAssistAnnotations,
+                                    }}
+                                />
                             </DeskAgentPanel>
                         )}
-                        {agentAvailable && agentMounted && agentOpen && agentTab === 'assist' && assistMinimized && (
-                            <div
-                                data-testid="desktop-assist-capsule"
-                                className="absolute right-4 top-16 z-30 flex items-center gap-2 rounded-full border bg-background/95 px-3 py-1.5 text-xs shadow-lg backdrop-blur"
-                            >
-                                <Eye className={`h-3.5 w-3.5 ${assistStatus.active && !assistPaused ? 'text-emerald-500' : 'text-muted-foreground'}`} />
-                                <span className="font-medium">
-                                    {assistPaused
-                                        ? t('pages.desktopAssist.capsulePaused')
-                                        : assistStatus.active
-                                            ? t('pages.desktopAssist.capsuleRunning')
-                                            : t('pages.desktopAssist.capsuleIdle')}
-                                </span>
-                                {assistStatus.active && (
-                                    <span className="text-muted-foreground">{assistStatus.remainingSecs}s</span>
-                                )}
-                                <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="ghost"
-                                    className="h-6 px-2 text-xs"
-                                    aria-label={assistPaused ? t('pages.desktopAssist.resumeAi') : t('pages.desktopAssist.pauseAi')}
-                                    onClick={() => setAssistPaused(prev => !prev)}
-                                >
-                                    {assistPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
-                                </Button>
-                                <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="ghost"
-                                    className="h-6 px-2 text-xs"
-                                    aria-label={t('pages.desktopAssist.expand')}
-                                    onClick={() => setAssistMinimized(false)}
-                                >
-                                    <Maximize2 className="h-3.5 w-3.5" />
-                                </Button>
-                            </div>
-                        )}
-
                         </div>
                         {toolbar.previewStyle && <div className="toolbarDockPreview" style={{ left: toolbar.previewStyle.x, top: toolbar.previewStyle.y, width: toolbar.previewStyle.width, height: toolbar.previewStyle.height }} />}
                             <DeskControlBar
@@ -2401,7 +2272,8 @@ export default function DeskSession({
                                 onToggleAgent={agentAvailable ? () => {
                                     releaseAllInputs();
                                     setAgentMounted(true);
-                                    setAgentOpen(open => !open);
+                                    setAgentOpen(open => !open || assistMinimized);
+                                    setAssistMinimized(false);
                                 } : undefined}
                                 onOpenTerminal={target.kind === 'session' && restricted.capabilityVisible('allow_terminal') ? () => {
                                     releaseAllInputs();

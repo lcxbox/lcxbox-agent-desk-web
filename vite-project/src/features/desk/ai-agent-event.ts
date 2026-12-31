@@ -59,6 +59,7 @@ export type AiAgentEvent = {
     document_preview?: AiAgentDocumentPreview | null;
     document_preview_target_ref?: string | null;
     answer?: string | null;
+    desktop_annotations?: { frame_ref_id: string; items: import('./desktop-assistance/annotation-state').DesktopAssistanceAnnotation[] } | null;
     provenance?: AiProvenance | null;
 };
 

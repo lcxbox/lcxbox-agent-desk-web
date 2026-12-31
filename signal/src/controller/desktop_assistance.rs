@@ -7,13 +7,10 @@ use base64::Engine as _;
 use desk_agent_protocol::desktop_assistance::{
     CancelDesktopAssistanceTtsRequest, CancelDesktopAssistanceTtsResponse,
     DesktopAssistanceCapabilities, DesktopAssistanceSessionView,
-    DesktopAssistanceUtteranceResponse, InitCollaborationSessionRequest,
-    InitCollaborationSessionResponse, IssueDesktopAssistanceTtsTicketRequest,
+    DesktopAssistanceUtteranceResponse, DesktopControlRequest, DesktopControlView,
+    DesktopPreviewRequest, IssueDesktopAssistanceTtsTicketRequest,
     IssueDesktopAssistanceTtsTicketResponse, MAX_FRAME_MULTIPART_BYTES, MAX_WAV_BYTES,
-    RenewDesktopAssistanceRequest, StartDesktopAssistanceRequest, StopDesktopAssistanceRequest,
-    StopDesktopAssistanceResponse, SubmitDesktopAssistanceFrameResponse, TtsClientMessage,
-    TtsServerMessage, UpdateCollaborationScopeRequest, UpdateCollaborationScopeResponse,
-    encode_tts_pcm_frame,
+    SubmitDesktopAssistanceFrameResponse, TtsClientMessage, TtsServerMessage, encode_tts_pcm_frame,
 };
 use desk_diagnose_core::desktop_assistance::{
     clamp_asr_duration_ms, estimate_wav_duration_ms, parse_frame_multipart, validate_jpeg_bytes,
@@ -59,16 +56,11 @@ fn map_err(err: DesktopAssistanceError) -> DeskSignalError {
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DesktopAssistanceAsrRequest {
-    #[serde(default)]
-    pub observation_id: Option<String>,
     pub wav_base64: String,
     #[serde(default)]
     pub filename: Option<String>,
-    #[serde(default)]
-    pub utterance_start_ms: Option<i64>,
-    #[serde(default)]
-    pub utterance_end_ms: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -92,20 +84,16 @@ pub async fn get_desktop_assistance_capabilities(
     Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(caps)))
 }
 
-#[utoipa::path(
-    tag = TAG,
-    request_body = InitCollaborationSessionRequest,
-    responses((status = 200, body = RestResponse<InitCollaborationSessionResponse>)),
-)]
-#[post("/desktop-assistance/session/init")]
-pub async fn init_collaboration_session(
+#[utoipa::path(tag=TAG,request_body=DesktopPreviewRequest,responses((status=200,body=RestResponse<DesktopAssistanceSessionView>)))]
+#[post("/desktop-assistance/preview")]
+pub async fn desktop_preview(
     session: Session,
     connections: web::Data<SharedConnectionMap>,
-    body: web::Json<InitCollaborationSessionRequest>,
+    body: web::Json<DesktopPreviewRequest>,
 ) -> Result<HttpResponse, DeskSignalError> {
     let owner = require_owner(&session)?;
-    let resp = global_desktop_assistance()
-        .init_collaboration_session(
+    let result = global_desktop_assistance()
+        .preview(
             crate::db::get_db(),
             connections.get_ref(),
             &owner,
@@ -113,25 +101,27 @@ pub async fn init_collaboration_session(
         )
         .await
         .map_err(map_err)?;
-    Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(resp)))
+    Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(result)))
 }
 
-#[utoipa::path(
-    tag = TAG,
-    request_body = UpdateCollaborationScopeRequest,
-    responses((status = 200, body = RestResponse<UpdateCollaborationScopeResponse>)),
-)]
-#[post("/desktop-assistance/session/scope")]
-pub async fn update_collaboration_scope(
+#[utoipa::path(tag=TAG,request_body=DesktopControlRequest,responses((status=200,body=RestResponse<DesktopControlView>)))]
+#[post("/desktop-assistance/control")]
+pub async fn desktop_control(
     session: Session,
-    body: web::Json<UpdateCollaborationScopeRequest>,
+    connections: web::Data<SharedConnectionMap>,
+    body: web::Json<DesktopControlRequest>,
 ) -> Result<HttpResponse, DeskSignalError> {
     let owner = require_owner(&session)?;
-    let resp = global_desktop_assistance()
-        .update_collaboration_scope(crate::db::get_db(), &owner, body.into_inner())
+    let result = global_desktop_assistance()
+        .control(
+            crate::db::get_db(),
+            connections.get_ref(),
+            &owner,
+            body.into_inner(),
+        )
         .await
         .map_err(map_err)?;
-    Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(resp)))
+    Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(result)))
 }
 
 #[utoipa::path(
@@ -141,6 +131,7 @@ pub async fn update_collaboration_scope(
 )]
 #[post("/desktop-assistance/tts/ticket")]
 pub async fn issue_desktop_assistance_tts_ticket(
+    connections: web::Data<SharedConnectionMap>,
     req: HttpRequest,
     session: Session,
     body: web::Json<IssueDesktopAssistanceTtsTicketRequest>,
@@ -153,75 +144,17 @@ pub async fn issue_desktop_assistance_tts_ticket(
     }
     let owner = require_owner(&session)?;
     let resp = global_desktop_assistance()
-        .issue_tts_ticket(&owner, &body)
+        .answer_ticket(
+            crate::db::get_db(),
+            connections.get_ref(),
+            &owner,
+            body.into_inner(),
+        )
+        .await
         .map_err(map_err)?;
     Ok(HttpResponse::Ok()
         .insert_header(("Cache-Control", "no-store"))
         .json(RestResponse::succeed_with_data(resp)))
-}
-
-#[utoipa::path(
-    tag = TAG,
-    request_body = StartDesktopAssistanceRequest,
-    responses((status = 200, body = RestResponse<DesktopAssistanceSessionView>)),
-)]
-#[post("/desktop-assistance/start")]
-pub async fn start_desktop_assistance(
-    session: Session,
-    connections: web::Data<SharedConnectionMap>,
-    body: web::Json<StartDesktopAssistanceRequest>,
-) -> Result<HttpResponse, DeskSignalError> {
-    let owner = require_owner(&session)?;
-    let model_cfg = crate::db::get_db().config_read().await.ai_gateway.clone();
-    let view = global_desktop_assistance()
-        .start(&owner, connections.get_ref(), &model_cfg, body.into_inner())
-        .await
-        .map_err(map_err)?;
-    Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(view)))
-}
-
-#[utoipa::path(
-    tag = TAG,
-    request_body = RenewDesktopAssistanceRequest,
-    responses((status = 200, body = RestResponse<DesktopAssistanceSessionView>)),
-)]
-#[post("/desktop-assistance/renew")]
-pub async fn renew_desktop_assistance(
-    session: Session,
-    body: web::Json<RenewDesktopAssistanceRequest>,
-) -> Result<HttpResponse, DeskSignalError> {
-    let owner = require_owner(&session)?;
-    let view = global_desktop_assistance()
-        .renew(&owner, &body)
-        .map_err(map_err)?;
-    Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(view)))
-}
-
-#[utoipa::path(
-    tag = TAG,
-    request_body = StopDesktopAssistanceRequest,
-    responses((status = 200, body = RestResponse<StopDesktopAssistanceResponse>)),
-)]
-#[post("/desktop-assistance/stop")]
-pub async fn stop_desktop_assistance(
-    session: Session,
-    body: web::Json<StopDesktopAssistanceRequest>,
-) -> Result<HttpResponse, DeskSignalError> {
-    let owner = require_owner(&session)?;
-    let resp = global_desktop_assistance()
-        .stop(&owner, &body)
-        .map_err(map_err)?;
-    Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(resp)))
-}
-
-#[derive(Debug, ToSchema)]
-#[allow(dead_code)]
-pub struct SubmitDesktopAssistanceFrameMultipartSchema {
-    /// JSON-serialized `SubmitDesktopAssistanceFrameRequest`.
-    pub meta: String,
-    /// Raw JPEG bytes (`image/jpeg`, <= 400_000 bytes).
-    #[schema(format = Binary)]
-    pub image: Vec<u8>,
 }
 
 #[utoipa::path(
@@ -257,7 +190,7 @@ pub async fn submit_desktop_assistance_frame(
     let speech_cfg = cfg.speech_gateway.clone();
     drop(cfg);
     let resp = global_desktop_assistance()
-        .submit_frame(
+        .submit_preview(
             &owner,
             connections.get_ref(),
             &model_cfg,
@@ -297,13 +230,7 @@ pub async fn transcribe_desktop_assistance_audio(
         .await
         .speech_gateway
         .clone();
-    let cancel = if let Some(obs_id) = body.observation_id.as_deref() {
-        global_desktop_assistance()
-            .begin_asr_for_obs(&owner, obs_id)
-            .map_err(map_err)?
-    } else {
-        CancellationToken::new()
-    };
+    let cancel = CancellationToken::new();
     let filename = body.filename.as_deref().unwrap_or("utterance.wav");
     let asr = crate::speech_dial::transcribe_wav(&speech_cfg, &wav_bytes, filename, &cancel)
         .await
@@ -318,22 +245,7 @@ pub async fn transcribe_desktop_assistance_audio(
         estimate_wav_duration_ms(&wav_bytes),
         30_000,
     );
-    let resp = match (body.utterance_start_ms, body.utterance_end_ms) {
-        (Some(start_ms), Some(end_ms)) => global_desktop_assistance().store_utterance_with_window(
-            &owner,
-            body.observation_id.clone(),
-            asr.text,
-            clamped_ms,
-            start_ms,
-            end_ms,
-        ),
-        _ => global_desktop_assistance().store_utterance(
-            &owner,
-            body.observation_id.clone(),
-            asr.text,
-            clamped_ms,
-        ),
-    };
+    let resp = global_desktop_assistance().store_utterance(&owner, None, asr.text, clamped_ms);
     Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(resp)))
 }
 
@@ -565,7 +477,7 @@ pub async fn desktop_assistance_tts_ws(
                                     if let Some(ref ticket) = ticket_auth
                                         && (ticket.observation_id != observation_id
                                             || ticket.play_generation != play_generation
-                                            || (turn_id.as_deref() != Some(ticket.turn_id.as_str()))
+                                            || (turn_id.as_deref().unwrap_or_default() != ticket.turn_id.as_str())
                                             || (message_id.as_deref()
                                                 != Some(ticket.message_id.as_str())))
                                     {
@@ -801,6 +713,14 @@ mod tests {
         )));
     }
 
+    #[test]
+    fn desktop_dictation_only_accepts_audio_for_a_draft() {
+        let mut body = serde_json::json!({"wav_base64":"YQ==","filename":"speech.wav"});
+        assert!(serde_json::from_value::<super::DesktopAssistanceAsrRequest>(body.clone()).is_ok());
+        body["observation_id"] = serde_json::json!("old-observation");
+        assert!(serde_json::from_value::<super::DesktopAssistanceAsrRequest>(body).is_err());
+    }
+
     #[actix_web::test]
     async fn tts_ticket_endpoint_rejects_missing_or_mismatched_origin() {
         let app = actix_web::test::init_service(
@@ -812,11 +732,16 @@ mod tests {
                     )
                     .build(),
                 )
+                .app_data(actix_web::web::Data::new(
+                    super::SharedConnectionMap::new_oss(),
+                ))
                 .service(super::issue_desktop_assistance_tts_ticket),
         )
         .await;
 
         let body = serde_json::json!({
+            "controller_connection_id":"ctrl",
+            "connection_epoch":"epoch",
             "observation_id": "obs-1",
             "root_conversation_id": "root-1",
             "turn_id": "turn-1",
@@ -846,4 +771,14 @@ mod tests {
             actix_web::test::read_body_json(resp_evil).await;
         assert!(!parsed_evil.success);
     }
+}
+
+#[derive(Debug, ToSchema)]
+#[allow(dead_code)]
+pub struct SubmitDesktopAssistanceFrameMultipartSchema {
+    /// JSON-serialized `SubmitDesktopAssistanceFrameRequest`.
+    pub meta: String,
+    /// Raw JPEG bytes (`image/jpeg`, <= 400_000 bytes).
+    #[schema(format = Binary)]
+    pub image: Vec<u8>,
 }

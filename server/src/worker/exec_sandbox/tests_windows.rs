@@ -115,6 +115,7 @@ fn open_dir(path: &Path) -> File {
 
 fn plan(program: &str, argv: &[&str], cwd: Option<&Path>) -> ExecPlan {
     ExecPlan {
+        desktop: None,
         exec_request_id: desk_agent_protocol::exec::ExecRequestId("exec_t".into()),
         execution_generation: format!("gen_t_{}", uuid::Uuid::new_v4()),
         program: program.into(),

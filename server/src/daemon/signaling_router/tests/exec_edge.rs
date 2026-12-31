@@ -2086,6 +2086,46 @@ pub(super) fn root_pty_dispatch_refuses_a_sandboxed_plan() {
     );
 }
 
+#[test]
+fn desktop_interrupt_refuses_daemon_root_pty_without_affecting_independent_tasks() {
+    let capabilities = crate::worker::exec_pty::ExecPtyCapabilities {
+        exec_pty: true,
+        exec_pty_elevation: true,
+    };
+    let mut plan = agentic_plan_from_input(
+        &agentic_input("Get-Service -Name Spooler", None, 5_000),
+        &[],
+        "a1",
+    );
+    plan.io_mode = desk_agent_protocol::exec::ExecIoMode::Pty {
+        initial_rows: 24,
+        initial_cols: 80,
+    };
+    plan.program = "sudo".into();
+    assert_eq!(
+        super::super::pty_dispatch_refusal(&plan, capabilities),
+        None
+    );
+    plan.desktop = Some(
+        desk_agent_protocol::desktop_assistance::DesktopActionBinding {
+            controller_connection_id: "ctrl".into(),
+            connection_epoch: "e".into(),
+            conversation_id: "chat".into(),
+            mode_revision: 0,
+            control_revision: 0,
+        },
+    );
+    assert_eq!(
+        super::super::pty_dispatch_refusal(&plan, capabilities),
+        Some("remote desktop actions cannot start a daemon-owned root PTY")
+    );
+    plan.program = "bash".into();
+    assert_eq!(
+        super::super::pty_dispatch_refusal(&plan, capabilities),
+        None
+    );
+}
+
 /// A plan with snapshot roots carries the frame's backup scope to the worker:
 /// the device-resolved conversation namespace, the authorized device and the
 /// acting user. Plans without roots, frames without a registration and

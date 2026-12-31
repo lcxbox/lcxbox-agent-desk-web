@@ -840,6 +840,7 @@ fn a_locked_host_drops_remote_work() {
 #[test]
 fn a_locked_host_answers_a_dropped_command_as_not_started() {
     let plan = desk_agent_protocol::exec::ExecPlan {
+        desktop: None,
         exec_request_id: desk_agent_protocol::exec::ExecRequestId("task-1".into()),
         execution_generation: "gen-1".into(),
         program: "sh".into(),
@@ -862,6 +863,7 @@ fn a_locked_host_answers_a_dropped_command_as_not_started() {
         run_mode: desk_agent_protocol::exec::ExecRunMode::Background,
     };
     let msg = ServiceToWorker::ExecPlan(desk_ipc_protocol::message::ExecPlanPayload {
+        desktop_authority: None,
         request_id: "gen-1".into(),
         connection_id: None,
         plan,

@@ -1305,7 +1305,7 @@ pub(crate) async fn decide_permission_on(
             upload_ids: Vec::new(),
             explicit_skills: Vec::new(),
             device_uploads: Vec::new(),
-            collaboration: None,
+            desktop: None,
         };
         let resume_connections = connection_map.clone();
         let resume_db = db.clone();

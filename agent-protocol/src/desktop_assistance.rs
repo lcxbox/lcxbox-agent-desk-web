@@ -75,6 +75,127 @@ pub enum CollaborationExecutionScope {
     ExplainOnly,
 }
 
+/// A user-selected input on an authenticated remote-desktop connection.
+/// The host derives the owner, device, conversation and request identity.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopInput {
+    pub controller_connection_id: String,
+    pub connection_epoch: String,
+    pub execution_scope: CollaborationExecutionScope,
+    pub mode_revision: i64,
+    pub control_revision: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_ref_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utterance_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DesktopScope {
+    pub execution_scope: CollaborationExecutionScope,
+    pub mode_revision: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopPreviewRequest {
+    pub device_id: String,
+    pub controller_connection_id: String,
+    pub connection_epoch: String,
+    pub conversation_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopControlAction {
+    Status,
+    SetScope,
+    Pause,
+    Resume,
+    EmergencyStop,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopControlRequest {
+    pub device_id: String,
+    pub controller_connection_id: String,
+    pub connection_epoch: String,
+    pub conversation_id: String,
+    pub action: DesktopControlAction,
+    pub execution_scope: CollaborationExecutionScope,
+    pub expected_mode_revision: i64,
+    pub expected_control_revision: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DesktopControlView {
+    pub execution_scope: CollaborationExecutionScope,
+    pub mode_revision: i64,
+    pub control_revision: i64,
+    pub paused: bool,
+}
+
+impl Default for DesktopControlView {
+    fn default() -> Self {
+        Self {
+            execution_scope: CollaborationExecutionScope::Executable,
+            mode_revision: 0,
+            control_revision: 0,
+            paused: false,
+        }
+    }
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+pub struct DesktopActionBinding {
+    pub controller_connection_id: String,
+    pub connection_epoch: String,
+    pub conversation_id: String,
+    pub mode_revision: i64,
+    pub control_revision: i64,
+}
+
+impl DesktopInput {
+    pub fn binding(&self, conversation_id: &str) -> DesktopActionBinding {
+        DesktopActionBinding {
+            controller_connection_id: self.controller_connection_id.clone(),
+            connection_epoch: self.connection_epoch.clone(),
+            conversation_id: conversation_id.to_owned(),
+            mode_revision: self.mode_revision,
+            control_revision: self.control_revision,
+        }
+    }
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+pub struct InterruptDesktopActionsPayload {
+    pub binding: DesktopActionBinding,
+    pub scope_only: bool,
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+pub struct DesktopActionsInterruptedPayload {
+    pub applied: bool,
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaRead, SchemaWrite, ToSchema,
+)]
+pub struct DesktopAnnotations {
+    pub frame_ref_id: String,
+    pub items: Vec<DesktopAssistanceAnnotation>,
+}
+
 /// Origin classification for one collaboration input turn.
 #[derive(
     Debug,
@@ -276,6 +397,8 @@ pub struct UpdateCollaborationScopeResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct IssueDesktopAssistanceTtsTicketRequest {
+    pub controller_connection_id: String,
+    pub connection_epoch: String,
     pub observation_id: String,
     pub root_conversation_id: String,
     pub turn_id: String,
@@ -870,6 +993,8 @@ mod tests {
         );
 
         let ticket_req = IssueDesktopAssistanceTtsTicketRequest {
+            controller_connection_id: "controller".into(),
+            connection_epoch: "epoch".into(),
             observation_id: "obs-1".into(),
             root_conversation_id: "root-1".into(),
             turn_id: "turn-1".into(),

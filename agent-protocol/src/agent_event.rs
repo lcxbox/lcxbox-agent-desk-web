@@ -251,6 +251,8 @@ pub struct AgentEvent {
     /// `kind = Answer`: the agentic turn's final natural-language answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_annotations: Option<crate::desktop_assistance::DesktopAnnotations>,
     /// Machine-readable AI marking for answer content frames.
     /// Absent on non-content frames (status / tool / error). Its absence on a
     /// content frame does not mean "not AI" — the frame kind already establishes
@@ -302,6 +304,7 @@ impl AgentEvent {
             permission_request_id: None,
             permission_item_count: None,
             answer: None,
+            desktop_annotations: None,
             provenance: None,
             model_step_id: None,
         }

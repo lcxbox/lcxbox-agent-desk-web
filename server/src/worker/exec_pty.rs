@@ -1239,6 +1239,7 @@ mod platform {
         async fn echo_off_input_is_absent_from_live_and_model_visible_output() {
             let generation = format!("pty-test-{}", uuid::Uuid::new_v4());
             let plan = ExecPlan {
+                desktop: None,
                 exec_request_id: ExecRequestId("pty-test-request".into()),
                 execution_generation: generation.clone(),
                 program: "sh".into(),
@@ -1422,6 +1423,7 @@ mod platform {
 
         fn test_plan(script: &str, cwd: Option<&std::path::Path>, timeout_ms: u32) -> ExecPlan {
             ExecPlan {
+                desktop: None,
                 exec_request_id: ExecRequestId("pty-test-request".into()),
                 execution_generation: format!("pty-test-{}", uuid::Uuid::new_v4()),
                 program: "/bin/sh".into(),

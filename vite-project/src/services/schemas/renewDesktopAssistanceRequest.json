@@ -1,1 +1,0 @@
-{"type":"object","required":["observation_id","controller_connection_id","connection_epoch"],"properties":{"connection_epoch":{"type":"string"},"controller_connection_id":{"type":"string"},"observation_id":{"type":"string"}},"x-readme-ref-name":"RenewDesktopAssistanceRequest"}

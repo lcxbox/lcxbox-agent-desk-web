@@ -26,6 +26,7 @@ pub(super) fn is_ai_control_frame(t: SignalingType) -> bool {
     matches!(
         t,
         SignalingType::InvokeAgentCapability
+            | SignalingType::InterruptDesktopActions
             | SignalingType::PreviewExecution
             | SignalingType::DispatchComputerAction
             | SignalingType::StageComputerActionPayload
@@ -225,7 +226,7 @@ mod tests {
     }
 
     #[test]
-    fn input_snapshot_frames_require_and_unwrap_valid_authz() {
+    fn input_snapshot_and_interrupt_frames_require_and_unwrap_valid_authz() {
         let now = "2026-12-29T00:00:00Z";
         let future = "2026-12-29T00:05:00Z";
         let past = "2026-12-28T23:55:00Z";
@@ -233,6 +234,7 @@ mod tests {
             SignalingType::PrepareInputSnapshot,
             SignalingType::SealInputSnapshot,
             SignalingType::QueryInputSnapshot,
+            SignalingType::InterruptDesktopActions,
         ] {
             assert!(
                 is_ai_control_frame(ty),

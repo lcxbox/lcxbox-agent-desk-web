@@ -81,9 +81,9 @@ describe('agent history', () => {
         expect(await screen.findByText('pages.aiAgent.history.empty')).toBeTruthy();
     });
 
-    it('shows a distinct icon for collaboration sessions and opens them read-only by sessionId', async () => {
-        const collabRow = {
-            sessionId: 'collab:1:dev-1:abc',
+    it('opens archives by session id and resumes ordinary conversations by client id', async () => {
+        const archiveRow = {
+            sessionId: 'archive-1',
             conversationId: null,
             title: 'Open calculator',
             updatedAt: '2026-12-30T10:00:00Z',
@@ -98,7 +98,7 @@ describe('agent history', () => {
             ok: true,
             json: async () => options?.method === 'POST'
                 ? { data: { deleted: true } }
-                : { data: { sessions: [collabRow, normalRow] } },
+                : { data: { sessions: [archiveRow, normalRow] } },
         }));
         vi.stubGlobal('fetch', fetcher);
         const onSelect = vi.fn().mockReturnValue(true);
@@ -114,24 +114,28 @@ describe('agent history', () => {
             />,
         );
         fireEvent.click(screen.getByRole('button', { name: 'pages.aiAgent.history.title' }));
-        const collabTitle = await screen.findByText('Open calculator');
+        const archiveTitle = await screen.findByText('Open calculator');
         const normalTitle = await screen.findByText('Normal chat');
-        expect(screen.getAllByTestId('agent-history-collab-icon')).toHaveLength(1);
-        const collabButton = collabTitle.closest('button')!;
-        expect(collabButton).not.toBeDisabled();
-        expect(normalTitle.closest('button')!.querySelector('[data-testid="agent-history-collab-icon"]')).toBeNull();
-        fireEvent.click(collabButton);
-        expect(onSelectSession).toHaveBeenCalledWith('collab:1:dev-1:abc');
+        expect(screen.getByText('pages.aiAgent.history.viewOnly')).toBeInTheDocument();
+        const archiveButton = archiveTitle.closest('button')!;
+        expect(archiveButton).not.toBeDisabled();
+        expect(normalTitle.closest('button')).not.toBeDisabled();
+        fireEvent.click(archiveButton);
+        expect(onSelectSession).toHaveBeenCalledWith('archive-1');
         expect(onSelect).not.toHaveBeenCalled();
         await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
+        fireEvent.click(screen.getByRole('button', { name: 'pages.aiAgent.history.title' }));
+        fireEvent.click(await screen.findByText('Normal chat'));
+        expect(onSelect).toHaveBeenCalledWith('conv-1');
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
         fireEvent.click(screen.getByRole('button', { name: 'pages.aiAgent.history.title' }));
         await screen.findByText('Open calculator');
         const deleteButtons = screen.getAllByRole('button', { name: 'pages.aiAgent.history.delete' });
         fireEvent.click(deleteButtons[0]);
         const dialog = screen.getByRole('dialog', { name: 'pages.aiAgent.history.deleteTitle' });
         fireEvent.click(within(dialog).getByRole('button', { name: 'pages.aiAgent.history.delete' }));
-        await waitFor(() => expect(onDeleted).toHaveBeenCalledWith(null, 'collab:1:dev-1:abc'));
+        await waitFor(() => expect(onDeleted).toHaveBeenCalledWith(null, 'archive-1'));
     });
 
     it('does not switch away from an active task', async () => {

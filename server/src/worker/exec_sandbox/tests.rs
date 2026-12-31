@@ -900,6 +900,7 @@ fn c2_and_df_worker_preparing_text_and_protected_root_refusal() {
 #[test]
 fn empty_write_roots_hint_fires_only_when_snapshot_roots_is_empty() {
     let mut plan = ExecPlan {
+        desktop: None,
         exec_request_id: desk_agent_protocol::exec::ExecRequestId("exec_hint".into()),
         execution_generation: "gen_hint".into(),
         program: "sh".into(),

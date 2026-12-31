@@ -150,12 +150,3 @@ export function isValidFocusRegion(region: DesktopAssistanceFocusRegion | null |
         && region.y + region.height <= 1000
     );
 }
-
-/** Retained for standalone `AiAgentWorkspace` compatibility. */
-export interface IncomingAgentHandoff {
-    handoffId: string;
-    accountKey: string;
-    orgId: null;
-    stableDeviceId: string;
-    draftText: string;
-}

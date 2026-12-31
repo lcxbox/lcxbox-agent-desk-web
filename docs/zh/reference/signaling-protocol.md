@@ -52,9 +52,9 @@ Server 连接的 `device_id` 稳定：OSS 使用持久客户端身份，Manager 
 
 `RemoteAccessInitializedData.video_encoder_capabilities` 与 `SuggestedSessionSettings.video_encoder` 采用前向兼容线缆项。控制端区分“未上报（旧对端回退）”“已知兼容交集”以及“显式空集/全部未知/交集为空”四种状态：无兼容视频编码器时不发出不兼容的视频 Offer，但保留无视频通道的文件管理 Offer。
 
-## 桌面观察核验与只读协作标注（662–666）
+## 桌面画面、标注与动作中断（662–668）
 
-远控 **AI 协作** 的观察租约核验、撤销与只读本机多屏标注使用以下专用信令值（均仅限受信中心宿主与被控端 daemon 之间流转，不复用免 `accept_control` 的白板通道）：
+智能体使用以下信令核验画面权限、撤销访问、显示只读标注和中断动作。受信中心宿主与被控端通过独立信令处理这些请求。核验回执和撤销通知中的 `revocation_generation` 用于识别已失效的画面许可。
 
 | 信令值 | 变体 | 角色 | 方向与语义 |
 | --- | --- | --- | --- |
@@ -63,3 +63,5 @@ Server 连接的 `device_id` 稳定：OSS 使用持久客户端身份，Manager 
 | `664` | `DesktopObservationStateChanged` | 通知 | 被控端 daemon → 中心宿主：会话关闭、媒体暂停、安全桌面激活、策略撤销、视频源变化或检测到敏感内容（`SensitiveContentDetected`）时主动吊销 |
 | `665` | `DisplayCollaborationAnnotation` | 请求 | 中心宿主 → 被控端 daemon：在本人当前远控原生会话上展示或清除只读临时标注 |
 | `666` | `CollaborationAnnotationDisplayed` | 响应 | 被控端 daemon → 中心宿主：确认标注展示/清除结果或返回闭合拒绝原因（匹配原 `request_id`） |
+| `667` | `InterruptDesktopActions` | 请求 | 中心宿主 → 被控端，按执行范围或连接的版本中断关联动作 |
+| `668` | `DesktopActionsInterrupted` | 响应 | 被控端 → 中心宿主，成功和失败均携带原 `request_id` |

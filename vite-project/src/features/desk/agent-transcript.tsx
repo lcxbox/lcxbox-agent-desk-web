@@ -1,5 +1,5 @@
 import { AgentOpenUI } from './agent-openui';
-import { Bot, Download, HardDriveUpload, Paperclip, Trash2 } from 'lucide-react';
+import { Bot, Download, Square, Volume2, HardDriveUpload, Paperclip, Trash2 } from 'lucide-react';
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import { matchesAgentMessage, type AgentMessageFocus } from './agent-message-history';
 import { useTranslation } from 'react-i18next';
@@ -183,6 +183,8 @@ function OwnerUploadedImage({
 /** Memoized: typing in the composer re-renders the page, not the transcript. */
 export const AgentTranscript = memo(function AgentTranscript({
     interaction,
+    onSpeak,
+    playingId,
     sessionId,
     messages,
     tools,
@@ -200,6 +202,8 @@ export const AgentTranscript = memo(function AgentTranscript({
     defaultDeviceRef,
     onOpenDeviceFile,
 }: {
+    onSpeak?: (message: AiAgentMessage) => void;
+    playingId?: string;
     interaction?: import('./openui').Interaction;
     focus?: AgentMessageFocus; readOnly?: boolean;
     /** Loads earlier history until a summarized source is present. */
@@ -315,6 +319,11 @@ export const AgentTranscript = memo(function AgentTranscript({
                     knownDeviceFiles={knownDeviceFiles}
                     onOpenDeviceFile={interactiveDeviceFiles ? onOpenDeviceFile : undefined}
                 >{message.text}</MarkdownContent>}
+                    {onSpeak && message.finalAnswer && !!message.text && <Button type="button" size="icon" variant="ghost" className="size-7"
+                        aria-label={t(playingId === message.id ? 'pages.desktopAssist.stopRead' : 'pages.desktopAssist.read')}
+                        onClick={() => onSpeak(message)}>
+                        {playingId === message.id ? <Square className="size-4" /> : <Volume2 className="size-4" />}
+                    </Button>}
                     {message.citationsIncomplete && <p className="text-xs text-muted-foreground">{t('pages.aiAgent.memory.citationsIncomplete')}</p>}</>
                 : <><p className="whitespace-pre-wrap">{message.id === focusedId && focus?.parts
                     ? <><SecretText text={focus.parts.before} /><mark className="bg-primary/20 text-foreground"><SecretText text={focus.parts.match} /></mark><SecretText text={focus.parts.after} /></> : <SecretText text={message.text} />}</p>

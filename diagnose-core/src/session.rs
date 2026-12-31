@@ -700,6 +700,10 @@ pub struct PersistedAgentSession {
     pub agent_role: crate::subagent::AgentRole,
     /// Present only when this root conversation hosts a live desktop collaboration session.
     pub collaboration_root: Option<CollaborationRootMeta>,
+    /// Trusted input provenance survives the first queue claim and decision resumes.
+    pub desktop: Option<desk_agent_protocol::desktop_assistance::DesktopInput>,
+    /// Persistent execution ceiling, independent of the current remote connection.
+    pub desktop_scope: Option<desk_agent_protocol::desktop_assistance::DesktopScope>,
     /// Owner controls fence main waits without changing a subagent's input.
     pub control_revision: u64,
     /// Explicit owner stop blocks automatic claims until a new owner input or
@@ -2115,6 +2119,8 @@ impl PersistedAgentSession {
         Self {
             agent_role: crate::subagent::AgentRole::Main,
             collaboration_root: None,
+            desktop: None,
+            desktop_scope: None,
             control_revision: 1,
             main_stopped: false,
             stopped_at: None,
@@ -2283,6 +2289,25 @@ impl PersistedAgentSession {
             .expect("valid test subagent")
     }
 
+    pub fn can_join_desktop_input(
+        &self,
+        input: Option<&desk_agent_protocol::desktop_assistance::DesktopInput>,
+    ) -> bool {
+        match (&self.desktop, input) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                a.frame_ref_id.is_none()
+                    && b.frame_ref_id.is_none()
+                    && a.controller_connection_id == b.controller_connection_id
+                    && a.connection_epoch == b.connection_epoch
+                    && a.mode_revision == b.mode_revision
+                    && a.control_revision == b.control_revision
+                    && a.execution_scope == b.execution_scope
+            }
+            _ => false,
+        }
+    }
+
     pub fn is_collaboration_root(&self) -> bool {
         self.collaboration_root.is_some()
     }
@@ -2290,9 +2315,24 @@ impl PersistedAgentSession {
     pub fn collaboration_execution_scope(
         &self,
     ) -> Option<desk_agent_protocol::desktop_assistance::CollaborationExecutionScope> {
-        self.collaboration_root
+        use desk_agent_protocol::desktop_assistance::CollaborationExecutionScope::ExplainOnly;
+        if let Some(current) = self.desktop_scope
+            && (current.execution_scope == ExplainOnly
+                || self
+                    .desktop
+                    .as_ref()
+                    .is_some_and(|d| d.mode_revision != current.mode_revision))
+        {
+            return Some(ExplainOnly);
+        }
+        self.desktop
             .as_ref()
-            .map(|meta| meta.execution_scope)
+            .map(|d| d.execution_scope)
+            .or_else(|| {
+                self.collaboration_root
+                    .as_ref()
+                    .map(|meta| meta.execution_scope)
+            })
     }
 
     pub fn allows_new_mutation(&self) -> bool {
@@ -3204,6 +3244,12 @@ impl PersistedAgentSession {
     /// Record one model→tool step and its token usage against both the turn-level
     /// counters (circuit breaker) and the lifetime counters (audit / budget).
     pub fn record_step(&mut self, usage: TokenUsage) {
+        // Persist consumption with the first model result. A resumed approval
+        // must never try to read the original image or dictate the input again.
+        if let Some(input) = self.desktop.as_mut() {
+            input.frame_ref_id = None;
+            input.utterance_id = None;
+        }
         self.current_turn_steps = self.current_turn_steps.saturating_add(1);
         self.lifetime_steps = self.lifetime_steps.saturating_add(1);
         add_usage(&mut self.current_turn_tokens, usage);

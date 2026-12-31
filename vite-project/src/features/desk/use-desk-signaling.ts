@@ -7,6 +7,7 @@ import { v4 } from 'uuid';
 import { deskErrorCodeEnum } from '@/services/types';
 import { isClientVersionErrorCode } from '@/lib/desk-error-i18n';
 import {
+    SIGNALING_TYPE_CODE_ASK_AI_AGENT,
     SIGNALING_TYPE_CODE_ERROR,
     SIGNALING_TYPE_CODE_HEARTBEAT_ACKNOWLEDGED,
     SIGNALING_TYPE_CODE_SEND_HEARTBEAT,
@@ -358,6 +359,9 @@ export function useDeskSignaling({ usePrepared = false, enabled = true }: { useP
 
         if (socketRef.current?.readyState === WebSocket.OPEN) {
             socketRef.current.send(JSON.stringify(msg));
+        } else if (type === SIGNALING_TYPE_CODE_ASK_AI_AGENT && data?.desktop) {
+            // Desktop input belongs to this control connection. Never replay it from the socket queue.
+            throw new Error('Desktop connection unavailable');
         } else if (!versionBlockedRef.current) {
             console.warn('WebSocket not connected, queuing message', type);
             enqueue({ msg });

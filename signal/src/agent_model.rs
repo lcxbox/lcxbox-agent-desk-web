@@ -47,7 +47,7 @@ impl MeteredModel {
                 desk_agent_protocol::desktop_assistance::CollaborationBindingCheckpoint::ModelEgress,
                 &collab.binding,
                 &collab.ctx.request_id,
-                collab.frame_ref.as_ref(),
+                collab.pending_frame(),
             )
             .map_err(|err| err.into_agent_error())
     }
@@ -59,7 +59,9 @@ impl MeteredModel {
         let Some(collab) = self.collaboration.as_deref() else {
             return Ok(None);
         };
-        if !collab.has_ephemeral_frame() {
+        if collab.pending_frame().is_none()
+            || request.use_case != desk_diagnose_core::model_profile::ModelUseCase::Agent
+        {
             return Ok(None);
         }
         let mut projected = request.clone();
@@ -74,14 +76,7 @@ impl MeteredModel {
         let Some(collab) = self.collaboration.as_deref() else {
             return Ok(());
         };
-        let status = collab
-            .frame_ref
-            .as_ref()
-            .and_then(|frame| {
-                crate::desktop_assistance::global_desktop_assistance()
-                    .frame_review_status(&frame.request_id)
-            })
-            .unwrap_or(desk_agent_data_store::main_request::FrameReviewStatus::Approved);
+        let status = collab.output_status(&crate::desktop_assistance::global_desktop_assistance());
         match collab.delivery_control.evaluate_output(
             !turn.text.trim().is_empty(),
             !turn.tool_calls.is_empty(),
@@ -321,8 +316,11 @@ impl ModelSeam for MeteredModel {
         preflight.reason(desk_diagnose_core::model_observability::NotStartedReason::Permission);
         request.timing.step("authorize");
         self.verify_collaboration_egress()?;
-        if let Some(collab) = self.collaboration.as_deref() {
+        if let Some(collab) = self.collaboration.as_deref()
+            && request.use_case == desk_diagnose_core::model_profile::ModelUseCase::Agent
+        {
             collab.project_model_request(&mut request)?;
+            collab.clear_ephemeral_image();
         }
         let policy = self
             .model_egress_policy()?

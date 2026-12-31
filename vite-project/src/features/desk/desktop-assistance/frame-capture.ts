@@ -179,6 +179,13 @@ export class RemoteFrameMonitor {
         }
         const canvas = this.captureCanvas;
 
+        const original = document.createElement('canvas');
+        original.width = srcW;
+        original.height = srcH;
+        const initial = original.getContext('2d');
+        if (!initial) return null;
+        initial.drawImage(video, 0, 0, srcW, srcH);
+
         for (const maxEdge of EDGE_LADDER) {
             const scale = Math.min(1, maxEdge / Math.max(srcW, srcH));
             const width = Math.max(1, Math.round(srcW * scale));
@@ -187,7 +194,7 @@ export class RemoteFrameMonitor {
             if (canvas.height !== height) canvas.height = height;
             const ctx = canvas.getContext('2d');
             if (!ctx) return null;
-            ctx.drawImage(video, 0, 0, width, height);
+            ctx.drawImage(original, 0, 0, width, height);
 
             for (const quality of QUALITY_LADDER) {
                 const blob = await canvasToJpegBlob(canvas, quality);

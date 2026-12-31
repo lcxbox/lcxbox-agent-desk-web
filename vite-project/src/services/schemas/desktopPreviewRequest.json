@@ -1,0 +1,1 @@
+{"type":"object","required":["device_id","controller_connection_id","connection_epoch","conversation_id"],"properties":{"connection_epoch":{"type":"string"},"controller_connection_id":{"type":"string"},"conversation_id":{"type":"string"},"device_id":{"type":"string"}},"additionalProperties":false,"x-readme-ref-name":"DesktopPreviewRequest"}

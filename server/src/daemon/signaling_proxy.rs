@@ -938,6 +938,7 @@ fn resident_global_control(message: &WorkerToService) -> bool {
             | WorkerToService::WaylandPortalStatus(_)
             // Answered only when it matches the pending request's worker and
             // incarnation, so it needs no bound connection.
+            | WorkerToService::DesktopActionsInterrupted { .. }
             | WorkerToService::ExecSandboxLabelsRevoked(_)
     )
 }

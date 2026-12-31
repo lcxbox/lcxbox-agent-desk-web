@@ -236,6 +236,15 @@ impl SignalAgentSessionStore {
             {
                 return Err(ClaimError::Busy);
             }
+            if let Some(input) = session.desktop.as_ref() {
+                let guard = self
+                    .desktop_guard
+                    .as_ref()
+                    .ok_or_else(|| ClaimError::Backend(internal("missing desktop origin")))?;
+                crate::desktop_assistance::global_desktop_assistance()
+                    .claim_input(guard, input)
+                    .map_err(|e| ClaimError::Backend(e.into_agent_error()))?;
+            }
             let message = session
                 .conversation
                 .iter_mut()

@@ -385,25 +385,24 @@ impl SignalControlAuthorizer {
         // Convert the owner's secrets before anything copies or stores the
         // ask; the raw input already passed the size checks above.
         let actor_id = actor_user_id.to_string();
-        let conversation_for_secrets = if ask.collaboration.is_some() {
-            crate::desktop_assistance::global_desktop_assistance()
-                .admit_collaboration_ask(
-                    &actor_id,
-                    &device_id,
-                    &actor.model.connection_id,
-                    &ask,
-                    false,
+        if ask.desktop.as_ref().is_some_and(|d| {
+            d.controller_connection_id != actor.model.connection_id || device_id.is_empty()
+        }) {
+            return self
+                .reject_frame(
+                    actor,
+                    model,
+                    DeskErrorCode::PERMISSION_ERROR,
+                    "desktop origin does not match sender".into(),
                 )
-                .map(|guard| guard.binding.root_conversation_id.clone())
-                .map_err(|err| err.into_agent_error())
-        } else {
-            crate::ai_agent_orchestrator::owner_submission_conversation(
-                &actor_id,
-                &device_id,
-                &ask,
-                &model.request_id,
-            )
-        };
+                .await;
+        }
+        let conversation_for_secrets = crate::ai_agent_orchestrator::owner_submission_conversation(
+            &actor_id,
+            &device_id,
+            &ask,
+            &model.request_id,
+        );
         let entered_secret_refs = match conversation_for_secrets {
             Ok(conversation) => {
                 match crate::agent_secrets::prepare_ask(

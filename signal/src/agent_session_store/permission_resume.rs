@@ -414,7 +414,7 @@ impl SignalAgentSessionStore {
             .await
             .map_err(storage)?
             .ok_or_else(invalid)?;
-        let session = permission_receipt::session(
+        let mut session = permission_receipt::session(
             &row,
             &candidate.run_id,
             &candidate.actor_id,
@@ -438,6 +438,17 @@ impl SignalAgentSessionStore {
             return Ok(None);
         }
         if resume.state != "pending" {
+            return Ok(None);
+        }
+        if session.desktop.as_ref().is_some_and(|d| {
+            !crate::desktop_assistance::global_desktop_assistance()
+                .valid_action(&session.device_id, &d.binding(&session.conversation_id))
+        }) && session.input_revision == decision.request_input_revision
+        {
+            crate::desktop_assistance::close_desktop_wait(&txn, &row, &mut session)
+                .await
+                .map_err(|e| e.into_agent_error())?;
+            txn.commit().await.map_err(storage)?;
             return Ok(None);
         }
         if (session.device_id.is_empty() && session.main_stopped)
@@ -521,6 +532,19 @@ impl SignalAgentSessionStore {
         // A grouped request resumes only once its whole group is decided.
         // Until then the row stays pending and nothing else is checked.
         if !session.permission_request_group_settled(request_id) {
+            return Err(ClaimError::Busy);
+        }
+        if session.desktop.as_ref().is_some_and(|d| {
+            !crate::desktop_assistance::global_desktop_assistance()
+                .valid_action(&session.device_id, &d.binding(&session.conversation_id))
+        }) && session.input_revision == decision.request_input_revision
+        {
+            crate::desktop_assistance::close_desktop_wait(&txn, &row, &mut session)
+                .await
+                .map_err(|e| ClaimError::Backend(e.into_agent_error()))?;
+            txn.commit()
+                .await
+                .map_err(|e| ClaimError::Backend(storage(e)))?;
             return Err(ClaimError::Busy);
         }
         if (session.device_id.is_empty() && session.main_stopped)

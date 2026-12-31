@@ -4,7 +4,19 @@ use super::*;
 use desk_agent_protocol::ai_agent::{AgentInputIntent, SteerTarget};
 
 pub fn can_promote(row: &request::Model, now_ms: i64) -> bool {
+    #[derive(Deserialize)]
+    struct Pending {
+        ask: Ask,
+    }
+    #[derive(Deserialize)]
+    struct Ask {
+        desktop: Option<desk_agent_protocol::desktop_assistance::DesktopInput>,
+    }
     row.state == QUEUED
+        && row.pending_input_json.as_ref().is_none_or(|raw| {
+            serde_json::from_str::<Pending>(raw)
+                .is_ok_and(|input| input.ask.desktop.is_none_or(|d| d.frame_ref_id.is_none()))
+        })
         && row.input_revision.is_none()
         && !coordination::has_route(row)
         && !coordination::exhausted(row)
@@ -34,6 +46,9 @@ pub async fn check_target(
         );
         stale
     };
+    if !session.can_join_desktop_input(input.ask.desktop.as_ref()) {
+        return Err(reject("desktop_source_changed"));
+    }
     if !can_promote(row, now_ms) {
         return Err(reject("not_queued_or_due"));
     }

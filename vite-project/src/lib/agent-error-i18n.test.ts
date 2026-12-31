@@ -7,7 +7,7 @@ import { agentErrorMessage } from './agent-error-i18n';
 const t = ((key: string) => `t:${key}`) as unknown as TFunction;
 
 describe('agentErrorMessage', () => {
-    it('distinguishes a saved collaboration answer from other observation expiry', () => {
+    it('distinguishes a saved desktop answer from other observation expiry', () => {
         const code = deskErrorCodeEnum.DESKTOP_ASSISTANCE_SESSION_EXPIRED;
         expect(agentErrorMessage(t, code, 'Your answer was saved. The original desktop observation is unavailable. Observe the desktop again to continue.', ''))
             .toBe('t:pages.desktopAssist.answerSavedExpired');

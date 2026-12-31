@@ -43,10 +43,6 @@ import { AgentDocumentPreviews } from './agent-document-preview';
 import { AgentBackgroundTasks } from './agent-background-tasks';
 import { AgentRunningCommands } from './agent-running-commands';
 import { AgentTaskStatusBar } from './agent-task-status-bar';
-import {
-    stripSecretPlaceholders,
-    type IncomingAgentHandoff,
-} from './desktop-assistance/annotation-state';
 import { AgentSubagentApprovalNotice, AgentSubagents, AgentConversationTabs, type AgentSubagentPanel } from './agent-subagents';
 import { AgentStopConfirmation } from './agent-stop-confirmation';
 import { AgentComposerActions } from './agent-composer-actions';
@@ -102,6 +98,11 @@ import {
     ownerSelectableWindows,
     useAiAgentObservation,
 } from './use-ai-agent-observation';
+import { DesktopComposer, DesktopSafetyControls } from './desktop-assistance/desktop-composer';
+import { useAgentDesktop } from './desktop-assistance/use-agent-desktop';
+import { desktopSource, type AgentDesktop } from './desktop-assistance/use-desktop-control';
+import type { DesktopSubmission } from './desktop-assistance/api';
+import type { AiAgentEvent } from './ai-agent-event';
 import { useAiAgentChat } from './use-ai-agent-chat';
 import { fetchGoalBudgetPolicy, type GoalBudgetPolicy } from './goal-budget-policy';
 import { SessionTargetDialog } from './session-target-selection';
@@ -291,10 +292,7 @@ export function AiAgentWorkspace({
     agentEnabled,
     backTo,
     terminal,
-    incomingHandoff,
-    onConsumeHandoff,
-    inspectSessionRequest,
-    onBackToCollaboration,
+    desktop,
 }: {
     initialConversationId?: string | null;
     deskId: string;
@@ -311,15 +309,14 @@ export function AiAgentWorkspace({
         toggle: () => void;
         output: () => ObjectRef | undefined;
     };
-    incomingHandoff?: IncomingAgentHandoff | null;
-    onConsumeHandoff?: (handoffId: string) => void;
-    inspectSessionRequest?: { sessionId: string; nonce: number } | null;
-    onBackToCollaboration?: () => void;
+    desktop?: AgentDesktop;
 }) {
     const { t } = useTranslation();
     const { i18n } = useTranslation();
     const hasDevice = Boolean(deskId);
-    const { isConnected, subscribe, sendMessage } = useDeskSignaling({ usePrepared: hasDevice });
+    const ownSignaling = useDeskSignaling({ usePrepared: hasDevice && !desktop, enabled: !desktop });
+    const { isConnected, subscribe, sendMessage } = desktop?.signaling ?? ownSignaling;
+    const desktopEvents = useRef<((event: AiAgentEvent) => void) | undefined>(undefined);
     const { entries, inspectSession, inspectUi, scheduleUi, cancelDelayedUi, remainingSeconds, applications, listApplications, applicationSelectionAvailable } = useAiAgentObservation({
         deskId,
         enabled: hasDevice && agentEnabled && isConnected,
@@ -330,7 +327,7 @@ export function AiAgentWorkspace({
     const appRoot = useHref('/');
     // Replacing the terminal route disposes its PTY, even when the new page belongs to the same app.
     const openTab = (href: string) => { window.open(href, '_blank', 'noopener,noreferrer'); };
-    const newTab = terminal ? {
+    const newTab = terminal || desktop ? {
         target: '_blank', rel: 'noopener noreferrer',
         onClick: (event: MouseEvent<HTMLAnchorElement>) => {
             // The Tauri opener plugin otherwise routes _blank anchor clicks to the system browser.
@@ -339,7 +336,7 @@ export function AiAgentWorkspace({
         },
     } : undefined;
     const openPage = (path: string) => {
-        if (terminal) openTab(appRoot.replace(/\/$/, '') + path);
+        if (terminal || desktop) openTab(appRoot.replace(/\/$/, '') + path);
         else navigate(path);
     };
     const setupOrigin = useLocation();
@@ -349,6 +346,8 @@ export function AiAgentWorkspace({
     const canIncludeOutput = (agentTargetId?: string) => featureProfile.object_context
         && (!terminal?.targetId || !agentTargetId || terminal.targetId === agentTargetId);
     const chat = useAiAgentChat({
+        desktopSource: desktopSource(desktop),
+        desktopEvents,
         initialConversationId,
         deskId,
         connected: isConnected,
@@ -647,6 +646,8 @@ export function AiAgentWorkspace({
         setSelectedCapabilityIds([...new Set(restored)]);
     }, [chat.attachments, contextDevice?.id, featureProfile.object_context, hasDevice]);
 
+    const remote = useAgentDesktop(desktop, stableDeviceId, chat, desktopEvents, question, setQuestion);
+    const deviceScreenshot = selectedCapabilityIds.includes(CURRENT_SCREEN_CAPABILITY_ID);
     const toggleContext = (capabilityId: string) => {
         if (!contextConnection || !agentEnabled || !featureProfile.object_context) return;
         const next = selectedCapabilityIds.includes(capabilityId)
@@ -656,6 +657,10 @@ export function AiAgentWorkspace({
         // durable context update, and the UI clears it immediately after the
         // turn is accepted so every screenshot requires a fresh user gesture.
         if (capabilityId === CURRENT_SCREEN_CAPABILITY_ID) {
+            if (remote.frame.preview && !deviceScreenshot) {
+                remote.setNotice(t('pages.desktopAssist.removeFrameFirst'));
+                return;
+            }
             setSelectedCapabilityIds(next);
             return;
         }
@@ -672,75 +677,11 @@ export function AiAgentWorkspace({
     const deviceSelection = JSON.stringify(requestDevices.selected.map(device => device.id));
     const capabilitySelection = JSON.stringify(selectedCapabilityIds);
     const draftGeneration = useMemo(() => ({}), [question, selectedSkills, secretValues, uploads.items, deviceUploads.items, selectedIssues,
-        capabilitySelection, deviceSelection, startGoal, previousCompletedGoalId, goalTargetRef, inputMode.binding]);
+        capabilitySelection, deviceSelection, startGoal, previousCompletedGoalId, goalTargetRef, inputMode.binding,
+        remote.frame.preview, remote.control, remote.target]);
+    const latestDraft = useRef(draftGeneration);
+    latestDraft.current = draftGeneration;
     const handledInput = useRef<string | null>(null);
-    const consumedHandoffIdsRef = useRef<Set<string>>(new Set());
-    const [pendingHandoffConflict, setPendingHandoffConflict] = useState<{
-        handoff: IncomingAgentHandoff;
-        existingStates: string[];
-    } | null>(null);
-    const [handoffNotice, setHandoffNotice] = useState<string | null>(null);
-
-    useEffect(() => {
-        setPendingHandoffConflict(null);
-        setHandoffNotice(null);
-    }, [draftScope, target?.orgId, stableDeviceId]);
-
-    useEffect(() => {
-        if (!incomingHandoff) return;
-        if (consumedHandoffIdsRef.current.has(incomingHandoff.handoffId)) {
-            onConsumeHandoff?.(incomingHandoff.handoffId);
-            return;
-        }
-        const currentAccount = target?.accountKey ?? '';
-        const currentOrgId = target?.orgId ?? null;
-        if (
-            currentOrgId !== null
-            || incomingHandoff.orgId !== null
-            || incomingHandoff.stableDeviceId !== stableDeviceId
-            || (incomingHandoff.accountKey && incomingHandoff.accountKey !== currentAccount)
-        ) {
-            consumedHandoffIdsRef.current.add(incomingHandoff.handoffId);
-            onConsumeHandoff?.(incomingHandoff.handoffId);
-            return;
-        }
-        const existingStates: string[] = [];
-        if (question.trim().length > 0) existingStates.push(t('pages.desktopAssist.handoffStateDraft'));
-        if (selectedSkills.length > 0) existingStates.push(t('pages.desktopAssist.handoffStateSkills'));
-        if (uploads.items.length > 0) existingStates.push(t('pages.desktopAssist.handoffStateFiles'));
-        if (deviceUploads.items.length > 0) existingStates.push(t('pages.desktopAssist.handoffStateDeviceUploads'));
-        if (selectedIssues.length > 0) existingStates.push(t('pages.desktopAssist.handoffStateIssues'));
-        if (Object.keys(secretValues).length > 0) existingStates.push(t('pages.desktopAssist.handoffStateSecrets'));
-
-        consumedHandoffIdsRef.current.add(incomingHandoff.handoffId);
-        onConsumeHandoff?.(incomingHandoff.handoffId);
-
-        const safeText = stripSecretPlaceholders(incomingHandoff.draftText);
-        if (!safeText) return;
-        if (existingStates.length > 0) {
-            setPendingHandoffConflict({
-                handoff: { ...incomingHandoff, draftText: safeText },
-                existingStates,
-            });
-            return;
-        }
-        setQuestion(safeText);
-        setHandoffNotice(t('pages.desktopAssist.handoffDraftApplied'));
-        goalReplyRef.current?.focus();
-    }, [
-        incomingHandoff,
-        onConsumeHandoff,
-        target?.accountKey,
-        target?.orgId,
-        stableDeviceId,
-        question,
-        selectedSkills.length,
-        uploads.items.length,
-        deviceUploads.items.length,
-        selectedIssues.length,
-        secretValues,
-        t,
-    ]);
     useEffect(() => {
         const accepted = chat.acceptedInput;
         if (!accepted || handledInput.current === accepted.id) return;
@@ -760,23 +701,10 @@ export function AiAgentWorkspace({
         clearDeviceUploads();
     }, [chat.acceptedInput, clearUploads, clearDeviceUploads, draftGeneration]);
 
-    const handledInspectNonceRef = useRef<number | null>(null);
-    useEffect(() => {
-        if (!inspectSessionRequest?.sessionId) return;
-        if (handledInspectNonceRef.current === inspectSessionRequest.nonce) return;
-        if (!chat.selectSavedSession(inspectSessionRequest.sessionId)) return;
-        handledInspectNonceRef.current = inspectSessionRequest.nonce;
-        setSelectedCapabilityIds([]);
-        setSelectedIssues([]);
-        setStartGoal(false);
-        setPreviousCompletedGoalId(null);
-        uploads.discardAll();
-        clearDeviceUploads();
-    }, [inspectSessionRequest, chat.selectSavedSession, uploads, clearDeviceUploads]);
-
     const canQueueInput = !startGoal;
     const composerDisabled = !agentEnabled || !isConnected || chat.hydrating || chat.contextUpdating || modelMissing || chat.readOnlySession;
-    const sendDisabled = chat.recoveringInput || (canQueueInput && inputMode.disabled) || (!canQueueInput && chat.turnRunning) || chat.stopping || !!chat.deliveryState
+    const sendDisabled = (!!desktop && (remote.locked || startGoal || (!!remote.frame.preview && (inputMode.mode === 'steer' || deviceScreenshot))))
+        || chat.recoveringInput || (canQueueInput && inputMode.disabled) || (!canQueueInput && chat.turnRunning) || chat.stopping || !!chat.deliveryState
         || !agentEnabled || (!question.trim() && selectedSkills.length === 0) || !isConnected || chat.hydrating || chat.historyRestoreFailed || !chat.sessionTargetReady
         || chat.sessionTargetResolving || chat.contextUpdating || modelMissing || uploads.uploading || deviceUploads.inFlight
         || !requestDevices.ready || (startGoal && (!goalBudgetPolicy || (!hasDevice && !goalDevice)));
@@ -804,12 +732,12 @@ export function AiAgentWorkspace({
     };
     const cardTargets = deskId ? [stableDeviceId] : requestDevices.selected.map(device => device.id);
     const cardId = chat.interactiveId;
-    const interaction = cardId && requestDevices.ready && !busy && !composerDisabled && !chat.recoveringInput && !chat.pendingSafetyReview ? {
+    const interaction = cardId && (!desktop || !remote.locked) && requestDevices.ready && !busy && !composerDisabled && !chat.recoveringInput && !chat.pendingSafetyReview ? {
         id: cardId,
         targets: cardTargets,
-        context: [...cardTargets, ...(deskId ? selectedCapabilityIds : []), approvalMode.data?.mode].filter(Boolean).join(' · '),
+        context: [...cardTargets, ...(deskId ? selectedCapabilityIds : []), approvalMode.data?.mode, remote.control?.execution_scope, remote.control?.mode_revision, remote.control?.control_revision].filter(Boolean).join(' · '),
         send: (text: string) => chat.start(text, i18n.language, deskId ? selectedCapabilityIds : [],
-            false, null, [], cardTargets, [], [], [], [], undefined, undefined, [], [], cardId),
+            false, null, [], cardTargets, [], [], [], [], undefined, undefined, [], [], cardId, desktop ? remote.prepare() : undefined),
     } : undefined;
     const submit = (event: FormEvent) => {
         event.preventDefault();
@@ -821,10 +749,12 @@ export function AiAgentWorkspace({
             secretValues,
         );
         const explicitSkills = buildExplicitSkills(selectedSkills, texts.slice(1));
-        chat.start(texts[0], i18n.language, selectedContext, startGoal, previousCompletedGoalId, selectedIssues,
+        const dispatch = (prepared?: DesktopSubmission) => chat.start(texts[0], i18n.language, selectedContext, startGoal, previousCompletedGoalId, selectedIssues,
             startGoal && goalDevice ? [goalDevice.id] : requestDevices.selected.map(device => device.id),
             secretInputs, uploads.uploadIds, uploads.readyUploads, explicitSkills, startGoal ? undefined : inputMode.expected, draftGeneration,
-            deviceUploads.readyItems, deviceUploads.readyPreviews);
+            deviceUploads.readyItems, deviceUploads.readyPreviews, undefined, prepared);
+        if (desktop) void remote.send(() => latestDraft.current === draftGeneration, dispatch);
+        else dispatch();
     };
 
     const resetConversation = (temporary = false) => {
@@ -898,7 +828,7 @@ export function AiAgentWorkspace({
                 { label: t('pages.aiAgent.schedules.title'), icon: CalendarClock,
                     onSelect: () => setSchedulesOpen(true) },
             ] : []),
-            ...((hasDevice || personalScope) ? [{ label: t('schedules.createResume'), icon: CalendarClock,
+            ...(!desktop && (hasDevice || personalScope) ? [{ label: t('schedules.createResume'), icon: CalendarClock,
                 disabled: !agentEnabled || chat.running || chat.hydrating || !chat.sessionId || !chat.inputRevision || (!hasDevice && !requestDevices.selected.length),
                 onSelect: () => { if (chat.sessionId && chat.inputRevision) openPage(`/schedules?${new URLSearchParams({
                     resume_conversation: chat.sessionId,
@@ -1084,7 +1014,8 @@ export function AiAgentWorkspace({
 </>,
                 } : {}),
             }} />
-            {hasDevice && (!terminal || terminal.visible) && <SessionTargetDialog
+            {desktop && <DesktopSafetyControls desktop={desktop} state={remote} />}
+            {hasDevice && (!terminal || terminal.visible) && (!desktop || desktop.open) && <SessionTargetDialog
                 targets={chat.sessionTargets}
                 onSelect={(targetId) => chat.selectSessionTarget(targetId)}
             />}
@@ -1174,7 +1105,7 @@ export function AiAgentWorkspace({
                         main={!subagents.selected} enabled={agentEnabled && isConnected && !chat.pendingGoalOpenRequest}
                         busy={chat.goalUpdating || chat.turnRunning || !!chat.deliveryState}
                         onDetails={() => setGoalDetailsOpen(true)} onAction={action => void chat.controlGoal(action)}
-                        onReply={focusGoalComposer} onContinue={continueCompletedGoal} />}
+                        onReply={focusGoalComposer} onContinue={desktop ? undefined : continueCompletedGoal} />}
                     <div role="tabpanel" id="agent-main-panel" aria-labelledby="agent-tab-main" hidden={!!subagents.selected} className={subagents.selected ? 'hidden' : 'contents'}>
                     {(pendingCount > 0 || runningTaskCount > 0) && (
                         <div className="flex w-full min-w-0 shrink-0 items-center gap-2 overflow-x-auto px-1 text-xs">
@@ -1188,7 +1119,10 @@ export function AiAgentWorkspace({
                     <div ref={scrollRef} onScroll={onScroll} data-testid="agent-scroll-area"
                         className="agent-scrollbar h-full overflow-y-auto overscroll-contain [overflow-wrap:anywhere]">
                     <div ref={contentRef} className="mx-auto w-full max-w-[840px] space-y-4 pb-4">
-                    <AgentConversationMessages interaction={interaction} sessionId={chat.sessionId} messages={chat.messages} tools={chat.tools}
+                    <AgentConversationMessages
+                        onSpeak={desktop && remote.active && remote.caps?.tts_available && !remote.speech.recording
+                            && !remote.speech.transcribing ? remote.speech.play : undefined}
+                        playingId={remote.speech.playing} interaction={interaction} sessionId={chat.sessionId} messages={chat.messages} tools={chat.tools}
                         running={chat.running} evidence={chat.visualEvidence} notices={chat.contextNotices}
                         revealSource={chat.revealMessage}
                         displayNameForTool={displayNameForTool} exportBackup={exportBackup}
@@ -1365,73 +1299,16 @@ export function AiAgentWorkspace({
                     {!subagents.selected && chat.taskStatusProjection && chat.taskStatusProjection.items.length > 0 && (
                         <AgentTaskStatusBar projection={chat.taskStatusProjection} />
                     )}
-                    {pendingHandoffConflict && (
-                        <div className="mx-auto w-full max-w-[840px] shrink-0 space-y-2 rounded-lg border border-primary/40 bg-muted/40 p-3 text-xs">
-                            <p className="font-medium">{t('pages.desktopAssist.handoffConflictTitle')}</p>
-                            <p className="text-muted-foreground">
-                                {t('pages.desktopAssist.handoffConflictAttachments', {
-                                    items: pendingHandoffConflict.existingStates.join('、'),
-                                })}
-                            </p>
-                            <div className="flex flex-wrap gap-2">
-                                <Button
-                                    type="button"
-                                    size="sm"
-                                    onClick={() => {
-                                        setQuestion(stripSecretPlaceholders(pendingHandoffConflict.handoff.draftText));
-                                        setPendingHandoffConflict(null);
-                                        setHandoffNotice(t('pages.desktopAssist.handoffDraftApplied'));
-                                        goalReplyRef.current?.focus();
-                                    }}
-                                >
-                                    {t('pages.desktopAssist.handoffReplace')}
-                                </Button>
-                                <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    onClick={() => {
-                                        const sanitized = stripSecretPlaceholders(pendingHandoffConflict.handoff.draftText);
-                                        setQuestion(prev => (prev.trim() ? `${prev.trimEnd()}\n\n${sanitized}` : sanitized));
-                                        setPendingHandoffConflict(null);
-                                        setHandoffNotice(t('pages.desktopAssist.handoffDraftApplied'));
-                                        goalReplyRef.current?.focus();
-                                    }}
-                                >
-                                    {t('pages.desktopAssist.handoffAppend')}
-                                </Button>
-                                <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="ghost"
-                                    onClick={() => setPendingHandoffConflict(null)}
-                                >
-                                    {t('pages.desktopAssist.handoffCancel')}
-                                </Button>
-                            </div>
-                        </div>
-                    )}
-                    {handoffNotice && !pendingHandoffConflict && (
-                        <p role="status" className="mx-auto w-full max-w-[840px] shrink-0 text-xs text-muted-foreground">
-                            {handoffNotice}
-                        </p>
-                    )}
                     {chat.readOnlySession ? (
                         <div data-testid="agent-readonly-footer" className="mx-auto flex w-full max-w-[840px] shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
                             <span className="flex items-center gap-1.5">
-                                {chat.isCollaborationSession && <Eye className="size-4 shrink-0 text-primary" aria-hidden="true" />}
-                                {t(chat.isCollaborationSession ? 'pages.aiAgent.history.collabReadOnly' : 'pages.aiAgent.history.readOnlyNotice')}
+                                {t('pages.aiAgent.history.readOnlyNotice')}
                             </span>
                             <div className="flex items-center gap-1.5">
                                 <Button type="button" variant="ghost" size="sm" onClick={() => chat.refreshSnapshot()}>
                                     <RefreshCw className="mr-1.5 size-3.5" aria-hidden="true" />
                                     {t('pages.aiAgent.history.refresh')}
                                 </Button>
-                                {onBackToCollaboration && chat.isCollaborationSession && (
-                                    <Button type="button" variant="outline" size="sm" onClick={onBackToCollaboration}>
-                                        {t('pages.aiAgent.history.backToCollaboration')}
-                                    </Button>
-                                )}
                                 <Button type="button" variant="outline" size="sm" onClick={() => resetConversation()}>
                                     {t('pages.aiAgent.newConversation')}
                                 </Button>
@@ -1457,6 +1334,9 @@ export function AiAgentWorkspace({
                             addRoutedFiles(event.dataTransfer.files);
                         }}
                     >
+                        {desktop && <DesktopComposer desktop={desktop} state={remote} deviceScreenshot={deviceScreenshot}
+                            disabled={composerDisabled || !!chat.deliveryState} steering={inputMode.mode === 'steer'} busy={busy}
+                            replaceScreenshot={() => setSelectedCapabilityIds(ids => ids.filter(id => id !== CURRENT_SCREEN_CAPABILITY_ID))} />}
                         <input
                             ref={fileInputRef}
                             type="file"
@@ -1631,7 +1511,7 @@ export function AiAgentWorkspace({
                                         ? undefined
                                         : () => deviceFileInputRef.current?.click()}
                                     onContext={hasDevice || issueSources ? () => setPanel('context') : undefined}
-                                    goal={(hasDevice || personalScope) ? {
+                                    goal={!desktop && (hasDevice || personalScope) ? {
                                         checked: startGoal, disabled: !agentEnabled || chat.turnRunning || !!chat.deliveryState,
                                         onCheckedChange: checked => { setStartGoal(checked); setPreviousCompletedGoalId(null); },
                                         summary: startGoal && goalBudgetPolicy ? <GoalLimitsSummary policy={goalBudgetPolicy} /> : undefined,
@@ -1688,7 +1568,7 @@ export function AiAgentWorkspace({
                                 <AgentComposerActions turnRunning={chat.turnRunning} canStop={chat.canStop}
                                     stopping={chat.stopping} onStop={chat.stop}
                                     mode={canQueueInput && inputMode.visible ? inputMode.mode : undefined}
-                                    canSteer={!!chat.steerTarget} onModeChange={inputMode.choose}
+                                    canSteer={!!chat.steerTarget && !remote.frame.preview} onModeChange={inputMode.choose}
                                     allowQueue={canQueueInput}
                                     sendDisabled={sendDisabled} />
                             </div>
@@ -1788,7 +1668,7 @@ export function AiAgentWorkspace({
                                         onClick={() => void chat.controlGoal('cancel')}>{t('pages.aiAgent.goalCancel')}</Button>
                                 </div>
                             )}
-                            {!subagents.selected && chat.goal.state === 'completed' && !chat.pendingGoalOpenRequest && <Button type="button" size="sm" variant="outline" className="mt-2"
+                            {!desktop && !subagents.selected && chat.goal.state === 'completed' && !chat.pendingGoalOpenRequest && <Button type="button" size="sm" variant="outline" className="mt-2"
                                 disabled={chat.turnRunning || !!chat.deliveryState}
                                 onClick={() => { setGoalDetailsOpen(false); continueCompletedGoal(); }}>
                                 {t('pages.aiAgent.goalStillIncomplete')}

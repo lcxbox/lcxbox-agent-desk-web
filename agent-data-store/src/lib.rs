@@ -35,6 +35,7 @@ pub mod owner_question;
 pub mod owner_window;
 pub mod projection;
 pub mod proposal_review;
+pub mod retire_collaboration;
 pub mod retrieval_cache;
 pub mod schedule;
 pub mod secret_store;

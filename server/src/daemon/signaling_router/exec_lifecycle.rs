@@ -947,6 +947,7 @@ pub(super) async fn dispatch_exec_plan(
         match (carrier_id, link) {
             (Ok(stream_id), Ok(link)) => {
                 let payload = desk_ipc_protocol::message::ExecPtyStartPayload {
+                    desktop_authority: ctx.file_recovery_authority.clone(),
                     request_id: request_id.to_string(),
                     connection_id: to_connection_id.clone(),
                     exec_pty: pty_capabilities.exec_pty,
@@ -986,6 +987,7 @@ pub(super) async fn dispatch_exec_plan(
         }
     } else {
         let payload = ExecPlanPayload {
+            desktop_authority: ctx.file_recovery_authority.clone(),
             request_id: request_id.to_string(),
             connection_id: to_connection_id.clone(),
             plan,

@@ -343,6 +343,7 @@ fn completed(id: &str, body: serde_json::Value, failed: bool) -> ExecOutcome {
         command_completion: None,
         schema_version: 1,
         turn_fence: crate::action_turn_fence::AgentTurnFence {
+            desktop: None,
             schema_version: 1,
             control_revision: 1,
             conversation_id: "conv".into(),

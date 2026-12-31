@@ -205,6 +205,7 @@ pub async fn handle_signaling(
         .with_desktop_observation_observer(std::sync::Arc::new(
             crate::desktop_assistance::SignalDesktopObservationObserver::new(
                 crate::desktop_assistance::global_desktop_assistance(),
+                connection_map.clone().into_inner(),
             ),
         ))
         .with_computer_action_observer(computer_action_observer)

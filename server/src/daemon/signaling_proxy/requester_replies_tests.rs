@@ -290,6 +290,7 @@ async fn only_the_issuing_authority_receives_the_worker_turn_query() {
         query: ComputerActionTurnQuery {
             actor_id: "7".into(),
             scope: ComputerActionTurnScope {
+                desktop: None,
                 conversation_id: "conversation".into(),
                 turn_id: "turn".into(),
                 input_revision: 1,

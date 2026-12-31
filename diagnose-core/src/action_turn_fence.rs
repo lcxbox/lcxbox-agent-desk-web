@@ -9,6 +9,8 @@ use crate::session::{AgentSessionSurface, PersistedAgentSession};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentTurnFence {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop: Option<desk_agent_protocol::desktop_assistance::DesktopActionBinding>,
     pub schema_version: u16,
     pub conversation_id: String,
     pub turn_id: String,
@@ -41,6 +43,7 @@ impl AgentTurnFence {
     ) -> Result<desk_agent_protocol::computer_use::ComputerActionTurnScope, AgentError> {
         self.validate()?;
         Ok(desk_agent_protocol::computer_use::ComputerActionTurnScope {
+            desktop: self.desktop.clone(),
             conversation_id: self.conversation_id.clone(),
             turn_id: self.turn_id.clone(),
             input_revision: self.input_revision,
@@ -66,6 +69,10 @@ impl AgentTurnFence {
             return Err(invalid());
         }
         let fence = Self {
+            desktop: session
+                .desktop
+                .as_ref()
+                .map(|input| input.binding(&session.conversation_id)),
             schema_version: 1,
             conversation_id: session.conversation_id.clone(),
             turn_id: session.current_turn_id.clone().ok_or_else(invalid)?,
@@ -118,6 +125,7 @@ mod tests {
 
     fn valid() -> AgentTurnFence {
         AgentTurnFence {
+            desktop: None,
             schema_version: 1,
             control_revision: 1,
             conversation_id: "run".into(),

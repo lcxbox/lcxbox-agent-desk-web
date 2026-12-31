@@ -584,6 +584,10 @@ struct WireSessionRef<'a> {
     agent_role: &'a crate::subagent::AgentRole,
     #[serde(skip_serializing_if = "Option::is_none")]
     collaboration_root: &'a Option<CollaborationRootMeta>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    desktop: &'a Option<desk_agent_protocol::desktop_assistance::DesktopInput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    desktop_scope: &'a Option<desk_agent_protocol::desktop_assistance::DesktopScope>,
     control_revision: u64,
     main_stopped: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -723,6 +727,8 @@ struct WireSessionRef<'a> {
 struct WireAccum {
     agent_role: Option<crate::subagent::AgentRole>,
     collaboration_root: Option<Option<CollaborationRootMeta>>,
+    desktop_scope: Option<Option<desk_agent_protocol::desktop_assistance::DesktopScope>>,
+    desktop: Option<Option<desk_agent_protocol::desktop_assistance::DesktopInput>>,
     control_revision: Option<u64>,
     main_stopped: Option<bool>,
     stopped_at: Option<Option<u64>>,
@@ -852,6 +858,8 @@ fn read_wire_group_1<'de, A: serde::de::MapAccess<'de>>(
 ) -> Result<bool, A::Error> {
     match key {
         "agent_role" => set_slot(&mut acc.agent_role, "agent_role", map)?,
+        "desktop" => set_slot(&mut acc.desktop, "desktop", map)?,
+        "desktop_scope" => set_slot(&mut acc.desktop_scope, "desktop_scope", map)?,
         "collaboration_root" => set_slot(&mut acc.collaboration_root, "collaboration_root", map)?,
         "control_revision" => set_slot(&mut acc.control_revision, "control_revision", map)?,
         "main_stopped" => set_slot(&mut acc.main_stopped, "main_stopped", map)?,
@@ -1112,6 +1120,8 @@ fn build_wire_ref<'a>(
 ) -> Box<WireSessionRef<'a>> {
     Box::new(WireSessionRef {
         agent_role: &session.agent_role,
+        desktop: &session.desktop,
+        desktop_scope: &session.desktop_scope,
         collaboration_root: &session.collaboration_root,
         control_revision: session.control_revision,
         main_stopped: session.main_stopped,
@@ -1304,6 +1314,8 @@ impl<'de> Deserialize<'de> for PersistedAgentSession {
 fn finish_wire_accum(acc: Box<WireAccum>) -> Result<Box<PersistedAgentSession>, &'static str> {
     let mut session = Box::new(PersistedAgentSession {
         agent_role: acc.agent_role.ok_or("missing field `agent_role`")?,
+        desktop: acc.desktop.unwrap_or_default(),
+        desktop_scope: acc.desktop_scope.unwrap_or_default(),
         collaboration_root: acc.collaboration_root.unwrap_or_default(),
         control_revision: acc
             .control_revision

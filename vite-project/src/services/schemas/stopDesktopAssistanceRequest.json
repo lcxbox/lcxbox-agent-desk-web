@@ -1,1 +1,0 @@
-{"type":"object","required":["observation_id"],"properties":{"observation_id":{"type":"string"},"reason":{"type":["string","null"]}},"x-readme-ref-name":"StopDesktopAssistanceRequest"}

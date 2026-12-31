@@ -1,1 +1,0 @@
-{"type":"object","required":["observation_id","status"],"properties":{"observation_id":{"type":"string"},"status":{"type":"string","enum":["active","completed","stopped","expired","revoked"],"x-readme-ref-name":"DesktopAssistanceStatus"}},"x-readme-ref-name":"StopDesktopAssistanceResponse"}

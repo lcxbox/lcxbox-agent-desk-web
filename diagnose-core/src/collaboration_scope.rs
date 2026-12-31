@@ -29,7 +29,9 @@ pub fn is_tool_allowed(
     match scope {
         CollaborationExecutionScope::Executable => true,
         CollaborationExecutionScope::ExplainOnly => {
-            is_read_only_tool && !is_mutating_or_action_tool(tool_name)
+            // Owner questions collect clarification without authorizing a device action.
+            tool_name == crate::tool_names::ASK_USER
+                || (is_read_only_tool && !is_mutating_or_action_tool(tool_name))
         }
     }
 }
@@ -91,6 +93,7 @@ mod tests {
     #[test]
     fn explain_only_blocks_mutations_permissions_delegation_and_exemptions() {
         let explain = CollaborationExecutionScope::ExplainOnly;
+        assert!(is_tool_allowed(explain, crate::tool_names::ASK_USER, false));
         assert!(is_tool_allowed(
             explain,
             crate::tool_names::DESKTOP_INSPECT_UI,
@@ -176,6 +179,56 @@ mod tests {
         assert_eq!(decoded.collaboration_root, session.collaboration_root);
         assert_eq!(
             decoded.collaboration_execution_scope(),
+            Some(CollaborationExecutionScope::ExplainOnly)
+        );
+    }
+    #[test]
+    fn desktop_claim_and_resume_preserve_origin_but_consume_media() {
+        use desk_agent_protocol::desktop_assistance::{DesktopInput, DesktopScope};
+        let mut session = crate::session::PersistedAgentSession::new(
+            "root-collab",
+            "owner-1",
+            "dev-1",
+            1,
+            desk_agent_protocol::AgentScope {
+                granted: Vec::new(),
+                expires_at: None,
+                policy_name: None,
+            },
+            "2026-12-30T00:00:00Z",
+        );
+
+        let mut input = DesktopInput {
+            controller_connection_id: "controller".into(),
+            connection_epoch: "epoch".into(),
+            execution_scope: CollaborationExecutionScope::Executable,
+            mode_revision: 5,
+            control_revision: 3,
+            frame_ref_id: Some("frame".into()),
+            utterance_id: Some("asr".into()),
+        };
+        session.desktop = Some(input.clone());
+        session.desktop_scope = Some(DesktopScope {
+            execution_scope: input.execution_scope,
+            mode_revision: 5,
+        });
+        let raw = session.encode_json_for_storage_with_version(3).unwrap();
+        let mut session = crate::session::PersistedAgentSession::decode_boxed_json(&raw).unwrap();
+        assert_eq!(session.desktop.as_ref(), Some(&input));
+        assert!(!session.can_join_desktop_input(Some(&input)));
+        session.record_step(Default::default());
+        let raw = session.encode_json_for_storage_with_version(4).unwrap();
+        let mut session = crate::session::PersistedAgentSession::decode_boxed_json(&raw).unwrap();
+        input.frame_ref_id = None;
+        input.utterance_id = None;
+        assert_eq!(session.desktop.as_ref(), Some(&input));
+        assert!(session.can_join_desktop_input(Some(&input)));
+        input.connection_epoch = "new".into();
+        assert!(!session.can_join_desktop_input(Some(&input)));
+        assert!(!session.can_join_desktop_input(None));
+        session.desktop_scope.as_mut().unwrap().mode_revision += 2;
+        assert_eq!(
+            session.collaboration_execution_scope(),
             Some(CollaborationExecutionScope::ExplainOnly)
         );
     }

@@ -219,7 +219,9 @@ vi.mock('./device-target-context', async (importOriginal) => ({
 
 // The embedded AI workspace is its own feature; the panel around it stays real.
 vi.mock('./ai-agent-page', () => ({
-  AiAgentWorkspace: () => <div data-testid="agent-workspace" />,
+  AiAgentWorkspace: ({ desktop }: { desktop: import('./desktop-assistance/use-desktop-control').AgentDesktop }) =>
+    <div data-testid="agent-workspace" data-shared={desktop?.signaling.sendMessage === signalingHarness.sendMessage}
+      data-open={desktop?.open} />,
 }));
 
 // Mock ResizeObserver
@@ -621,13 +623,14 @@ describe('DeskSession shell status', () => {
     fireEvent.click(toggle);
     const panel = screen.getByRole('region', { name: 'pages.aiAgent.title' });
     expect(panel).toBeVisible();
-    expect(screen.getByTestId('agent-workspace')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-workspace')).toHaveAttribute('data-shared', 'true');
+    expect(screen.getByTestId('agent-workspace')).toHaveAttribute('data-open', 'true');
     expect(statusCopies(slot)).toBe(1);
     expect(statusCopies(document)).toBe(1);
 
     fireEvent.click(toggle);
     expect(panel).not.toBeVisible();
-    expect(screen.getByTestId('agent-workspace')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-workspace')).toHaveAttribute('data-open', 'false');
     expect(statusCopies(slot)).toBe(1);
     expect(statusCopies(document)).toBe(1);
   });

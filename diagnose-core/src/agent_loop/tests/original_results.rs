@@ -8,6 +8,7 @@ pub(super) fn original(output: &ToolRunOutput, ephemeral: bool) -> DataEnvelope 
         command_completion: None,
         schema_version: 1,
         turn_fence: AgentTurnFence {
+            desktop: None,
             schema_version: 1,
             control_revision: 1,
             conversation_id: "conv".into(),

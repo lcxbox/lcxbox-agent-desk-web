@@ -438,6 +438,7 @@ mod tests {
             authority: "a".repeat(64),
             actor: "owner".into(),
             scope: ComputerActionTurnScope {
+                desktop: None,
                 conversation_id: "conversation".into(),
                 turn_id: "turn".into(),
                 input_revision: 1,

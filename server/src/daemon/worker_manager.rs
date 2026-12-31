@@ -293,6 +293,7 @@ impl WorkerMessageSink {
 
 #[derive(Clone)]
 pub struct WorkerManager {
+    desktop_interrupts: desktop_interrupts::DesktopInterrupts,
     #[cfg(target_os = "linux")]
     turn_queries: Arc<linux_turn_queries::Routes>,
     #[cfg(windows)]
@@ -728,6 +729,7 @@ impl WorkerManager {
         let (retired_workers_tx, retired_workers_rx) = mpsc::unbounded_channel();
         let (cap_version_tx, _cap_version_rx) = watch::channel::<u64>(0);
         let mgr = WorkerManager {
+            desktop_interrupts: Default::default(),
             #[cfg(target_os = "linux")]
             turn_queries: Arc::new(linux_turn_queries::Routes::default()),
             settings,
@@ -3562,7 +3564,9 @@ impl WorkerManager {
             }
             _ => None,
         };
-        worker.ipc_tx.send(msg).map_err(|_| ())?;
+        self.desktop_interrupts
+            .send(&worker.ipc_tx, msg)
+            .map_err(|_| ())?;
         if let Some(dispatch_id) = dispatch_id {
             self.reply_routes
                 .bind_worker(&dispatch_id, key, worker.incarnation);
@@ -3585,10 +3589,10 @@ impl WorkerManager {
 
     /// The command queue of the admitted worker instance, for a sender that
     /// must enqueue synchronously inside its own critical section.
-    pub async fn exec_target_sender(
+    pub(crate) async fn exec_target_sender(
         &self,
         target: &ExecWorkerTarget,
-    ) -> Result<mpsc::UnboundedSender<ServiceToWorker>, String> {
+    ) -> Result<desktop_interrupts::ExecSender, String> {
         let inner = self.inner.lock().await;
         match target.worker_key.as_ref() {
             Some(key) => inner.resident_workers.get(key),
@@ -3598,7 +3602,9 @@ impl WorkerManager {
             None => None,
         }
         .filter(|worker| worker.incarnation == target.source_incarnation)
-        .map(|worker| worker.ipc_tx.clone())
+        .map(|worker| {
+            desktop_interrupts::ExecSender(self.desktop_interrupts.clone(), worker.ipc_tx.clone())
+        })
         .ok_or_else(|| "original execution worker is no longer current".to_string())
     }
 
@@ -3752,9 +3758,8 @@ impl WorkerManager {
         }
     }
 
-    /// Send central work, which names no desktop session. With resident session
-    /// workers, the only Agent-ready session is chosen, as for a central
-    /// command; several sessions are refused rather than guessed between. A stop
+    /// A remote desktop action follows the original controller's Agent-ready
+    /// session. Unbound central work needs a single Agent-ready session. A stop
     /// request goes only to the worker still running its action. Without
     /// resident workers the single worker takes it, unless that worker runs with
     /// the daemon's SYSTEM token on a secure desktop: central work must run as
@@ -3765,7 +3770,16 @@ impl WorkerManager {
             let generation = cancel.cancel.execution_generation.clone();
             return self.send_to_action_worker(&generation, msg).await;
         }
-        match self.resolve_session_target_for_connection(SessionCapability::Agent, None) {
+        let controller = match &msg {
+            ServiceToWorker::ComputerActionPlan(payload) => payload
+                .plan
+                .turn_scope
+                .as_ref()
+                .and_then(|scope| scope.desktop.as_ref())
+                .map(|binding| binding.controller_connection_id.as_str()),
+            _ => None,
+        };
+        match self.resolve_session_target_for_connection(SessionCapability::Agent, controller) {
             Ok(Some(session)) => self.send_to_session_worker(&session, msg).await,
             Ok(None) => {
                 let inner = self.inner.lock().await;
@@ -5088,3 +5102,5 @@ pub(crate) mod resident_request_routes;
 #[cfg(windows)]
 #[path = "worker_manager/windows_recovery_route.rs"]
 mod windows_recovery_route;
+
+mod desktop_interrupts;

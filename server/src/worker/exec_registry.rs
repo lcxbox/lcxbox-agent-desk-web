@@ -26,7 +26,14 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+use crate::desktop_interrupt::DesktopFence;
 use crate::worker::exec::ExecCancel;
+use desk_agent_protocol::desktop_assistance::DesktopActionBinding;
+
+struct Running {
+    desktop: Option<DesktopActionBinding>,
+    cancel: ExecCancel,
+}
 use crate::worker::exec_output::ExecOutputBuffer;
 use desk_agent_protocol::exec_lifecycle::ExecOutputTail;
 use desk_agent_protocol::exec_pty::{PtyCloseReason, PtyInputFrame, PtyResizeFrame};
@@ -35,7 +42,7 @@ use portable_pty::{MasterPty, PtySize};
 /// The stop switches of every command this worker currently has running.
 #[derive(Clone, Default)]
 pub struct ExecRegistry {
-    running: Arc<Mutex<HashMap<String, ExecCancel>>>,
+    running: Arc<Mutex<HashMap<String, Running>>>,
     pty: Arc<Mutex<HashMap<String, PtyControl>>>,
     /// The readable output of each running background execution.
     outputs: Arc<Mutex<HashMap<String, Arc<ExecOutputBuffer>>>>,
@@ -202,11 +209,25 @@ impl ExecRegistry {
     /// which cannot happen in practice — the ledger refuses a second dispatch of
     /// one generation before it ever reaches the worker.
     pub fn register(&self, generation: &str) -> (ExecCancel, ExecRegistration) {
+        self.register_desktop(generation, None)
+    }
+
+    pub(crate) fn register_desktop(
+        &self,
+        generation: &str,
+        desktop: Option<DesktopActionBinding>,
+    ) -> (ExecCancel, ExecRegistration) {
         let cancel = ExecCancel::new();
         self.running
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(generation.to_string(), cancel.clone());
+            .insert(
+                generation.to_string(),
+                Running {
+                    desktop,
+                    cancel: cancel.clone(),
+                },
+            );
         (
             cancel,
             ExecRegistration {
@@ -272,7 +293,7 @@ impl ExecRegistry {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(generation)
-            .cloned();
+            .map(|entry| entry.cancel.clone());
         match entry {
             Some(cancel) => {
                 cancel.cancel();
@@ -520,13 +541,32 @@ impl ExecRegistry {
         self.running.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
+    pub(crate) fn interrupt_desktop(&self, fence: &DesktopFence) {
+        let generations = self
+            .running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, entry)| {
+                entry
+                    .desktop
+                    .as_ref()
+                    .is_some_and(|binding| fence.revoked(binding))
+            })
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        for generation in generations {
+            self.stop_pty(&generation, PtyCloseReason::Cancelled);
+        }
+    }
+
     pub fn cancel_all(&self) -> u32 {
         let entries = self
             .running
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .values()
-            .cloned()
+            .map(|entry| entry.cancel.clone())
             .collect::<Vec<_>>();
         for cancel in &entries {
             cancel.cancel();
@@ -607,6 +647,45 @@ mod tests {
     }
 
     /// One generation's cancel does not touch another's.
+    #[test]
+    fn desktop_interrupt_stops_a_command_without_stopping_another_connection_or_independent_task() {
+        use desk_agent_protocol::desktop_assistance::InterruptDesktopActionsPayload;
+        let registry = ExecRegistry::new();
+        let binding = DesktopActionBinding {
+            controller_connection_id: "ctrl".into(),
+            connection_epoch: "e".into(),
+            conversation_id: "chat".into(),
+            mode_revision: 7,
+            control_revision: 8,
+        };
+        let (a, _ga) = registry.register_desktop("a", Some(binding.clone()));
+        let (b, _gb) = registry.register_desktop(
+            "b",
+            Some(DesktopActionBinding {
+                controller_connection_id: "other".into(),
+                ..binding.clone()
+            }),
+        );
+        let (c, _gc) = registry.register("independent");
+        let (d, _gd) = registry.register_desktop(
+            "resumed",
+            Some(DesktopActionBinding {
+                control_revision: 9,
+                ..binding.clone()
+            }),
+        );
+        let mut fence = DesktopFence::default();
+        fence.apply(&InterruptDesktopActionsPayload {
+            scope_only: false,
+            binding,
+        });
+        registry.interrupt_desktop(&fence);
+        assert!(*a.subscribe().borrow());
+        assert!(!*b.subscribe().borrow());
+        assert!(!*c.subscribe().borrow());
+        assert!(!*d.subscribe().borrow());
+    }
+
     #[test]
     fn stopping_one_execution_leaves_the_others_running() {
         let registry = ExecRegistry::new();

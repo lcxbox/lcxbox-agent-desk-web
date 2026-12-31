@@ -192,6 +192,8 @@ pub struct AgentResponsePayload {
 /// `ExecutionCompleted` without keeping its own in-flight map.
 #[derive(Debug, Clone, Serialize, Deserialize, SchemaWrite, SchemaRead)]
 pub struct ExecPlanPayload {
+    /// Authenticated upstream namespace supplied by the daemon, never by the wire plan.
+    pub desktop_authority: Option<String>,
     pub request_id: String,
     pub connection_id: Option<String>,
     pub plan: desk_agent_protocol::exec::ExecPlan,
@@ -225,6 +227,8 @@ pub struct ExecFileRecoveryBinding {
 /// accept later input for a plan that was approved as non-interactive.
 #[derive(Debug, Clone, Serialize, Deserialize, SchemaWrite, SchemaRead)]
 pub struct ExecPtyStartPayload {
+    /// Authenticated upstream namespace supplied by the daemon, never by the wire plan.
+    pub desktop_authority: Option<String>,
     pub request_id: String,
     pub connection_id: Option<String>,
     /// Authoritative machine-wide capability snapshot taken by the daemon at

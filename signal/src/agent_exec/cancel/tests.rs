@@ -23,6 +23,7 @@ async fn fixture() -> (DatabaseConnection, i64) {
         schema_version: 1,
         command_completion: None,
         turn_fence: desk_diagnose_core::action_turn_fence::AgentTurnFence {
+            desktop: None,
             schema_version: 1,
             conversation_id: "child".into(),
             turn_id: "turn".into(),

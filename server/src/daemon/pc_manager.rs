@@ -404,6 +404,7 @@ pub struct PeerConnectionContext {
     /// the flag in-line, giving the browser a clean IDR-aligned
     /// resync. Audio falls under the same flag — the brief silence is
     /// preferable to playing audio against a frozen video frame.
+    pub(crate) observation_generation: std::sync::atomic::AtomicU64,
     pub media_paused: Arc<AtomicBool>,
     /// Exact start of the current worker/desktop media pause. The first
     /// matching IDR consumes it and emits the end-to-end switch latency used by
@@ -521,6 +522,8 @@ struct GrantSessionEntry {
 
 #[derive(Clone, Default)]
 pub struct PcRegistry {
+    pub(crate) observation_clock: Arc<std::sync::atomic::AtomicU64>,
+    pub(crate) observation_floor: Arc<std::sync::atomic::AtomicU64>,
     inner: Arc<RwLock<HashMap<String, Arc<RwLock<PeerConnectionContext>>>>>,
     worker_mgr: Arc<tokio::sync::OnceCell<WorkerManager>>,
     physical_display:
@@ -1633,6 +1636,7 @@ impl PcRegistry {
             file_transfer_data_channel,
             file_transfer_writer_tx,
             frame_stats,
+            observation_generation: Default::default(),
             media_paused: Arc::new(AtomicBool::new(false)),
             media_switch_timing: Arc::new(std::sync::Mutex::new(None)),
             media_output_fence: Arc::new(RwLock::new(MediaOutputFenceState::default())),

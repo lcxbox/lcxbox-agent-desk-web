@@ -737,6 +737,7 @@ mod tests {
 
     fn start() -> ExecPtyStartPayload {
         ExecPtyStartPayload {
+            desktop_authority: None,
             request_id: "generation-1".into(),
             connection_id: None,
             exec_pty: true,
@@ -746,6 +747,7 @@ mod tests {
             registration_generation: 7,
             worker_incarnation: 9,
             plan: desk_agent_protocol::exec::ExecPlan {
+                desktop: None,
                 exec_request_id: ExecRequestId("task-1".into()),
                 execution_generation: "generation-1".into(),
                 program: "printf".into(),

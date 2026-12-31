@@ -90,7 +90,25 @@ async fn build_revocation_frame(
         let settings = ctx.settings.read().await;
         (settings.ai_agent.revision, settings.computer_use.revision)
     };
+    use std::sync::atomic::Ordering::SeqCst;
+    let generation = ctx.pc_registry.observation_clock.fetch_add(1, SeqCst) + 1;
+    if let Some(id) = controller_connection_id.as_deref() {
+        if let Some(pc) = ctx.pc_registry.get(id).await {
+            let pc = pc.read().await;
+            if connection_epoch
+                .as_ref()
+                .is_none_or(|epoch| *epoch == pc.connection_epoch)
+            {
+                pc.observation_generation.fetch_max(generation, SeqCst);
+            }
+        }
+    } else {
+        ctx.pc_registry
+            .observation_floor
+            .fetch_max(generation, SeqCst);
+    }
     let payload = DesktopObservationStateChangedPayload {
+        revocation_generation: generation,
         controller_connection_id,
         connection_epoch,
         reason,
@@ -107,6 +125,53 @@ async fn build_revocation_frame(
         None,
     );
     serde_json::to_string(&frame).ok()
+}
+
+pub(super) async fn interrupt_actions(
+    ctx: &RouterContext,
+    model: &SignalingModel,
+) -> Result<(), super::RouterError> {
+    use desk_agent_protocol::desktop_assistance::{
+        DesktopActionsInterruptedPayload, InterruptDesktopActionsPayload,
+    };
+    let mut applied = false;
+    if model.from_connection_id.is_none()
+        && let Some(authority) = ctx.file_recovery_authority.as_deref()
+        && let Ok(mut payload) = model.get_data::<InterruptDesktopActionsPayload>()
+        && ctx.inbound_authz.as_ref().is_some_and(|authz| {
+            authz.session_id.as_ref() == Some(&payload.binding.conversation_id)
+        })
+        && matches!(
+            ctx.pc_registry
+                .verify_desktop_observation_session(
+                    &payload.binding.controller_connection_id,
+                    &payload.binding.connection_epoch,
+                    &ctx.admission_origin
+                )
+                .await,
+            Ok(_) | Err(Deny::NoActiveVideo | Deny::MediaPaused)
+        )
+    {
+        payload.binding = crate::desktop_interrupt::scoped(authority, &payload.binding);
+        applied = ctx.worker_mgr.interrupt_desktop_actions(payload).await;
+    }
+    let data = serde_json::to_value(DesktopActionsInterruptedPayload { applied }).ok();
+    let msg = SignalingModel::new(
+        &model.request_id,
+        SignalingType::DesktopActionsInterrupted,
+        None,
+        None,
+        data,
+        Some(SignalingResponseState::success()),
+    );
+    if let Ok(text) = serde_json::to_string(&msg) {
+        if let Some(identity) = ctx.file_recovery_authority.as_deref() {
+            ctx.upstreams.to_central(identity, text)
+        } else {
+            ctx.upstreams.to_all(text)
+        }
+    }
+    Ok(())
 }
 
 pub(super) async fn handle_verify_desktop_observation_inbound(
@@ -126,6 +191,7 @@ pub(super) async fn handle_verify_desktop_observation_inbound(
             ctx,
             &model.request_id,
             DesktopObservationVerifiedPayload {
+                revocation_generation: 0,
                 allowed: false,
                 reason: Some(Deny::InvalidSource),
                 controller_connection_id: String::new(),
@@ -142,6 +208,7 @@ pub(super) async fn handle_verify_desktop_observation_inbound(
             ctx,
             &model.request_id,
             DesktopObservationVerifiedPayload {
+                revocation_generation: 0,
                 allowed: false,
                 reason: Some(Deny::InvalidSource),
                 controller_connection_id: String::new(),
@@ -153,10 +220,15 @@ pub(super) async fn handle_verify_desktop_observation_inbound(
         );
         return Ok(());
     };
-    let verified = if let Err(reason) = policy_result {
-        Err(reason)
-    } else if ctx.worker_mgr.is_secure_desktop_active() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut generation = ctx.pc_registry.observation_floor.load(SeqCst);
+    if let Some(pc) = ctx.pc_registry.get(&payload.controller_connection_id).await {
+        generation = generation.max(pc.read().await.observation_generation.load(SeqCst));
+    }
+    let verified = if ctx.worker_mgr.is_secure_desktop_active() {
         Err(Deny::SecureDesktopActive)
+    } else if policy_result == Err(Deny::AiAgentDisabled) {
+        Err(Deny::AiAgentDisabled)
     } else {
         ctx.pc_registry
             .verify_desktop_observation_session(
@@ -165,6 +237,7 @@ pub(super) async fn handle_verify_desktop_observation_inbound(
                 &ctx.admission_origin,
             )
             .await
+            .and_then(|key| policy_result.map(|_| key))
     };
     let (allowed, reason, video_source_key) = match verified {
         Ok(source_key) => (true, None, source_key),
@@ -174,6 +247,7 @@ pub(super) async fn handle_verify_desktop_observation_inbound(
         ctx,
         &model.request_id,
         DesktopObservationVerifiedPayload {
+            revocation_generation: generation,
             allowed,
             reason,
             controller_connection_id: payload.controller_connection_id,
@@ -699,6 +773,17 @@ mod tests {
         let payload: DesktopObservationStateChangedPayload = frame.get_data().unwrap();
         assert_eq!(payload.reason, Revoke::SensitiveContentDetected);
         assert_eq!(payload.controller_connection_id.as_deref(), Some("ctrl-1"));
+        assert!(payload.revocation_generation > 0);
+        emit_revocation_to_all(&ctx, Revoke::PolicyRevoked, None, None).await;
+        let next: SignalingModel = serde_json::from_str(&link.try_recv().unwrap()).unwrap();
+        let next: DesktopObservationStateChangedPayload = next.get_data().unwrap();
+        assert!(next.revocation_generation > payload.revocation_generation);
+        assert_eq!(
+            ctx.pc_registry
+                .observation_floor
+                .load(std::sync::atomic::Ordering::SeqCst),
+            next.revocation_generation
+        );
     }
 
     #[test]

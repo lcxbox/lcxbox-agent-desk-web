@@ -215,6 +215,7 @@ impl AgentInputIntent {
 #[derive(
     Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
+#[serde(deny_unknown_fields)]
 pub struct AiAgentAsk {
     /// Optional first-input choice; an existing conversation keeps its frozen mode.
     pub temporary_conversation: Option<bool>,
@@ -267,10 +268,9 @@ pub struct AiAgentAsk {
     /// Files streamed directly to the target device's session directory for this message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub device_uploads: Vec<DeviceUploadInput>,
-    /// Optional remote-desktop AI Collaboration context referencing an active observation
-    /// and ephemeral frame ref. Ordinary AI Agent submissions leave this `None`.
+    /// Optional owner-selected remote desktop input for a regular device conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub collaboration: Option<crate::desktop_assistance::CollaborationAskContext>,
+    pub desktop: Option<crate::desktop_assistance::DesktopInput>,
 }
 
 /// Browser to central brain: independently reconcile the durable context
@@ -470,6 +470,36 @@ impl AiAgentAsk {
         self.validate()
     }
     pub fn validate(&self) -> Result<(), &'static str> {
+        if let Some(d) = &self.desktop {
+            if self.conversation_id.as_ref().is_none_or(|id| {
+                id.is_empty()
+                    || !id
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            }) || !self.target_refs.is_empty()
+                || self.intent.starts_goal()
+                || d.control_revision < 0
+                || d.mode_revision < 0
+            {
+                return Err("desktop input requires one fixed device conversation");
+            }
+            validate_wire_id(&d.controller_connection_id, "invalid desktop controller")?;
+            validate_wire_id(&d.connection_epoch, "invalid desktop epoch")?;
+            if let Some(frame) = &d.frame_ref_id {
+                validate_wire_id(frame, "invalid desktop frame")?;
+                if self.intent.steering().is_some()
+                    || self
+                        .selected_capability_ids
+                        .iter()
+                        .any(|id| id == "desktop.capture.screen")
+                {
+                    return Err("send a desktop frame in a separate queued message");
+                }
+            }
+            if let Some(id) = &d.utterance_id {
+                validate_wire_id(id, "invalid desktop utterance")?;
+            }
+        }
         if let Some(reference) = &self.terminal_output_ref {
             validate_terminal_selection(reference)?;
         }
@@ -662,6 +692,45 @@ mod tests {
     }
 
     #[test]
+    fn desktop_input_is_bound_to_a_single_queued_message() {
+        use crate::desktop_assistance::{CollaborationExecutionScope, DesktopInput};
+        let mut ask = AiAgentAsk {
+            question: "inspect selection".into(),
+            client_message_id: "m-1".into(),
+            conversation_id: Some("chat-1".into()),
+            desktop: Some(DesktopInput {
+                controller_connection_id: "controller-1".into(),
+                connection_epoch: "e-1".into(),
+                execution_scope: CollaborationExecutionScope::ExplainOnly,
+                mode_revision: 2,
+                control_revision: 0,
+                frame_ref_id: Some("frame-1".into()),
+                utterance_id: None,
+            }),
+            ..Default::default()
+        };
+        ask.validate().unwrap();
+        let mut json = serde_json::to_value(&ask).unwrap();
+        assert_eq!(
+            serde_json::from_value::<AiAgentAsk>(json.clone()).unwrap(),
+            ask
+        );
+        json["collaboration"] = serde_json::json!({});
+        assert!(serde_json::from_value::<AiAgentAsk>(json).is_err());
+        ask.selected_capability_ids
+            .push("desktop.capture.screen".into());
+        assert!(ask.validate().is_err());
+        ask.selected_capability_ids.clear();
+        ask.intent = AgentInputIntent::StartGoal {
+            previous_completed_goal_id: None,
+        };
+        assert!(ask.validate().is_err());
+        ask.intent = AgentInputIntent::Queue {};
+        ask.desktop.as_mut().unwrap().control_revision = -1;
+        assert!(ask.validate().is_err());
+    }
+
+    #[test]
     fn ask_round_trips_without_any_mutation_payload() {
         let ask = AiAgentAsk {
             target_refs: Vec::new(),
@@ -680,7 +749,7 @@ mod tests {
             upload_ids: Vec::new(),
             explicit_skills: Vec::new(),
             device_uploads: Vec::new(),
-            collaboration: None,
+            desktop: None,
         };
         let value = serde_json::to_value(&ask).unwrap();
         assert!(value.get("action").is_none());

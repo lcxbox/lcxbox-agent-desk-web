@@ -51,6 +51,7 @@ pub enum DesktopObservationDenyReason {
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
 pub struct DesktopObservationVerifiedPayload {
+    pub revocation_generation: u64,
     pub allowed: bool,
     pub reason: Option<DesktopObservationDenyReason>,
     pub controller_connection_id: String,
@@ -91,6 +92,7 @@ pub enum DesktopObservationRevokeReason {
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
 pub struct DesktopObservationStateChangedPayload {
+    pub revocation_generation: u64,
     pub controller_connection_id: Option<String>,
     pub connection_epoch: Option<String>,
     pub reason: DesktopObservationRevokeReason,
@@ -159,6 +161,7 @@ mod tests {
     #[test]
     fn payloads_round_trip_and_unknown_reasons_fail_closed() {
         let verified = DesktopObservationVerifiedPayload {
+            revocation_generation: 0,
             allowed: false,
             reason: Some(DesktopObservationDenyReason::ApplicationScopeRestricted),
             controller_connection_id: "ctrl-1".into(),
@@ -173,6 +176,7 @@ mod tests {
         assert_eq!(back, verified);
 
         let revoked = DesktopObservationStateChangedPayload {
+            revocation_generation: 0,
             controller_connection_id: None,
             connection_epoch: None,
             reason: DesktopObservationRevokeReason::SecureDesktopActive,

@@ -1,3 +1,4 @@
+import type { DesktopSource, DesktopInput, DesktopSubmission } from './desktop-assistance/api';
 import { updatePreview, type Preview, type DisplayPart } from './openui';
 import { matchesAgentMessage, mergeAgentMessages } from './agent-message-history';
 import { projectGoalReviewReceipt } from './agent-goal-review-receipt';
@@ -192,6 +193,8 @@ export type ComputerActionDraftPreview = {
 };
 
 type Props = {
+    desktopSource?: DesktopSource | null;
+    desktopEvents?: { current: ((event: AiAgentEvent) => void) | undefined };
     deskId: string;
     targetRefs?: readonly string[];
     terminalOutput?: (sessionTargetId?: string) => ObjectRef | undefined;
@@ -452,6 +455,7 @@ function retractMessageInList(items: AiAgentMessage[], messageId: string): AiAge
         return {
             ...item,
             text: '',
+            finalAnswer: false,
             displayParts: undefined, reasoning: null,
             citations: undefined,
             citationsIncomplete: undefined,
@@ -652,6 +656,7 @@ export function projectPersistedSnapshot(snapshot: Pick<PersistedSnapshot, 'mess
 }
 
 export function useAiAgentChat({
+    desktopSource, desktopEvents,
     deskId,
     targetRefs,
     terminalOutput,
@@ -779,9 +784,11 @@ export function useAiAgentChat({
     const [status, setStatus] = useState('idle');
     const [error, setError] = useState<string | null>(null);
     const [directoryError, setDirectoryError] = useState<string | null>(null);
+    const currentDesktop = useRef(desktopSource);
+    currentDesktop.current = desktopSource;
     const pendingDelivery = useRef<{
         id: string; question: string; conversation: string; requestId: string;
-        payload: AiAgentAsk; sentAt: number; draftGeneration?: object; cardId?: string;
+        payload: AiAgentAsk & { desktop?: DesktopInput | null }; sentAt: number; draftGeneration?: object; cardId?: string;
         /** Resends the host asked for, and when it first asked. */
         hostRetries?: { count: number; since: number };
     } | null>(null);
@@ -2203,6 +2210,7 @@ export function useAiAgentChat({
         if (hadPendingInput || queue.items.length || pendingDelivery.current || restoredInputs.current.size || promotionLocks.current.size
             || readInputIdentities(conversationStorageScope, id).length) return;
         conversationId.current = null;
+        conversationKey.current = `new:${++conversationKeySeq.current}`;
         queuedSession.current = null;
         setRequestQueue(null);
         try {
@@ -2562,6 +2570,7 @@ export function useAiAgentChat({
             if (event.message_id) {
                 const targetId = event.message_id;
                 withdrawn.current.add(targetId);
+                desktopEvents?.current?.(event);
                 if (previewRef.current?.id === targetId) clearDraft();
                 setInteractiveId(id => id === targetId ? null : id);
                 if (historyWindow.current) {
@@ -2900,6 +2909,7 @@ export function useAiAgentChat({
             case 'answer':
             case 'permission_required':
                 if (event.kind === 'answer') {
+                    if (!event.message_id || !withdrawn.current.has(event.message_id)) desktopEvents?.current?.(event);
                     queueStreamIds.current.delete(event.request_id);
                     const answerTurnId = event.turn_id ?? stream.current?.turn ?? null;
                     const answerRequestId = event.request_id || null;
@@ -2932,6 +2942,7 @@ export function useAiAgentChat({
                 break;
             case 'error':
             case 'retracted':
+                desktopEvents?.current?.(event);
                 queueStreamIds.current.delete(event.request_id);
                 if (event.retraction_reason === 'superseded') {
                     snapshotWatermark.current?.settledRequestIds.add(event.request_id);
@@ -3161,8 +3172,15 @@ export function useAiAgentChat({
         deviceUploads: readonly AgentDeviceUploadInput[] = [],
         deviceUploadPreviews: readonly AgentDeviceUploadPreview[] = [],
         cardId?: string,
+        remote?: DesktopSubmission,
     ) => {
         if (sessionModeRef.current === 'saved_session') return false;
+        const source = currentDesktop.current;
+        if (source !== undefined && (!source || !remote || startGoal
+            || remote.conversation !== conversationId.current
+            || remote.desktop.controller_connection_id !== source.controller_connection_id
+            || remote.desktop.connection_epoch !== source.connection_epoch
+            || (remote.desktop.frame_ref_id && (expected || selectedCapabilityIds.includes('desktop.capture.screen'))))) return false;
         const trimmed = question.trim();
         if (!trimmed || recoveringInput || hydrating || historyRestoreFailed || approvalInitializing || contextRequest.current
             || !sessionTargetReady || pendingDelivery.current || stopPending.current) return false;
@@ -3189,7 +3207,7 @@ export function useAiAgentChat({
         snapshotEpoch.current += 1;
         clearStopping(true);
         const conversation = ensureConversation();
-        const clientMessageId = agentMessageId();
+        const clientMessageId = remote?.message ?? agentMessageId();
         const requestId = v4();
         if (!queueOnly) {
             // Placement guess until the server reports whether the input waits.
@@ -3224,6 +3242,7 @@ export function useAiAgentChat({
         const terminalRef = deskId && !cardId ? terminalOutput?.(sessionTarget?.target_id) : undefined;
         const payload = {
                 question: trimmed,
+                ...(remote ? { desktop: remote.desktop } : {}),
                 ...(terminalRef ? { terminal_output_ref: terminalRef } : {}),
                 temporary_conversation: temporaryConversationRef.current,
                 client_message_id: clientMessageId,
@@ -3311,6 +3330,16 @@ export function useAiAgentChat({
         if (queueOnly || await snapshot === 'missing') await loadRequestQueue(pending.conversation);
         if (pendingDelivery.current !== pending || conversationId.current !== pending.conversation
             || deliveryStateRef.current !== 'sending') return;
+        const origin = pending.payload.desktop;
+        if (origin && (origin.controller_connection_id !== currentDesktop.current?.controller_connection_id
+            || origin.connection_epoch !== currentDesktop.current.connection_epoch)) {
+            storeInputIdentity(conversationStorageScope, pending.conversation, pending.id);
+            pendingDelivery.current = null;
+            setDeliveryState(null);
+            removeSentInputs(item => item.id === pending.id);
+            setError(translate.current('pages.aiAgent.deviceReconnectedInputKept'));
+            return;
+        }
         pending.requestId = v4();
         patchSentInput(item => item.id === pending.id, () => ({ streamId: pending.requestId }));
         if (pending.payload.intent.kind === 'start_goal') {
@@ -3321,7 +3350,7 @@ export function useAiAgentChat({
         try {
             pending.requestId = sendMessage(SIGNALING_TYPE_CODE_ASK_AI_AGENT, pending.payload, deskId || undefined, pending.requestId);
         } catch { setDeliveryState('unconfirmed'); }
-    }, [acknowledgeDelivery, applySteer, loadSnapshot, loadRequestQueue, patchSentInput, queueOnly, sendMessage, deskId]);
+    }, [acknowledgeDelivery, applySteer, loadSnapshot, loadRequestQueue, patchSentInput, queueOnly, sendMessage, deskId, conversationStorageScope, removeSentInputs]);
     const resendDelivery = useRef(resendPending);
     resendDelivery.current = resendPending;
 
@@ -3908,7 +3937,6 @@ export function useAiAgentChat({
     return {
         temporaryConversation,
         readOnlySession: Boolean(readOnlySessionId),
-        isCollaborationSession: Boolean(readOnlySessionId?.startsWith('collab:')),
         conversationId: conversationId.current,
         conversationKey: conversationKey.current,
         ensureConversation,

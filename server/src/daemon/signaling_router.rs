@@ -224,6 +224,8 @@ pub fn classify(signaling_type: SignalingType) -> RouteOwnership {
         | SignalingType::InputSnapshotPrepared | SignalingType::InputSnapshotSealed | SignalingType::InputSnapshotQueried | SignalingType::FileRecoveryManaged
         | SignalingType::QueryComputerActionTurn
         | SignalingType::ComputerActionTurnStatus
+        | SignalingType::InterruptDesktopActions
+        | SignalingType::DesktopActionsInterrupted
         | SignalingType::VerifyDesktopObservation
         | SignalingType::DesktopObservationVerified
         | SignalingType::DesktopObservationStateChanged
@@ -606,6 +608,9 @@ fn pty_dispatch_refusal(
         None
     } else if !capabilities.exec_pty {
         Some("interactive execution is not enabled on this host")
+    } else if plan.desktop.is_some() && plan.requires_root_pty_containment() {
+        // Daemon-owned root PTYs do not participate in worker cancellation.
+        Some("remote desktop actions cannot start a daemon-owned root PTY")
     } else if plan.requires_root_pty_containment() && !capabilities.exec_pty_elevation {
         Some("interactive elevation is not enabled on this host")
     } else if plan.requires_root_pty_containment()
@@ -1386,6 +1391,13 @@ pub async fn route(model: &SignalingModel, ctx: &RouterContext) -> Result<(), Ro
         SignalingType::UpdateAiAgentSettings => {
             handle_ai_agent_settings_update_inbound(ctx, model).await
         }
+        SignalingType::InterruptDesktopActions => {
+            let ctx=ctx.clone();
+            let model=model.clone();
+            tokio::spawn(async move {let _=desktop_observation::interrupt_actions(&ctx,&model).await;});
+            Ok(())
+        },
+        SignalingType::DesktopActionsInterrupted => Ok(()),
         SignalingType::VerifyDesktopObservation => {
             handle_verify_desktop_observation_inbound(ctx, model).await
         }

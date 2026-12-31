@@ -79,6 +79,7 @@ pub(crate) fn survives_remote_access_lock(msg: &ServiceToWorker) -> bool {
             | ServiceToWorker::SetAgentSessionUploadDir(_)
             | ServiceToWorker::SetExecSandboxLabelIdle(_)
             | ServiceToWorker::DetachVirtualDisplay
+            | ServiceToWorker::InterruptDesktopActions { .. }
             | ServiceToWorker::RevokeExecSandboxLabels(_)
             | ServiceToWorker::ManageLocalFileRecovery(_)
     ) || matches!(

@@ -1,4 +1,42 @@
 use super::*;
+use desk_agent_protocol::desktop_assistance::DesktopActionBinding;
+
+// The model may have spent a long time waiting for an approval. Check the
+// original owner PC at handoff even when the host sent no video frame.
+async fn desktop_action_allowed(ctx: &RouterContext, binding: &DesktopActionBinding) -> bool {
+    // The Linux desktop probe invokes loginctl.
+    let manager = ctx.worker_mgr.clone();
+    let secure = tokio::task::spawn_blocking(move || manager.is_secure_desktop_active())
+        .await
+        .unwrap_or(true);
+    desktop_source_current(ctx, binding, secure).await
+}
+
+pub(super) async fn desktop_source_current(
+    ctx: &RouterContext,
+    binding: &DesktopActionBinding,
+    secure: bool,
+) -> bool {
+    use desk_agent_protocol::desktop_observation::DesktopObservationDenyReason as Deny;
+    !secure
+        && matches!(
+            ctx.pc_registry
+                .verify_desktop_observation_session(
+                    &binding.controller_connection_id,
+                    &binding.connection_epoch,
+                    &ctx.admission_origin,
+                )
+                .await,
+            Ok(_) | Err(Deny::NoActiveVideo | Deny::MediaPaused)
+        )
+        && ctx
+            .upstreams
+            .owner_of(&binding.controller_connection_id)
+            .is_some_and(|owner| {
+                owner.active
+                    && Some(owner.identity.as_ref()) == ctx.file_recovery_authority.as_deref()
+            })
+}
 
 /// Handle an inbound `EdgeExecRequest` from a central (manager or OSS signal).
 /// The frame has already passed the proxy's dedicated authz gate (which
@@ -386,6 +424,12 @@ pub(super) async fn dispatch_edge_exec_plan(
     // ambiguous target is definitely not dispatched and must not consume or
     // poison this execution generation. Portable/DeskServer keep returning
     // `None` here and use their anonymous single-worker adapter.
+    // Resume routes can have a different reply socket or no socket at all.
+    let session_connection_id = plan
+        .desktop
+        .as_ref()
+        .map(|binding| binding.controller_connection_id.as_str())
+        .or(session_connection_id);
     if let Some(anchor) = session_connection_id {
         let owner = ctx.upstreams.owner_of(anchor);
         if owner.as_ref().is_some_and(|owner| {
@@ -624,10 +668,15 @@ pub(super) async fn dispatch_edge_exec_plan(
         }
         return;
     }
-    let dispatch = if plan.io_mode.is_pty() {
+    let dispatch = if let Some(binding) = plan.desktop.as_ref()
+        && !desktop_action_allowed(ctx, binding).await
+    {
+        Err("original desktop session unavailable".to_string())
+    } else if plan.io_mode.is_pty() {
         match (carrier_id, ctx.exec_pty_link.clone()) {
             (Some(stream_id), Some(link)) => {
                 let payload = desk_ipc_protocol::message::ExecPtyStartPayload {
+                    desktop_authority: ctx.file_recovery_authority.clone(),
                     request_id: request_id.to_string(),
                     connection_id: None,
                     exec_pty: pty_capabilities.exec_pty,
@@ -668,6 +717,7 @@ pub(super) async fn dispatch_edge_exec_plan(
         }
     } else {
         let payload = ExecPlanPayload {
+            desktop_authority: ctx.file_recovery_authority.clone(),
             request_id: request_id.to_string(),
             // No browser connection: an edge result is routed by `request_id`, not a
             // control-end connection id.
@@ -808,6 +858,7 @@ async fn dispatch_root_edge_exec_pty(
         .clone()
         .ok_or("trusted central link has no PTY binary carrier")?;
     let payload = desk_ipc_protocol::message::ExecPtyStartPayload {
+        desktop_authority: ctx.file_recovery_authority.clone(),
         request_id: request_id.to_string(),
         connection_id: None,
         exec_pty: capabilities.exec_pty,
@@ -1323,6 +1374,17 @@ pub(super) async fn handle_computer_action_inbound(
             model,
             "sealed Computer Action binding or expiry check failed".into(),
         );
+        return Ok(());
+    }
+    let desktop = plan
+        .turn_scope
+        .as_ref()
+        .and_then(|scope| scope.desktop.as_ref());
+    if let Some(binding) = desktop
+        && (authz.session_id.as_ref() != Some(&binding.conversation_id)
+            || !desktop_action_allowed(ctx, binding).await)
+    {
+        reject(ctx, model, "original desktop session unavailable".into());
         return Ok(());
     }
     if model.from_connection_id.is_none() {

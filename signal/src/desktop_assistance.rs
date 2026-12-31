@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use desk_agent_data_store::main_request::FrameReviewStatus;
+#[cfg(test)]
 use desk_agent_protocol::ai_agent::AiAgentAsk;
 use desk_agent_protocol::desktop_assistance::{
     CancelDesktopAssistanceTtsRequest, CancelDesktopAssistanceTtsResponse, CollaborationBinding,
@@ -307,7 +308,10 @@ impl ActiveObservation {
 
     fn is_live_or_playing(&self, now: i64) -> bool {
         let unexpired = now < self.expires_at_unix_ms && now < self.lease_expires_at_unix_ms;
-        (self.status == DesktopAssistanceStatus::Active && unexpired)
+        (matches!(
+            self.status,
+            DesktopAssistanceStatus::Active | DesktopAssistanceStatus::Completed
+        ) && unexpired)
             || (self.active_tts_cancel.is_some() && unexpired)
     }
 
@@ -362,6 +366,12 @@ fn prune_state(state: &mut State, now: i64) {
     }
 
     state.ephemeral_frames.prune(now);
+    state.desktop.permits.retain(|id, _| {
+        state
+            .observations
+            .get(id)
+            .is_some_and(|o| o.is_live_or_playing(now))
+    });
 
     let expired_obs: Vec<String> = state
         .observations
@@ -405,6 +415,7 @@ fn prune_state(state: &mut State, now: i64) {
 
 #[derive(Default)]
 struct State {
+    desktop: input::DesktopState,
     origins: HashMap<(String, String), (CollaborationTurnOrigin, u64)>,
     observations: HashMap<String, ActiveObservation>,
     collaboration_sessions: HashMap<String, LiveCollaborationSession>,
@@ -413,8 +424,12 @@ struct State {
     tts_tickets: HashMap<String, StoredTtsTicket>,
 }
 
+type PendingInterrupts = HashMap<String, (String, oneshot::Sender<bool>)>;
+
 #[derive(Clone, Default)]
 pub struct OssDesktopAssistanceService {
+    control_lock: Arc<tokio::sync::Mutex<()>>,
+    interrupts: Arc<Mutex<PendingInterrupts>>,
     state: Arc<Mutex<State>>,
     pending_verify: PendingObservationVerifyStore,
     pending_annotations: PendingAnnotationDisplayStore,
@@ -463,20 +478,16 @@ impl OssDesktopAssistanceService {
     /// binding), on revoked/expired observation, stale `mode_revision`, `H4`
     /// violations, or missing/expired/claimed ephemeral frames. Never silently
     /// downgrades a frame request to text-only.
+    #[cfg(test)]
     pub fn admit_collaboration_ask(
         &self,
         actor_user_id: &str,
         device_id: &str,
         browser_connection_id: &str,
         ask: &AiAgentAsk,
+        ctx: &desk_agent_protocol::desktop_assistance::CollaborationAskContext,
         claim_frame: bool,
     ) -> Result<Arc<CollaborationTurnGuard>, DesktopAssistanceError> {
-        let ctx = ask.collaboration.as_ref().ok_or_else(|| {
-            DesktopAssistanceError::new(
-                DeskErrorCode::INVALID_PARAMS,
-                "missing collaboration context",
-            )
-        })?;
         if ctx.observation_id.trim().is_empty() || ctx.request_id.trim().is_empty() {
             return Err(DesktopAssistanceError::new(
                 DeskErrorCode::INVALID_PARAMS,
@@ -960,6 +971,13 @@ impl OssDesktopAssistanceService {
     ) -> Result<(), DesktopAssistanceError> {
         let now = now_unix_ms();
         let state = self.state.lock().unwrap();
+        if !is_reserved_collaboration_key(&actual.root_conversation_id)
+            && !state
+                .collaboration_sessions
+                .contains_key(&actual.root_conversation_id)
+        {
+            return state.desktop.check(actual, frame_ref, now);
+        }
         let live = state
             .collaboration_sessions
             .get(&actual.root_conversation_id)
@@ -1108,8 +1126,8 @@ impl OssDesktopAssistanceService {
         DesktopAssistanceCapabilities {
             available: vision_reason.is_none(),
             vision_available: vision_reason.is_none(),
-            asr_available: vision_reason.is_none() && speech_pub.asr_available,
-            tts_available: vision_reason.is_none() && speech_pub.tts_available,
+            asr_available: speech_pub.asr_available,
+            tts_available: speech_pub.tts_available,
             unavailable_reason: vision_reason,
             asr_unavailable_reason: (!speech_pub.asr_available)
                 .then(|| speech_pub.unavailable_reason.clone())
@@ -1293,8 +1311,42 @@ impl OssDesktopAssistanceService {
         &self,
         device_id: &str,
         payload: &DesktopObservationStateChangedPayload,
-    ) {
+    ) -> Vec<(String, String)> {
         let mut state = self.state.lock().unwrap();
+        let mut targets = Vec::new();
+        let DesktopObservationStateChangedPayload {
+            controller_connection_id,
+            connection_epoch,
+            reason,
+            revocation_generation,
+            ..
+        } = payload;
+        let desktop = &mut state.desktop;
+        for (source, (revision, paused)) in &mut desktop.controls {
+            if source.0 != device_id
+                || controller_connection_id
+                    .as_ref()
+                    .is_some_and(|c| c != &source.1)
+                || connection_epoch.as_ref().is_some_and(|e| e != &source.2)
+            {
+                continue;
+            }
+            let latest = desktop.generations.entry(source.clone()).or_default();
+            if *revocation_generation != 0 && *revocation_generation <= *latest {
+                continue;
+            }
+            *latest = (*latest).max(*revocation_generation);
+            if matches!(
+                reason,
+                DesktopObservationRevokeReason::SessionClosed
+                    | DesktopObservationRevokeReason::SecureDesktopActive
+                    | DesktopObservationRevokeReason::PolicyRevoked
+            ) {
+                *revision += 1;
+                *paused = true;
+            }
+            targets.push((source.1.clone(), source.2.clone()));
+        }
         let revoke_status = match payload.reason {
             DesktopObservationRevokeReason::SensitiveContentDetected => FrameReviewStatus::Blocked,
             _ => FrameReviewStatus::Expired,
@@ -1302,6 +1354,8 @@ impl OssDesktopAssistanceService {
         let mut revoked_obs_ids = Vec::new();
         for obs in state.observations.values_mut() {
             if obs.device_id != device_id
+                || (payload.revocation_generation != 0
+                    && obs.source_generation >= payload.revocation_generation)
                 || !matches!(
                     obs.status,
                     DesktopAssistanceStatus::Active | DesktopAssistanceStatus::Completed
@@ -1324,16 +1378,22 @@ impl OssDesktopAssistanceService {
             revoked_obs_ids.push(obs.observation_id.clone());
         }
         for obs_id in revoked_obs_ids {
+            state.desktop.permits.remove(&obs_id);
             state
                 .ephemeral_frames
                 .purge_for_observation(&obs_id, revoke_status);
             state.tts_tickets.retain(|_, t| t.observation_id != obs_id);
         }
+        targets
     }
 
     /// Stop and cancel all active/playing observations owned by a disconnected controller WS.
     pub fn revoke_for_controller_connection(&self, controller_connection_id: &str) {
         let mut state = self.state.lock().unwrap();
+        state
+            .desktop
+            .generations
+            .retain(|(_, c, _), _| c != controller_connection_id);
         let mut stopped_obs_ids = Vec::new();
         for obs in state.observations.values_mut() {
             if obs.controller_connection_id != controller_connection_id {
@@ -1348,7 +1408,12 @@ impl OssDesktopAssistanceService {
             obs.cancel_active_calls();
             stopped_obs_ids.push(obs.observation_id.clone());
         }
+        state
+            .desktop
+            .controls
+            .retain(|(_, c, _), _| c != controller_connection_id);
         for obs_id in stopped_obs_ids {
+            state.desktop.permits.remove(&obs_id);
             state
                 .ephemeral_frames
                 .purge_for_observation(&obs_id, FrameReviewStatus::Expired);
@@ -1452,7 +1517,7 @@ impl OssDesktopAssistanceService {
                     live.source_generation,
                 )
             })
-            .unwrap_or((None, 1));
+            .unwrap_or((None, verified.revocation_generation));
 
         let obs = ActiveObservation {
             observation_id: obs_id.clone(),
@@ -1755,6 +1820,7 @@ impl OssDesktopAssistanceService {
             self.revoke_from_device(
                 &device_id,
                 &DesktopObservationStateChangedPayload {
+                    revocation_generation: 0,
                     controller_connection_id: Some(controller_id.clone()),
                     connection_epoch: Some(epoch.clone()),
                     reason: DesktopObservationRevokeReason::PolicyRevoked,
@@ -1775,6 +1841,7 @@ impl OssDesktopAssistanceService {
             self.revoke_from_device(
                 &device_id,
                 &DesktopObservationStateChangedPayload {
+                    revocation_generation: 0,
                     controller_connection_id: Some(controller_id.clone()),
                     connection_epoch: Some(epoch.clone()),
                     reason: DesktopObservationRevokeReason::VideoSourceChanged,
@@ -1790,6 +1857,18 @@ impl OssDesktopAssistanceService {
 
         let mut state = self.state.lock().unwrap();
         let now = now_unix_ms();
+        let single = state.desktop.permits.contains_key(&req.observation_id);
+        if single
+            && !state
+                .observations
+                .get(&req.observation_id)
+                .is_some_and(|o| {
+                    o.source_generation == verified.revocation_generation
+                        && o.video_source_key == verified.video_source_key
+                })
+        {
+            return Err(input::conflict());
+        }
         let (
             frame_expires_at,
             obs_expires_at,
@@ -1827,10 +1906,12 @@ impl OssDesktopAssistanceService {
             obs.input_version = req.input_version.max(obs.input_version);
             obs.last_frame_at_unix_ms = Some(now);
             obs.prompt = effective_prompt;
-            if matches!(
-                req.input_kind,
-                CollaborationInputKind::OwnerNewRequest | CollaborationInputKind::OwnerFollowUp
-            ) {
+            if !single
+                && matches!(
+                    req.input_kind,
+                    CollaborationInputKind::OwnerNewRequest | CollaborationInputKind::OwnerFollowUp
+                )
+            {
                 obs.extend_active_window(now);
             }
             obs.status = next_status_after_frame(obs.mode, obs.remaining_images);
@@ -2282,7 +2363,6 @@ fn peek_utterance<'a>(
     Ok(u)
 }
 
-#[cfg(test)]
 fn take_utterance(
     state: &mut State,
     owner_user_id: &str,
@@ -2305,16 +2385,40 @@ fn format_deny_reason(reason: Option<DesktopObservationDenyReason>) -> String {
 /// `DesktopObservationStateChanged`, and `CollaborationAnnotationDisplayed`
 /// frames into [`OssDesktopAssistanceService`].
 pub struct SignalDesktopObservationObserver {
+    connections: Arc<SharedConnectionMap>,
     service: OssDesktopAssistanceService,
 }
 
 impl SignalDesktopObservationObserver {
-    pub fn new(service: OssDesktopAssistanceService) -> Self {
-        Self { service }
+    pub fn new(
+        service: OssDesktopAssistanceService,
+        connections: Arc<SharedConnectionMap>,
+    ) -> Self {
+        Self {
+            service,
+            connections,
+        }
     }
 }
 
 impl DesktopObservationObserver for SignalDesktopObservationObserver {
+    fn on_desktop_actions_interrupted<'a>(
+        &'a self,
+        source: &'a ConnectionState,
+        model: &'a SignalingModel,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            let Ok(p)=model.get_data::<desk_agent_protocol::desktop_assistance::DesktopActionsInterruptedPayload>() else{return};
+            let mut pending = self.service.interrupts.lock().unwrap();
+            if pending
+                .get(&model.request_id)
+                .is_some_and(|(id, _)| id == &source.model.connection_id)
+                && let Some((_, tx)) = pending.remove(&model.request_id)
+            {
+                let _ = tx.send(p.applied);
+            }
+        })
+    }
     fn on_desktop_observation_verified<'a>(
         &'a self,
         source: &'a ConnectionState,
@@ -2344,7 +2448,51 @@ impl DesktopObservationObserver for SignalDesktopObservationObserver {
             let Some(device_id) = source.client_id.as_deref() else {
                 return;
             };
-            self.service.revoke_from_device(device_id, &payload);
+            let recipients = {
+                let registry = self.connections.read().await;
+                if registry
+                    .current_oss_server(device_id)
+                    .is_none_or(|c| c.model.connection_id != source.model.connection_id)
+                {
+                    return;
+                }
+                self.service
+                    .revoke_from_device(device_id, &payload)
+                    .into_iter()
+                    .filter_map(|(id, epoch)| {
+                        registry.get(&id).cloned().map(|conn| (conn, id, epoch))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            for (target, id, epoch) in recipients {
+                if matches!(
+                    payload.reason,
+                    DesktopObservationRevokeReason::SessionClosed
+                        | DesktopObservationRevokeReason::SecureDesktopActive
+                        | DesktopObservationRevokeReason::PolicyRevoked
+                ) {
+                    let source = (device_id.to_owned(), id.clone(), epoch.clone());
+                    if let Err(err) = self
+                        .service
+                        .close_invalid_waits(crate::db::get_db(), &source)
+                        .await
+                    {
+                        log::warn!("could not close revoked desktop wait: {err:?}");
+                    }
+                }
+                let mut notice = payload.clone();
+                notice.controller_connection_id = Some(id);
+                notice.connection_epoch = Some(epoch);
+                let msg = SignalingModel::new(
+                    &uuid::Uuid::new_v4().to_string(),
+                    SignalingType::DesktopObservationStateChanged,
+                    None,
+                    None,
+                    serde_json::to_value(notice).ok(),
+                    None,
+                );
+                let _ = target.send_response(None, &msg).await;
+            }
         })
     }
 
@@ -2368,3 +2516,6 @@ impl DesktopObservationObserver for SignalDesktopObservationObserver {
 
 #[cfg(test)]
 mod tests;
+
+mod input;
+pub(crate) use input::close_desktop_wait;

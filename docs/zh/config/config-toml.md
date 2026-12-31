@@ -437,7 +437,7 @@ current_memory_page_size = 64
 
 ## 语音网关 `[speech_gateway]` {#speech-gateway}
 
-开源 `signal` 在 `config.toml` 中通过独立的 `[speech_gateway]` 段保存远控 **AI 协作** 的语音识别（ASR）与语音合成（TTS）配置，与 `[ai_gateway]`（严格拒绝未知字段）隔离，且 `api_key` 不会回传浏览器或写入调试日志：
+开源 `signal` 在 `config.toml` 中通过独立的 `[speech_gateway]` 段保存远控 **AI 智能体** 的语音识别（ASR）与语音合成（TTS）配置，与 `[ai_gateway]`（严格拒绝未知字段）隔离，且 `api_key` 不会回传浏览器或写入调试日志：
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -462,4 +462,4 @@ voice = "voice-a"
 request_timeout_ms = 30000
 ```
 
-浏览器端实时语音活动检测（VAD）需要通过静态路径 `/vad/` 提供对应模型与工作线程资源。如果部署的反向代理或静态服务导致 `/vad/` 返回 `404`，客户端会降级提示语音检测不可用，文字协作不受影响。
+浏览器端实时语音活动检测（VAD）需要通过静态路径 `/vad/` 提供对应模型与工作线程资源。如果部署的反向代理或静态服务导致 `/vad/` 返回 `404`，客户端会降级提示语音检测不可用，文字对话不受影响。

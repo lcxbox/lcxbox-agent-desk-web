@@ -491,7 +491,7 @@ Create an agent under **AI Agent → Super Agent**. Under **Subscriptions**, sel
 
 ## Speech gateway `[speech_gateway]` {#speech-gateway}
 
-The standalone `signal` server stores ASR and TTS settings for remote desktop **AI Collaboration** under `[speech_gateway]` in `config.toml`, isolated from `[ai_gateway]` (which enforces `deny_unknown_fields`). `api_key` is redacted from debug output and never sent to browsers:
+The standalone `signal` server stores ASR and TTS settings for remote desktop **AI Agent** under `[speech_gateway]` in `config.toml`, isolated from `[ai_gateway]` (which enforces `deny_unknown_fields`). `api_key` is redacted from debug output and never sent to browsers:
 
 | Field | Default | Description |
 | --- | --- | --- |
@@ -516,4 +516,4 @@ voice = "voice-a"
 request_timeout_ms = 30000
 ```
 
-Browser voice activity detection (VAD) requires static assets served under `/vad/`. If a reverse proxy or static host returns `404` for `/vad/`, voice detection degrades with a clear notice while text collaboration remains usable.
+Browser voice activity detection (VAD) requires static assets served under `/vad/`. If a reverse proxy or static host returns `404` for `/vad/`, voice detection degrades with a clear notice while text chat remains usable.

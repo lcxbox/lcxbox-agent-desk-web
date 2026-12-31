@@ -25,6 +25,7 @@ fn placeholder(reference: &str) -> String {
 
 fn shell_plan(shell: ExecShellKind, program: &str, argv: Vec<String>) -> ExecPlan {
     ExecPlan {
+        desktop: None,
         exec_request_id: ExecRequestId("exec_secret".into()),
         execution_generation: format!("gen_secret_{}", uuid::Uuid::new_v4()),
         program: program.into(),

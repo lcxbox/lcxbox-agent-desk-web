@@ -3442,11 +3442,21 @@ impl ComputerUseBroker {
         &self,
         request: WriterLeaseRequest,
     ) -> Result<WriterLeaseState, AgentError> {
+        self.acquire_desktop_writer(request, None)
+    }
+
+    pub(crate) fn acquire_desktop_writer(
+        &self,
+        request: WriterLeaseRequest,
+        desktop: Option<desk_agent_protocol::desktop_assistance::DesktopActionBinding>,
+    ) -> Result<WriterLeaseState, AgentError> {
         if request.scope == WriterLeaseScope::FileWorker {
             self.validate_file_worker_incarnation(&request.interactive_session_incarnation)?;
-            return self
-                .writer_lease
-                .acquire(request, self.human_input_epoch.load(Ordering::SeqCst));
+            return self.writer_lease.acquire_desktop(
+                request,
+                self.human_input_epoch.load(Ordering::SeqCst),
+                desktop,
+            );
         }
         let active_incarnation = self
             .active_session_incarnation
@@ -3466,8 +3476,11 @@ impl ComputerUseBroker {
                 false,
             ));
         }
-        self.writer_lease
-            .acquire(request, self.human_input_epoch.load(Ordering::SeqCst))
+        self.writer_lease.acquire_desktop(
+            request,
+            self.human_input_epoch.load(Ordering::SeqCst),
+            desktop,
+        )
     }
 
     pub fn require_writer_lease(
@@ -3519,6 +3532,32 @@ impl ComputerUseBroker {
             ));
         }
         Ok(())
+    }
+
+    /// The publishing phase can no longer be cancelled. Report this to the
+    /// controller rather than claiming every matching action stopped.
+    pub(crate) fn interrupt_desktop_writer(
+        &self,
+        fence: &crate::desktop_interrupt::DesktopFence,
+    ) -> bool {
+        let Some(state) = self.writer_lease.snapshot() else {
+            return true;
+        };
+        if !state.desktop.as_ref().is_some_and(|b| fence.revoked(b)) {
+            return true;
+        }
+        let request = state.request;
+        let cancel = desk_agent_protocol::computer_use::ComputerActionCancel {
+            work_id: request.work_id,
+            action_request_id: request.action_request_id,
+            execution_generation: request.execution_generation,
+            reason: "desktop execution revoked".into(),
+        };
+        self.cancel_writer_lease(&cancel, &request.approved_actor_id)
+            || self
+                .writer_lease
+                .snapshot()
+                .is_none_or(|s| s.request.execution_generation != cancel.execution_generation)
     }
 
     pub fn cancel_writer_lease(
@@ -5996,6 +6035,63 @@ mod tests {
         reference.snapshot_id.push_str("-tampered");
         let error = broker.resolve_ref(&reference).unwrap_err();
         assert_eq!(error.kind, AgentErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn desktop_interrupt_cancels_only_bound_foreground_and_background_writers() {
+        use desk_agent_protocol::desktop_assistance::{
+            DesktopActionBinding, InterruptDesktopActionsPayload,
+        };
+        let binding = DesktopActionBinding {
+            controller_connection_id: "ctrl".into(),
+            connection_epoch: "e".into(),
+            conversation_id: "chat".into(),
+            mode_revision: 7,
+            control_revision: 8,
+        };
+        let mut fence = crate::desktop_interrupt::DesktopFence::default();
+        fence.apply(&InterruptDesktopActionsPayload {
+            scope_only: true,
+            binding: binding.clone(),
+        });
+        let broker = ComputerUseBroker::new();
+        *broker.active_session_incarnation.lock().unwrap() = Some("session".into());
+        for scope in [
+            WriterLeaseScope::InteractiveSession,
+            WriterLeaseScope::BackgroundApplication,
+        ] {
+            for desktop in [
+                None,
+                Some(binding.clone()),
+                Some(DesktopActionBinding {
+                    mode_revision: 8,
+                    ..binding.clone()
+                }),
+            ] {
+                let should_stop = desktop == Some(binding.clone());
+                broker
+                    .acquire_desktop_writer(
+                        WriterLeaseRequest {
+                            scope,
+                            work_id: "work".into(),
+                            action_request_id: "action".into(),
+                            execution_generation: "generation".into(),
+                            approved_actor_id: "7".into(),
+                            interactive_session_incarnation: "session".into(),
+                            expires_at: jiff::Timestamp::now()
+                                + jiff::SignedDuration::from_secs(30),
+                        },
+                        desktop,
+                    )
+                    .unwrap();
+                assert!(broker.interrupt_desktop_writer(&fence));
+                assert_eq!(
+                    broker.require_writer_lease("generation").is_err(),
+                    should_stop
+                );
+                assert!(broker.release_writer_lease("generation"));
+            }
+        }
     }
 
     #[test]

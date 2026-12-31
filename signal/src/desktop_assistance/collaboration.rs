@@ -1101,8 +1101,46 @@ impl CollaborationTurnGuard {
         }
     }
 
+    pub fn output_status(&self, service: &super::OssDesktopAssistanceService) -> FrameReviewStatus {
+        match self
+            .frame_ref
+            .as_ref()
+            .and_then(|f| service.frame_review_status(&f.request_id))
+        {
+            Some(FrameReviewStatus::Blocked) => FrameReviewStatus::Blocked,
+            Some(FrameReviewStatus::PendingReview) => FrameReviewStatus::PendingReview,
+            _ => FrameReviewStatus::Approved,
+        }
+    }
+    pub fn annotate(&self, event: &mut desk_agent_protocol::agent_event::AgentEvent) {
+        if let Some(f) = &self.frame_ref
+            && f.expires_at_unix_ms > super::now_unix_ms()
+            && let Some(text) = event.answer.as_deref()
+        {
+            let parsed =
+                desk_diagnose_core::desktop_assistance::parse_structured_desktop_assist_output(
+                    text, true,
+                );
+            if !parsed.annotations.is_empty() {
+                event.desktop_annotations = Some(
+                    desk_agent_protocol::desktop_assistance::DesktopAnnotations {
+                        frame_ref_id: f.frame_ref_id.clone(),
+                        items: parsed.annotations,
+                    },
+                );
+            }
+        }
+    }
+
     pub fn has_ephemeral_frame(&self) -> bool {
         self.frame_ref.is_some()
+    }
+
+    /// Only a pending image requires a live preview permit at model egress.
+    pub(crate) fn pending_frame(&self) -> Option<&EphemeralCollaborationFrameRef> {
+        self.frame_ref
+            .as_ref()
+            .filter(|_| self.transient_image_data_url.lock().unwrap().is_some())
     }
 
     /// Return the transient JPEG `data_url` only while this turn is live.
@@ -1115,7 +1153,11 @@ impl CollaborationTurnGuard {
             .cloned()
     }
 
-    /// Clear and zero the transient image string once delivery finishes.
+    pub(super) fn bind_image(&self, url: String) {
+        *self.transient_image_data_url.lock().unwrap() = Some(url);
+    }
+
+    /// Discard the image once projected into the first outbound request.
     pub fn clear_ephemeral_image(&self) {
         if let Some(mut url) = self.transient_image_data_url.lock().unwrap().take() {
             // Safety: overwriting valid UTF-8 with ASCII NUL preserves UTF-8 invariants.
@@ -1136,7 +1178,7 @@ impl CollaborationTurnGuard {
         request: &mut desk_diagnose_core::seam::ModelRequest,
     ) -> Result<(), AgentError> {
         let data_url = self.ephemeral_image_data_url();
-        let region = self.ctx.user_focus_region;
+        let region = data_url.as_ref().and(self.ctx.user_focus_region);
         if data_url.is_none() && region.is_none() {
             return Ok(());
         }
@@ -1144,8 +1186,23 @@ impl CollaborationTurnGuard {
             msg.role == desk_diagnose_core::chat::ChatRole::User
                 && msg.message_id == self.user_message_id
         }) else {
-            return Ok(());
+            return Err(AgentError {
+                kind: AgentErrorKind::InvalidInput,
+                message: "desktop input is absent from model context".into(),
+                retryable: false,
+                safe_for_model: false,
+                error_code: None,
+            });
         };
+        if target.image_data_urls.len() >= 4 {
+            return Err(AgentError {
+                kind: AgentErrorKind::InvalidInput,
+                message: "too many images including desktop frame".into(),
+                retryable: false,
+                safe_for_model: true,
+                error_code: None,
+            });
+        }
         if let Some(region) = region {
             let hint = format!(
                 "{}\n[Owner focus region (0..1000): x={}, y={}, width={}, height={}]",
@@ -1252,7 +1309,9 @@ pub fn attach_transient_frame(
             delete_with_run: true,
         },
     };
-    message.set_images(vec![data_url.to_string()]);
+    let mut images = message.image_data_urls.clone();
+    images.push(data_url.to_string());
+    message.set_images(images);
     if let Some(derived) =
         desk_diagnose_core::model_message_labels::multimodal_user_message_envelope(
             message,

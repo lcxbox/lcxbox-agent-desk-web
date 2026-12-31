@@ -18,7 +18,8 @@ it('requires a separate owner confirmation and leaves cancel focused', async () 
     const mode = await screen.findByRole('combobox', { name: 'Approval mode' });
     await selectOption(mode, 'No review');
     const warning = within(await screen.findByRole('alertdialog'));
-    expect(warning.getByText(/Misleading instructions in web pages, issues, files, or logs/)).toBeInTheDocument();
+    expect(warning.getByText(/Eligible commands and desktop actions/)).toBeInTheDocument();
+    expect(warning.getByText(/Misleading instructions in web pages, pop-ups, issues, files, or logs/)).toBeInTheDocument();
     const cancel = warning.getByRole('button', { name: 'Cancel' });
     await waitFor(() => expect(cancel).toHaveFocus());
     expect(api.save).not.toHaveBeenCalled();

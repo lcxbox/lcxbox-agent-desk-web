@@ -1288,71 +1288,51 @@ export type AgentUploadDto = {
     width?: number | null;
 };
 
-export const collaborationInputKindEnum = {
-    owner_new_request: "owner_new_request",
-    owner_follow_up: "owner_follow_up",
-    auto_observation_update: "auto_observation_update"
+export const collaborationExecutionScopeEnum = {
+    executable: "executable",
+    explain_only: "explain_only"
 } as const;
 
-export type CollaborationInputKindEnumKey = (typeof collaborationInputKindEnum)[keyof typeof collaborationInputKindEnum];
+export type CollaborationExecutionScopeEnumKey = (typeof collaborationExecutionScopeEnum)[keyof typeof collaborationExecutionScopeEnum];
 
 /**
- * @description Origin classification for one collaboration input turn.
+ * @description Host-enforced execution scope for a collaboration root conversation.
 */
-export type CollaborationInputKind = CollaborationInputKindEnumKey;
+export type CollaborationExecutionScope = CollaborationExecutionScopeEnumKey;
 
 /**
- * @description Optional normalized permille focus rectangle drawn by the owner.
+ * @description A user-selected input on an authenticated remote-desktop connection.\nThe host derives the owner, device, conversation and request identity.
 */
-export type DesktopAssistanceFocusRegion = {
+export type DesktopInput = {
     /**
-     * @minLength 0
-     * @type integer, int32
+     * @type string
     */
-    height: number;
+    connection_epoch: string;
     /**
-     * @minLength 0
-     * @type integer, int32
+     * @type integer, int64
     */
-    width: number;
+    control_revision: number;
     /**
-     * @minLength 0
-     * @type integer, int32
+     * @type string
     */
-    x: number;
+    controller_connection_id: string;
     /**
-     * @minLength 0
-     * @type integer, int32
+     * @description Host-enforced execution scope for a collaboration root conversation.
+     * @type string
     */
-    y: number;
-};
-
-/**
- * @description Optional collaboration metadata carried on `AiAgentAsk` when the remote-desktop\nAI Collaboration panel submits a turn into its dedicated device-bound root session.
-*/
-export type CollaborationAskContext = {
+    execution_scope: CollaborationExecutionScope;
     /**
      * @type string,null
     */
     frame_ref_id?: string | null;
     /**
-     * @description Origin classification for one collaboration input turn.
-     * @type string
-    */
-    input_kind: CollaborationInputKind;
-    /**
      * @type integer, int64
     */
     mode_revision: number;
     /**
-     * @type string
+     * @type string,null
     */
-    observation_id: string;
-    /**
-     * @type string
-    */
-    request_id: string;
-    user_focus_region?: (null | DesktopAssistanceFocusRegion);
+    utterance_id?: string | null;
 };
 
 /**
@@ -1458,12 +1438,12 @@ export type AiAgentAsk = {
      * @type string
     */
     client_timezone: string;
-    collaboration?: (null | CollaborationAskContext);
     /**
      * @description Stable client intent for multi-turn continuity. The server validates and\nsubject-namespaces it before using it as a persistence key.
      * @type string,null
     */
     conversation_id?: string | null;
+    desktop?: (null | DesktopInput);
     /**
      * @description Files streamed directly to the target device\'s session directory for this message.
      * @type array | undefined
@@ -7819,17 +7799,18 @@ export type CatalogEntry = {
     scope: string;
 };
 
-export const collaborationExecutionScopeEnum = {
-    executable: "executable",
-    explain_only: "explain_only"
+export const collaborationInputKindEnum = {
+    owner_new_request: "owner_new_request",
+    owner_follow_up: "owner_follow_up",
+    auto_observation_update: "auto_observation_update"
 } as const;
 
-export type CollaborationExecutionScopeEnumKey = (typeof collaborationExecutionScopeEnum)[keyof typeof collaborationExecutionScopeEnum];
+export type CollaborationInputKindEnumKey = (typeof collaborationInputKindEnum)[keyof typeof collaborationInputKindEnum];
 
 /**
- * @description Host-enforced execution scope for a collaboration root conversation.
+ * @description Origin classification for one collaboration input turn.
 */
-export type CollaborationExecutionScope = CollaborationExecutionScopeEnumKey;
+export type CollaborationInputKind = CollaborationInputKindEnumKey;
 
 /**
  * @description Persisted edge collection policy, read live by the remote read gate\n(`agent_adapter::remote_read`) at collection time.
@@ -9069,18 +9050,6 @@ export type DesktopAssistanceAsrRequest = {
     */
     filename?: string | null;
     /**
-     * @type string,null
-    */
-    observation_id?: string | null;
-    /**
-     * @type integer,null, int64
-    */
-    utterance_end_ms?: number | null;
-    /**
-     * @type integer,null, int64
-    */
-    utterance_start_ms?: number | null;
-    /**
      * @type string
     */
     wav_base64: string;
@@ -9244,6 +9213,74 @@ export type DesktopAssistanceUtteranceResponse = {
     utterance_id: string;
 };
 
+export const desktopControlActionEnum = {
+    status: "status",
+    set_scope: "set_scope",
+    pause: "pause",
+    resume: "resume",
+    emergency_stop: "emergency_stop"
+} as const;
+
+export type DesktopControlActionEnumKey = (typeof desktopControlActionEnum)[keyof typeof desktopControlActionEnum];
+
+export type DesktopControlAction = DesktopControlActionEnumKey;
+
+export type DesktopControlRequest = {
+    /**
+     * @type string
+    */
+    action: DesktopControlAction;
+    /**
+     * @type string
+    */
+    connection_epoch: string;
+    /**
+     * @type string
+    */
+    controller_connection_id: string;
+    /**
+     * @type string
+    */
+    conversation_id: string;
+    /**
+     * @type string
+    */
+    device_id: string;
+    /**
+     * @description Host-enforced execution scope for a collaboration root conversation.
+     * @type string
+    */
+    execution_scope: CollaborationExecutionScope;
+    /**
+     * @type integer, int64
+    */
+    expected_control_revision: number;
+    /**
+     * @type integer, int64
+    */
+    expected_mode_revision: number;
+};
+
+export type DesktopControlView = {
+    /**
+     * @type integer, int64
+    */
+    control_revision: number;
+    /**
+     * @description Host-enforced execution scope for a collaboration root conversation.
+     * @type string
+    */
+    execution_scope: CollaborationExecutionScope;
+    /**
+     * @type integer, int64
+    */
+    mode_revision: number;
+    /**
+     * @type boolean
+    */
+    paused: boolean;
+};
+
 export type DesktopPatch = {
     /**
      * @type boolean | undefined
@@ -9362,6 +9399,25 @@ export type DesktopPreferences = {
      * @type boolean
     */
     wayland_supported: boolean;
+};
+
+export type DesktopPreviewRequest = {
+    /**
+     * @type string
+    */
+    connection_epoch: string;
+    /**
+     * @type string
+    */
+    controller_connection_id: string;
+    /**
+     * @type string
+    */
+    conversation_id: string;
+    /**
+     * @type string
+    */
+    device_id: string;
 };
 
 export type DeviceCodeBatchDeleteParams = {
@@ -11336,69 +11392,6 @@ export type HostFlagsPatch = {
     x264_encoder_quality?: number | null;
 };
 
-export type InitCollaborationSessionRequest = {
-    approval_mode?: (null | AgentApprovalMode);
-    /**
-     * @type string,null
-    */
-    client_conversation_id?: string | null;
-    /**
-     * @type string,null
-    */
-    confirmed_no_review_id?: string | null;
-    /**
-     * @type string
-    */
-    connection_epoch: string;
-    /**
-     * @type string
-    */
-    controller_connection_id: string;
-    /**
-     * @type string
-    */
-    device_id: string;
-    /**
-     * @description Host-enforced execution scope for a collaboration root conversation.
-     * @type string
-    */
-    execution_scope: CollaborationExecutionScope;
-};
-
-export type InitCollaborationSessionResponse = {
-    /**
-     * @type string
-    */
-    device_id: string;
-    /**
-     * @description Host-enforced execution scope for a collaboration root conversation.
-     * @type string
-    */
-    execution_scope: CollaborationExecutionScope;
-    /**
-     * @type integer, int64
-    */
-    mode_revision: number;
-    /**
-     * @type string,null
-    */
-    observation_id?: string | null;
-    /**
-     * @type string
-    */
-    root_conversation_id: string;
-    /**
-     * @minLength 0
-     * @type integer, int64
-    */
-    source_generation: number;
-    /**
-     * @minLength 0
-     * @type integer, int64
-    */
-    start_generation: number;
-};
-
 export type InitParams = {
     /**
      * @type string,null
@@ -11714,6 +11707,14 @@ export type IssueConnectionsUpdate = {
 };
 
 export type IssueDesktopAssistanceTtsTicketRequest = {
+    /**
+     * @type string
+    */
+    connection_epoch: string;
+    /**
+     * @type string
+    */
+    controller_connection_id: string;
     /**
      * @type string
     */
@@ -15201,21 +15202,6 @@ export type RemoteSignalingLinkStatus = {
     message?: string | null;
 };
 
-export type RenewDesktopAssistanceRequest = {
-    /**
-     * @type string
-    */
-    connection_epoch: string;
-    /**
-     * @type string
-    */
-    controller_connection_id: string;
-    /**
-     * @type string
-    */
-    observation_id: string;
-};
-
 /**
  * @description RequestRemoteModel is used to request remote access.\nweb browser -> signaling server -> desk server
 */
@@ -18061,6 +18047,43 @@ export type RestResponseDesktopAssistanceUtteranceResponse = {
     success: boolean;
 };
 
+export type RestResponseDesktopControlView = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type integer, int64
+        */
+        control_revision: number;
+        /**
+         * @description Host-enforced execution scope for a collaboration root conversation.
+         * @type string
+        */
+        execution_scope: CollaborationExecutionScope;
+        /**
+         * @type integer, int64
+        */
+        mode_revision: number;
+        /**
+         * @type boolean
+        */
+        paused: boolean;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
 export type RestResponseDesktopPreferences = {
     /**
      * @type integer, int32
@@ -18632,57 +18655,6 @@ export type RestResponseHostFlags = {
         worker_heartbeat_watchdog_enabled?: (null | FlagValueBool);
         x264_encoder_gop?: (null | FlagValueU32);
         x264_encoder_quality?: (null | FlagValueU32);
-    };
-    /**
-     * @type string,null
-    */
-    message?: string | null;
-    /**
-     * @type boolean
-    */
-    success: boolean;
-};
-
-export type RestResponseInitCollaborationSessionResponse = {
-    /**
-     * @type integer, int32
-    */
-    code: number;
-    /**
-     * @type object | undefined
-    */
-    data?: {
-        /**
-         * @type string
-        */
-        device_id: string;
-        /**
-         * @description Host-enforced execution scope for a collaboration root conversation.
-         * @type string
-        */
-        execution_scope: CollaborationExecutionScope;
-        /**
-         * @type integer, int64
-        */
-        mode_revision: number;
-        /**
-         * @type string,null
-        */
-        observation_id?: string | null;
-        /**
-         * @type string
-        */
-        root_conversation_id: string;
-        /**
-         * @minLength 0
-         * @type integer, int64
-        */
-        source_generation: number;
-        /**
-         * @minLength 0
-         * @type integer, int64
-        */
-        start_generation: number;
     };
     /**
      * @type string,null
@@ -21268,34 +21240,6 @@ export type RestResponseSpeechGatewayPublic = {
     success: boolean;
 };
 
-export type RestResponseStopDesktopAssistanceResponse = {
-    /**
-     * @type integer, int32
-    */
-    code: number;
-    /**
-     * @type object | undefined
-    */
-    data?: {
-        /**
-         * @type string
-        */
-        observation_id: string;
-        /**
-         * @type string
-        */
-        status: DesktopAssistanceStatus;
-    };
-    /**
-     * @type string,null
-    */
-    message?: string | null;
-    /**
-     * @type boolean
-    */
-    success: boolean;
-};
-
 export type RestResponseString = {
     /**
      * @type integer, int32
@@ -21991,39 +21935,6 @@ export type RestResponseTurnView = {
          * @type integer, int32
         */
         relay_min_port: number;
-    };
-    /**
-     * @type string,null
-    */
-    message?: string | null;
-    /**
-     * @type boolean
-    */
-    success: boolean;
-};
-
-export type RestResponseUpdateCollaborationScopeResponse = {
-    /**
-     * @type integer, int32
-    */
-    code: number;
-    /**
-     * @type object | undefined
-    */
-    data?: {
-        /**
-         * @description Host-enforced execution scope for a collaboration root conversation.
-         * @type string
-        */
-        execution_scope: CollaborationExecutionScope;
-        /**
-         * @type integer, int64
-        */
-        mode_revision: number;
-        /**
-         * @type string
-        */
-        root_conversation_id: string;
     };
     /**
      * @type string,null
@@ -24738,61 +24649,6 @@ export type SpeechGatewayUpdate = {
     voice?: string | null;
 };
 
-export type StartDesktopAssistanceRequest = {
-    /**
-     * @type string
-    */
-    connection_epoch: string;
-    /**
-     * @type string
-    */
-    controller_connection_id: string;
-    /**
-     * @description Device identifier (`device_id` string for both Manager and OSS signal).
-     * @type string
-    */
-    device_id: string;
-    /**
-     * @minLength 0
-     * @type integer | undefined, int64
-    */
-    input_version?: number;
-    /**
-     * @type string
-    */
-    mode: DesktopAssistanceMode;
-    /**
-     * @type string
-    */
-    prompt: string;
-    /**
-     * @type string,null
-    */
-    utterance_id?: string | null;
-};
-
-export type StopDesktopAssistanceRequest = {
-    /**
-     * @type string
-    */
-    observation_id: string;
-    /**
-     * @type string,null
-    */
-    reason?: string | null;
-};
-
-export type StopDesktopAssistanceResponse = {
-    /**
-     * @type string
-    */
-    observation_id: string;
-    /**
-     * @type string
-    */
-    status: DesktopAssistanceStatus;
-};
-
 export type SubAgentPolicy = {
     /**
      * @type object
@@ -25463,47 +25319,6 @@ export type UpdateAutomationPolicy = {
      * @type integer, int32
     */
     maxAutoTurnsPerChain: number;
-};
-
-export type UpdateCollaborationScopeRequest = {
-    approval_mode?: (null | AgentApprovalMode);
-    /**
-     * @type string,null
-    */
-    confirmed_no_review_id?: string | null;
-    /**
-     * @type string
-    */
-    device_id: string;
-    /**
-     * @description Host-enforced execution scope for a collaboration root conversation.
-     * @type string
-    */
-    execution_scope: CollaborationExecutionScope;
-    /**
-     * @type integer, int64
-    */
-    expected_mode_revision: number;
-    /**
-     * @type string
-    */
-    root_conversation_id: string;
-};
-
-export type UpdateCollaborationScopeResponse = {
-    /**
-     * @description Host-enforced execution scope for a collaboration root conversation.
-     * @type string
-    */
-    execution_scope: CollaborationExecutionScope;
-    /**
-     * @type integer, int64
-    */
-    mode_revision: number;
-    /**
-     * @type string
-    */
-    root_conversation_id: string;
 };
 
 export type UpdateContextManagementRequest = {
@@ -27673,6 +27488,18 @@ export type GetDesktopAssistanceCapabilitiesQuery = {
     Errors: any;
 };
 
+export type DesktopControl200 = RestResponseDesktopControlView;
+
+export type DesktopControlMutationRequest = DesktopControlRequest;
+
+export type DesktopControlMutationResponse = DesktopControl200;
+
+export type DesktopControlMutation = {
+    Response: DesktopControl200;
+    Request: DesktopControlMutationRequest;
+    Errors: any;
+};
+
 export type SubmitDesktopAssistanceFrame200 = RestResponseSubmitDesktopAssistanceFrameResponse;
 
 export type SubmitDesktopAssistanceFrameMutationRequest = SubmitDesktopAssistanceFrameMultipartSchema;
@@ -27685,63 +27512,15 @@ export type SubmitDesktopAssistanceFrameMutation = {
     Errors: any;
 };
 
-export type RenewDesktopAssistance200 = RestResponseDesktopAssistanceSessionView;
+export type DesktopPreview200 = RestResponseDesktopAssistanceSessionView;
 
-export type RenewDesktopAssistanceMutationRequest = RenewDesktopAssistanceRequest;
+export type DesktopPreviewMutationRequest = DesktopPreviewRequest;
 
-export type RenewDesktopAssistanceMutationResponse = RenewDesktopAssistance200;
+export type DesktopPreviewMutationResponse = DesktopPreview200;
 
-export type RenewDesktopAssistanceMutation = {
-    Response: RenewDesktopAssistance200;
-    Request: RenewDesktopAssistanceMutationRequest;
-    Errors: any;
-};
-
-export type InitCollaborationSession200 = RestResponseInitCollaborationSessionResponse;
-
-export type InitCollaborationSessionMutationRequest = InitCollaborationSessionRequest;
-
-export type InitCollaborationSessionMutationResponse = InitCollaborationSession200;
-
-export type InitCollaborationSessionMutation = {
-    Response: InitCollaborationSession200;
-    Request: InitCollaborationSessionMutationRequest;
-    Errors: any;
-};
-
-export type UpdateCollaborationScope200 = RestResponseUpdateCollaborationScopeResponse;
-
-export type UpdateCollaborationScopeMutationRequest = UpdateCollaborationScopeRequest;
-
-export type UpdateCollaborationScopeMutationResponse = UpdateCollaborationScope200;
-
-export type UpdateCollaborationScopeMutation = {
-    Response: UpdateCollaborationScope200;
-    Request: UpdateCollaborationScopeMutationRequest;
-    Errors: any;
-};
-
-export type StartDesktopAssistance200 = RestResponseDesktopAssistanceSessionView;
-
-export type StartDesktopAssistanceMutationRequest = StartDesktopAssistanceRequest;
-
-export type StartDesktopAssistanceMutationResponse = StartDesktopAssistance200;
-
-export type StartDesktopAssistanceMutation = {
-    Response: StartDesktopAssistance200;
-    Request: StartDesktopAssistanceMutationRequest;
-    Errors: any;
-};
-
-export type StopDesktopAssistance200 = RestResponseStopDesktopAssistanceResponse;
-
-export type StopDesktopAssistanceMutationRequest = StopDesktopAssistanceRequest;
-
-export type StopDesktopAssistanceMutationResponse = StopDesktopAssistance200;
-
-export type StopDesktopAssistanceMutation = {
-    Response: StopDesktopAssistance200;
-    Request: StopDesktopAssistanceMutationRequest;
+export type DesktopPreviewMutation = {
+    Response: DesktopPreview200;
+    Request: DesktopPreviewMutationRequest;
     Errors: any;
 };
 

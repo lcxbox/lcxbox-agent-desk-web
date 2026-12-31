@@ -546,6 +546,11 @@ pub enum SignalingType {
     /// Device daemon → central host only: reply to [`Self::DisplayCollaborationAnnotation`].
     #[wincode(tag = 666)]
     CollaborationAnnotationDisplayed = 666,
+    /// Central host to device. Retire authorized actions through a control revision.
+    #[wincode(tag = 667)]
+    InterruptDesktopActions = 667,
+    #[wincode(tag = 668)]
+    DesktopActionsInterrupted = 668,
     /// Error
     #[wincode(tag = -1)]
     Error = -1,

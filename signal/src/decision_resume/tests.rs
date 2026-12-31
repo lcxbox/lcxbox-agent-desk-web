@@ -216,6 +216,19 @@ async fn paused_question(db: &DatabaseConnection, conversation: &str, wait_id: &
     session.begin_focus_epoch(1, Vec::<String>::new()).unwrap();
     session.input_revision = 1;
     session.current_turn_id = Some("question-turn".into());
+    if conversation == "desktop-question" {
+        use desk_agent_protocol::desktop_assistance::{CollaborationExecutionScope, DesktopInput};
+        session.desktop = Some(DesktopInput {
+            controller_connection_id: "controller".into(),
+            connection_epoch: "epoch".into(),
+            execution_scope: CollaborationExecutionScope::ExplainOnly,
+            mode_revision: 3,
+            control_revision: 2,
+            frame_ref_id: Some("consumed-frame".into()),
+            utterance_id: None,
+        });
+        session.record_step(Default::default());
+    }
     let call = ToolCall {
         id: format!("{wait_id}-call"),
         name: desk_agent_protocol::tool_names::ASK_USER.into(),
@@ -270,6 +283,70 @@ async fn paused_question(db: &DatabaseConnection, conversation: &str, wait_id: &
     desk_agent_data_store::owner_question::publish_on(db, &session)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn desktop_question_settlement_preserves_origin_without_requiring_a_frame_or_legacy_lease() {
+    let db = crate::config::test_support::Database::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    crate::db::initialize_schema(&db).await.unwrap();
+    paused_question(&db, "desktop-question", "question-id").await;
+    let answer = OwnerQuestionAction::Answer {
+        answers: vec![
+            OwnerAnswer::Text {
+                value: "first".into(),
+            },
+            OwnerAnswer::Choice {
+                value: "staging".into(),
+            },
+            OwnerAnswer::Text {
+                value: "last".into(),
+            },
+        ],
+        secret_inputs: vec![],
+    };
+    for _ in 0..2 {
+        assert_eq!(
+            settle_answer(
+                &db,
+                "1",
+                "desktop-question",
+                "question-id",
+                Some(("submit", &answer)),
+                &[]
+            )
+            .await
+            .unwrap(),
+            "answered"
+        );
+    }
+    let rows = agent_decision_resume::Entity::find()
+        .all(&db)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].state, decision_resume::PENDING);
+    let row = agent_session::Entity::find()
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut saved = PersistedAgentSession::decode_json(&row.state_json).unwrap();
+    assert!(owner_question::collaboration_pause(&saved).is_none());
+    assert_eq!(
+        saved
+            .conversation
+            .iter()
+            .filter(|m| m.tool_call_id.as_deref() == Some("question-id-call"))
+            .count(),
+        1
+    );
+    owner_question::claim_resume(&mut saved);
+    let desktop = saved.desktop.unwrap();
+    assert_eq!(desktop.connection_epoch, "epoch");
+    assert_eq!(desktop.control_revision, 2);
+    assert!(desktop.frame_ref_id.is_none());
 }
 
 #[tokio::test]

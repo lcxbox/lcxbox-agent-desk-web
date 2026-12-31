@@ -1,3 +1,4 @@
+import { SIGNALING_TYPE_CODE_ASK_AI_AGENT } from './constants';
 import { renderHook, act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useDeskSignaling } from "./use-desk-signaling";
@@ -166,6 +167,21 @@ describe("useDeskSignaling.sendTracked / cancelQueued", () => {
 
     afterEach(() => {
         (globalThis as any).WebSocket = originalWebSocket;
+    });
+
+    it("never queues a desktop input on a future remote connection", () => {
+        const { result } = renderHook(() => useDeskSignaling());
+        expect(() => result.current.sendMessage(SIGNALING_TYPE_CODE_ASK_AI_AGENT, {
+            desktop: { connection_epoch: "previous" },
+        })).toThrow("Desktop connection unavailable");
+        const ws = ControllableWebSocket.instances[0];
+        act(() => ws.triggerOpen());
+        expect(ws.sent).toEqual([]);
+    });
+
+    it("does not dial when the embedded workspace uses the remote socket", () => {
+        renderHook(() => useDeskSignaling({ enabled: false }));
+        expect(ControllableWebSocket.instances).toHaveLength(0);
     });
 
     /**

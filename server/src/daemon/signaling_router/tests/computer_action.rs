@@ -1,6 +1,178 @@
 //! The same central action routing is used by OSS and Manager.
 use super::*;
 use desk_agent_protocol::computer_use::*;
+use desk_agent_protocol::desktop_assistance::DesktopActionBinding;
+
+fn desktop_binding() -> DesktopActionBinding {
+    DesktopActionBinding {
+        controller_connection_id: "conn-1".into(),
+        connection_epoch: TEST_CONNECTION_EPOCH.into(),
+        conversation_id: "chat".into(),
+        control_revision: 1,
+        mode_revision: 0,
+    }
+}
+
+#[tokio::test]
+async fn desktop_dispatch_requires_live_owner_pc_from_same_upstream_without_requiring_video() {
+    use super::super::edge_exec::desktop_source_current;
+    use crate::daemon::manager_credential_scope::CredentialFingerprint;
+    use crate::daemon::pc_manager::{Admission, AdmissionOrigin};
+    let (mut ctx, _socket) = make_ctx_with_rx().await;
+    let binding = desktop_binding();
+    ctx.file_recovery_authority = Some("test-center".into());
+    seed_test_desktop_pc(&ctx, "conn-1").await;
+    for origin in [
+        AdmissionOrigin::Local,
+        AdmissionOrigin::RemoteSignal,
+        AdmissionOrigin::Manager(CredentialFingerprint::from_token("test")),
+    ] {
+        ctx.admission_origin = origin.clone();
+        ctx.pc_registry
+            .record_admission_with_origin("conn-1", Admission::OwnerFull, origin)
+            .await;
+        assert!(desktop_source_current(&ctx, &binding, false).await);
+        assert!(!desktop_source_current(&ctx, &binding, true).await);
+        let stale = DesktopActionBinding {
+            connection_epoch: "old".into(),
+            ..binding.clone()
+        };
+        assert!(!desktop_source_current(&ctx, &stale, false).await);
+    }
+    ctx.admission_origin = AdmissionOrigin::Local;
+    assert!(!desktop_source_current(&ctx, &binding, false).await);
+    ctx.pc_registry
+        .record_admission("conn-1", Admission::Capped(Default::default()))
+        .await;
+    assert!(!desktop_source_current(&ctx, &binding, false).await);
+    ctx.pc_registry
+        .record_admission("conn-1", Admission::OwnerFull)
+        .await;
+    let pc = ctx.pc_registry.get("conn-1").await.unwrap();
+    let state = pc.read().await.signaling_state.clone();
+    state.write().await.purpose = RemoteSessionPurpose::FileManager;
+    assert!(!desktop_source_current(&ctx, &binding, false).await);
+    state.write().await.purpose = RemoteSessionPurpose::RemoteDesktop;
+    ctx.file_recovery_authority = Some("foreign-center".into());
+    assert!(!desktop_source_current(&ctx, &binding, false).await);
+    ctx.file_recovery_authority = Some("test-center".into());
+    assert!(desktop_source_current(&ctx, &binding, false).await);
+    assert!(ctx.upstreams.end("conn-1", "test-center"));
+    assert!(!desktop_source_current(&ctx, &binding, false).await);
+}
+
+#[tokio::test]
+async fn desktop_dispatch_pins_the_agent_worker_even_with_other_ready_sessions() {
+    use desk_ipc_protocol::message::{ComputerActionPlanPayload, DesktopTarget, WorkerKey};
+    let (ctx, _output) = make_ctx_with_rx().await;
+    let manager = &ctx.worker_mgr;
+    manager.enable_session_targeting_for_test();
+    let mut candidate = super::routing::agent_candidate("chosen", 1);
+    let key = WorkerKey {
+        session: candidate.session.clone(),
+        desktop: DesktopTarget::LinuxSession,
+    };
+    manager.session_targets().upsert(candidate.clone());
+    manager
+        .session_targets()
+        .upsert(super::routing::agent_candidate("other", 2));
+    manager
+        .bind_connection_target("conn-1", &candidate.session)
+        .unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.install_resident_for_test(key, tx).await;
+    let action = |desktop| {
+        let mut plan = plan();
+        plan.turn_scope = Some(ComputerActionTurnScope {
+            desktop,
+            conversation_id: "chat".into(),
+            turn_id: "turn".into(),
+            input_revision: 1,
+            lease_token: 1,
+        });
+        ServiceToWorker::ComputerActionPlan(ComputerActionPlanPayload {
+            request_id: "test".into(),
+            connection_id: None,
+            plan,
+            file_recovery: None,
+            turn_authority: Some("test-center".into()),
+            ui_readback: crate::model::settings::DEFAULT_UI_READBACK,
+        })
+    };
+    assert!(manager.send_to_central_worker(action(None)).await.is_err());
+    manager
+        .send_to_central_worker(action(Some(desktop_binding())))
+        .await
+        .unwrap();
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        ServiceToWorker::ComputerActionPlan(_)
+    ));
+    candidate.agent_ready = false;
+    manager.session_targets().upsert(candidate);
+    assert!(
+        manager
+            .send_to_central_worker(action(Some(desktop_binding())))
+            .await
+            .is_err()
+    );
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn desktop_dispatch_after_pc_close_rejects_commands_and_ui_without_worker_handoff() {
+    let (mut ctx, mut output) = make_ctx_with_rx().await;
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    ctx.worker_mgr.install_active_for_test(sender).await;
+    ctx.file_recovery_authority = Some("test-center".into());
+    ctx.pc_registry
+        .record_admission("conn-1", crate::daemon::pc_manager::Admission::OwnerFull)
+        .await;
+    seed_test_desktop_pc(&ctx, "conn-1").await;
+    ctx.pc_registry.remove("conn-1").await.unwrap();
+    let mut action = plan();
+    action.turn_scope = Some(ComputerActionTurnScope {
+        desktop: Some(desktop_binding()),
+        conversation_id: "chat".into(),
+        turn_id: "turn".into(),
+        input_revision: 1,
+        lease_token: 1,
+    });
+    let mut stamp = dispatch_stamp(&action);
+    stamp.session_id = Some("chat".into());
+    ctx.inbound_authz = Some(stamp);
+    handle_computer_action_inbound(&ctx, &dispatch(&action))
+        .await
+        .unwrap();
+    let denied: ComputerActionCompleted = read_response(&mut output).get_data().unwrap();
+    assert_eq!(
+        denied.result,
+        ComputerActionResultClass::DefinitelyNotStarted
+    );
+    assert!(denied.message.unwrap().contains("original desktop session"));
+
+    ctx.exec_supported = true;
+    ctx.settings.write().await.ai_policy.exec_enabled = true;
+    ctx.inbound_authz = Some(super::exec_confirm::owner_authz_block());
+    let template = super::exec_edge::operator_template();
+    ctx.command_templates.replace(
+        vec![template.clone()],
+        desk_agent_protocol::command_template::COMMAND_TEMPLATE_SYNC_EPOCH,
+        Some(1),
+    );
+    let mut command = super::exec_edge::operator_plan(&template, "exec");
+    command.desktop = Some(desktop_binding());
+    handle_edge_exec_request_inbound(&ctx, &super::exec_edge::edge_exec_model("exec", &command))
+        .await
+        .unwrap();
+    let reply = super::exec_edge::read_edge_result(&mut output);
+    assert!(
+        matches!(reply.disposition, EdgeExecDisposition::DispatchFailedBeforeWorker { error }
+        if error.message.contains("original desktop session"))
+    );
+    assert!(ctx.edge_exec_pending.lock().unwrap().is_empty());
+    assert!(receiver.try_recv().is_err());
+}
 
 fn plan() -> SealedComputerActionPlan {
     use desk_agent_protocol::browser_control::*;
@@ -212,6 +384,7 @@ async fn central_computer_action_dispatches_without_peer_and_rejects_missing_wor
     // A claimed turn must match the centrally authenticated conversation.
     let mut scoped = plan.clone();
     scoped.turn_scope = Some(ComputerActionTurnScope {
+        desktop: None,
         conversation_id: "conversation".into(),
         turn_id: "turn".into(),
         input_revision: 2,
@@ -521,6 +694,7 @@ async fn turn_status_reaches_only_original_worker_even_while_remote_access_is_lo
         query: ComputerActionTurnQuery {
             actor_id: "7".into(),
             scope: ComputerActionTurnScope {
+                desktop: None,
                 conversation_id: "conversation".into(),
                 turn_id: "turn".into(),
                 input_revision: 1,
@@ -630,4 +804,132 @@ async fn queued_ui_readback_uses_only_the_local_snapshot_taken_at_dispatch() {
         assert_eq!(payload.ui_readback, expected);
         assert_eq!(payload.plan.actions, plan.actions);
     }
+}
+
+#[tokio::test]
+async fn desktop_interrupt_rejects_late_plans_after_worker_replacement() {
+    use desk_agent_protocol::desktop_assistance::InterruptDesktopActionsPayload;
+    use desk_ipc_protocol::message::{
+        ComputerActionPlanPayload, ExecPlanPayload, ServiceToWorker, UiReadbackTuning,
+    };
+    let (ctx, _output) = make_ctx_with_rx().await;
+    let manager = &ctx.worker_mgr;
+    let (tx, mut original) = tokio::sync::mpsc::unbounded_channel();
+    let incarnation = manager.install_active_for_test(tx).await;
+    let binding = DesktopActionBinding {
+        controller_connection_id: "ctrl".into(),
+        connection_epoch: "e".into(),
+        conversation_id: "chat".into(),
+        mode_revision: 7,
+        control_revision: 8,
+    };
+    let interrupt = InterruptDesktopActionsPayload {
+        scope_only: false,
+        binding: crate::desktop_interrupt::scoped("manager", &binding),
+    };
+    let target = manager.exec_worker_target_for_session(None).await.unwrap();
+    let sender = manager.exec_target_sender(&target).await.unwrap();
+    let command = |desktop| {
+        let mut plan =
+            super::exec_edge::operator_plan(&super::exec_edge::operator_template(), "exec");
+        plan.desktop = desktop;
+        ServiceToWorker::ExecPlan(ExecPlanPayload {
+            desktop_authority: Some("manager".into()),
+            request_id: "exec".into(),
+            connection_id: None,
+            plan,
+            audit_source_request_id: None,
+            file_recovery: None,
+            secrets: Default::default(),
+        })
+    };
+    let action = |desktop| {
+        let mut plan = plan();
+        plan.turn_scope = Some(ComputerActionTurnScope {
+            desktop,
+            conversation_id: "chat".into(),
+            turn_id: "turn".into(),
+            input_revision: 1,
+            lease_token: 1,
+        });
+        ServiceToWorker::ComputerActionPlan(ComputerActionPlanPayload {
+            request_id: "action".into(),
+            connection_id: None,
+            plan,
+            file_recovery: None,
+            turn_authority: Some("manager".into()),
+            ui_readback: UiReadbackTuning {
+                initial_delay_ms: 0,
+                retries: 0,
+                batch_budget_ms: 50,
+            },
+        })
+    };
+    let receive = async {
+        let Some(ServiceToWorker::InterruptDesktopActions {
+            request_id,
+            interrupt: actual,
+        }) = original.recv().await
+        else {
+            panic!("missing interrupt")
+        };
+        assert_eq!(
+            actual.binding,
+            crate::desktop_interrupt::scoped("manager", &binding)
+        );
+        manager.complete_desktop_interrupt(incarnation, "stale", false);
+        manager.complete_desktop_interrupt(
+            crate::daemon::worker_manager::WorkerIncarnation::for_test(999),
+            &request_id,
+            false,
+        );
+        manager.complete_desktop_interrupt(incarnation, &request_id, true);
+    };
+    let (ok, ()) = tokio::join!(manager.interrupt_desktop_actions(interrupt), receive);
+    assert!(ok);
+    assert!(sender.send(command(Some(binding.clone()))).is_err());
+    let (tx, mut replacement) = tokio::sync::mpsc::unbounded_channel();
+    manager.install_active_for_test(tx).await;
+    let target = manager.exec_worker_target_for_session(None).await.unwrap();
+    assert!(
+        manager
+            .send_to_exec_target(&target, command(Some(binding.clone())))
+            .await
+            .is_err()
+    );
+    assert!(
+        manager
+            .send_to_central_worker(action(Some(binding.clone())))
+            .await
+            .is_err()
+    );
+    assert!(replacement.try_recv().is_err());
+    let mut other = action(Some(binding.clone()));
+    if let ServiceToWorker::ComputerActionPlan(payload) = &mut other {
+        payload.turn_authority = Some("local-signal".into());
+    }
+    manager.send_to_central_worker(other).await.unwrap();
+    assert!(matches!(
+        replacement.try_recv().unwrap(),
+        ServiceToWorker::ComputerActionPlan(_)
+    ));
+    manager
+        .send_to_exec_target(&target, command(None))
+        .await
+        .unwrap();
+    assert!(matches!(
+        replacement.try_recv().unwrap(),
+        ServiceToWorker::ExecPlan(_)
+    ));
+    manager
+        .send_to_central_worker(action(Some(DesktopActionBinding {
+            control_revision: 9,
+            ..binding
+        })))
+        .await
+        .unwrap();
+    assert!(matches!(
+        replacement.try_recv().unwrap(),
+        ServiceToWorker::ComputerActionPlan(_)
+    ));
 }

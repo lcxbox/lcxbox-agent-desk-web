@@ -250,14 +250,17 @@ impl SignalAgentSessionStore {
                 "permission-decision",
                 &format!("{}:{}:{}", session.conversation_id, event_seq, request_id),
             );
-            if session.is_collaboration_root()
-                && session
-                    .collaboration_execution_scope()
-                    .is_some_and(|scope| {
-                        !desk_diagnose_core::collaboration_scope::allows_permission_candidates(
-                            scope,
-                        )
-                    })
+            if session.desktop.as_ref().is_some_and(|d| {
+                !crate::desktop_assistance::global_desktop_assistance()
+                    .valid_action(&session.device_id, &d.binding(&session.conversation_id))
+            }) {
+                return Err(internal("desktop permission origin changed"));
+            }
+            if session
+                .collaboration_execution_scope()
+                .is_some_and(|scope| {
+                    !desk_diagnose_core::collaboration_scope::allows_permission_candidates(scope)
+                })
             {
                 txn.rollback().await.ok();
                 return Err(internal(

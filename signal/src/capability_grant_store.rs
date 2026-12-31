@@ -3099,6 +3099,7 @@ mod tests {
             command_completion: Some(completion.clone()),
             schema_version: 1,
             turn_fence: desk_diagnose_core::action_turn_fence::AgentTurnFence {
+                desktop: None,
                 schema_version: 1,
                 control_revision: 1,
                 conversation_id: "run-1".into(),

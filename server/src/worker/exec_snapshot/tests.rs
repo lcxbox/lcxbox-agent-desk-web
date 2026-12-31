@@ -109,6 +109,7 @@ impl Fixture {
     fn plan(&self, script: &str, timeout_ms: u32) -> ExecPlan {
         let cwd = self.work.path().to_str().unwrap().to_owned();
         ExecPlan {
+            desktop: None,
             exec_request_id: desk_agent_protocol::exec::ExecRequestId("exec".into()),
             execution_generation: format!("gen-{}", uuid::Uuid::new_v4()),
             program: "sh".into(),
