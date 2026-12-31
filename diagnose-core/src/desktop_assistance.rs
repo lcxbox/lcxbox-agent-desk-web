@@ -12,6 +12,26 @@ use desk_agent_protocol::desktop_assistance::{
 };
 use serde::{Deserialize, Serialize};
 
+/// Short-lived identity of the admitted turn that can publish an owner question.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct CollaborationTurnOrigin {
+    pub binding: desk_agent_protocol::desktop_assistance::CollaborationBinding,
+    pub execution_scope: desk_agent_protocol::desktop_assistance::CollaborationExecutionScope,
+    pub input_kind: desk_agent_protocol::desktop_assistance::CollaborationInputKind,
+}
+
+impl CollaborationTurnOrigin {
+    pub fn matches_session(&self, session: &crate::session::PersistedAgentSession) -> bool {
+        self.binding.owner_user_id == session.actor_id
+            && self.binding.device_id == session.device_id
+            && self.binding.root_conversation_id == session.conversation_id
+            && session.collaboration_root.as_ref().is_some_and(|root| {
+                root.mode_revision == self.binding.mode_revision
+                    && root.execution_scope == self.execution_scope
+            })
+    }
+}
+
 pub const DEFAULT_OBSERVE_PROMPT: &str = "概述当前画面，有重要变化时告诉我";
 
 /// System framing attached to every desktop-assistance vision request.

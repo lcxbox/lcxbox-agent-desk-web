@@ -35,9 +35,10 @@ use desk_agent_protocol::desktop_observation::{
     DesktopObservationVerifyPayload, DisplayCollaborationAnnotationPayload,
 };
 use desk_diagnose_core::desktop_assistance::{
-    DEFAULT_PLAYBACK_OVERLAP_MARGIN_MS, FrameAdmissionCheck, PlaybackInterval, SpeakableSentence,
-    StreamingProseFilter, UtteranceAutoSubmitAssessment, ValidatedJpegFrame,
-    assess_utterance_auto_submit, can_submit_frame, next_status_after_frame, validate_prompt,
+    CollaborationTurnOrigin, DEFAULT_PLAYBACK_OVERLAP_MARGIN_MS, FrameAdmissionCheck,
+    PlaybackInterval, SpeakableSentence, StreamingProseFilter, UtteranceAutoSubmitAssessment,
+    ValidatedJpegFrame, assess_utterance_auto_submit, can_submit_frame, next_status_after_frame,
+    validate_prompt,
 };
 use desk_signal_facade::model::auth_context::AuthKind;
 use desk_signal_facade::model::connection::{ConnectionState, SharedConnectionMap};
@@ -404,6 +405,7 @@ fn prune_state(state: &mut State, now: i64) {
 
 #[derive(Default)]
 struct State {
+    origins: HashMap<(String, String), (CollaborationTurnOrigin, u64)>,
     observations: HashMap<String, ActiveObservation>,
     collaboration_sessions: HashMap<String, LiveCollaborationSession>,
     ephemeral_frames: EphemeralFrameStore,
@@ -669,6 +671,86 @@ impl OssDesktopAssistanceService {
             ask.client_message_id.clone(),
             self.delivery_control,
             obs_input_version,
+        )))
+    }
+
+    pub(crate) fn remember_turn(&self, turn: &str, g: &CollaborationTurnGuard) {
+        let mut state = self.state.lock().unwrap();
+        let State {
+            origins,
+            observations,
+            ..
+        } = &mut *state;
+        let now = now_unix_ms();
+        origins.retain(|_, (o, _)| {
+            observations
+                .get(&o.binding.observation_id)
+                .is_some_and(|obs| {
+                    now < obs.expires_at_unix_ms && now < obs.lease_expires_at_unix_ms
+                })
+        });
+        origins
+            .entry((g.binding.root_conversation_id.clone(), turn.to_owned()))
+            .or_insert_with(|| {
+                (
+                    CollaborationTurnOrigin {
+                        binding: g.binding.clone(),
+                        execution_scope: g.execution_scope,
+                        input_kind: g.ctx.input_kind,
+                    },
+                    g.input_version,
+                )
+            });
+    }
+
+    pub(crate) fn resume_question(
+        &self,
+        session: &desk_diagnose_core::session::PersistedAgentSession,
+        turn: &str,
+        request: &str,
+    ) -> Option<Arc<CollaborationTurnGuard>> {
+        let (origin, version) = self
+            .state
+            .lock()
+            .unwrap()
+            .origins
+            .get(&(session.conversation_id.clone(), turn.to_owned()))
+            .cloned()?;
+        if !origin.matches_session(session)
+            || self
+                .require_live_binding(&session.conversation_id)
+                .ok()?
+                .execution_scope
+                != origin.execution_scope
+        {
+            return None;
+        }
+        let mut binding = origin.binding;
+        binding.request_id = request.into();
+        self.verify_checkpoint(
+            CollaborationBindingCheckpoint::ApprovalResume,
+            &binding,
+            request,
+            None,
+        )
+        .ok()?;
+        let ctx = desk_agent_protocol::desktop_assistance::CollaborationAskContext {
+            observation_id: binding.observation_id.clone(),
+            request_id: request.into(),
+            input_kind: origin.input_kind,
+            mode_revision: binding.mode_revision,
+            frame_ref_id: None,
+            user_focus_region: None,
+        };
+        Some(Arc::new(CollaborationTurnGuard::new(
+            ctx,
+            binding,
+            origin.execution_scope,
+            None,
+            None,
+            request.into(),
+            self.delivery_control,
+            version,
         )))
     }
 

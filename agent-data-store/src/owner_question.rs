@@ -1,5 +1,7 @@
 //! Indexed deadlines and first-writer-wins settlement inside a host transaction.
 
+pub mod collaboration;
+
 use crate::{
     decision_resume,
     entity::agent_owner_question as wait,

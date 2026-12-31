@@ -202,6 +202,16 @@ async fn paused_question(db: &DatabaseConnection, conversation: &str, wait_id: &
         },
         "2026-12-01T00:00:00Z",
     );
+    if conversation == "collaboration" {
+        session.collaboration_root = Some(desk_diagnose_core::session::CollaborationRootMeta {
+            device_id: "host".into(),
+            execution_scope:
+                desk_agent_protocol::desktop_assistance::CollaborationExecutionScope::ExplainOnly,
+            mode_revision: 1,
+            start_generation: 1,
+            confirmed_no_review_id: None,
+        });
+    }
     session.adopt_client_metadata(Some("client-question"), AgentSessionSurface::AiAgent);
     session.begin_focus_epoch(1, Vec::<String>::new()).unwrap();
     session.input_revision = 1;
@@ -498,5 +508,132 @@ async fn a_lost_question_resume_is_requeued_beside_a_running_service() {
         assert_eq!(saved.decision_pause.is_some(), requeued);
         assert_eq!(saved.turn_state.is_active(), !requeued);
         assert_eq!(saved.execution_state, session.execution_state);
+    }
+}
+
+#[tokio::test]
+async fn expired_collaboration_question_closes_once_and_legacy_inputs_cannot_borrow_an_answer() {
+    use desk_agent_data_store::owner_question::collaboration::{expire_on, replace_on};
+    use desk_agent_protocol::desktop_assistance::CollaborationInputKind::*;
+    use desk_diagnose_core::agent_loop::{LoopOutcome, committed_input_outcome};
+    let db = crate::config::test_support::Database::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    crate::db::initialize_schema(&db).await.unwrap();
+    paused_question(&db, "collaboration", "wait").await;
+    let read = || async {
+        let row = agent_session::Entity::find()
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        PersistedAgentSession::decode_json(&row.state_json).unwrap()
+    };
+    let mut open = read().await;
+    for kind in [AutoObservationUpdate, OwnerFollowUp] {
+        assert!(replace_on(&db, &mut open, Some(kind), 2).await.is_err());
+        assert_eq!(open.input_revision, 1);
+    }
+    let answer = OwnerQuestionAction::Answer {
+        answers: vec![
+            OwnerAnswer::Text { value: "a".into() },
+            OwnerAnswer::Choice {
+                value: "staging".into(),
+            },
+            OwnerAnswer::Text { value: "b".into() },
+        ],
+        secret_inputs: vec![],
+    };
+    assert_eq!(
+        settle_question(&db, "1", "collaboration", "wait", Some(("submit", &answer)))
+            .await
+            .unwrap(),
+        "answered"
+    );
+    let record = agent_decision_resume::Entity::find()
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut closed = read().await;
+    assert!(
+        replace_on(&db, &mut closed, Some(AutoObservationUpdate), 3)
+            .await
+            .is_err()
+    );
+    let txn = crate::db::begin_write(&db, agent_session::Entity)
+        .await
+        .unwrap();
+    replace_on(&txn, &mut closed, Some(OwnerFollowUp), 4)
+        .await
+        .unwrap();
+    assert!(closed.decision_pause.is_none());
+    txn.rollback().await.unwrap();
+    let host = crate::schedule_store::SignalScheduleHost;
+    let mut legacy = read().await;
+    let pause = legacy.decision_pause.as_ref().unwrap();
+    let mut after_permission = legacy.clone();
+    after_permission.conversation.insert(
+        0,
+        ChatMessage::text(
+            "owner",
+            desk_diagnose_core::chat::ChatRole::User,
+            "original",
+        )
+        .with_turn_id("admitted-turn"),
+    );
+    assert_eq!(
+        owner_question::collaboration_origin_turn(&after_permission, pause),
+        "admitted-turn"
+    );
+    let txn = crate::db::begin_write(&db, agent_session::Entity)
+        .await
+        .unwrap();
+    assert!(expire_on(&host, &txn, &record, 5).await.unwrap());
+    txn.commit().await.unwrap();
+    let settled = read().await;
+    assert!(settled.decision_pause.is_none() && settled.owner_question.is_none());
+    assert_eq!(
+        settled.terminal_error.as_ref().unwrap().error_code,
+        Some(137)
+    );
+    assert_eq!(
+        settled
+            .conversation
+            .iter()
+            .filter(|m| m.message_id == "question-result-wait")
+            .count(),
+        1
+    );
+    let txn = crate::db::begin_write(&db, agent_session::Entity)
+        .await
+        .unwrap();
+    assert!(!expire_on(&host, &txn, &record, 6).await.unwrap());
+    txn.commit().await.unwrap();
+    assert_eq!(settled.version, read().await.version);
+    legacy.input_revision = 3;
+    legacy.begin_focus_epoch(3, Vec::<String>::new()).unwrap();
+    legacy.handled_input_seq = 1;
+    legacy.latest_input_seq = 3;
+    for id in ["two", "three"] {
+        legacy.conversation.push(ChatMessage::text(
+            id,
+            desk_diagnose_core::chat::ChatRole::User,
+            "stale",
+        ));
+    }
+    replace_on(&db, &mut legacy, Some(OwnerNewRequest), 7)
+        .await
+        .unwrap();
+    legacy.conversation.push(
+        ChatMessage::text("four", desk_diagnose_core::chat::ChatRole::User, "fresh")
+            .with_turn_id("new"),
+    );
+    let restored =
+        PersistedAgentSession::decode_json(&legacy.encode_json_for_storage().unwrap()).unwrap();
+    for (id, revision) in [("two", 2), ("three", 3)] {
+        assert!(
+            matches!(committed_input_outcome(&restored,id),Some(LoopOutcome::Superseded{previous_input_revision,current_input_revision:4}) if previous_input_revision==revision)
+        );
     }
 }

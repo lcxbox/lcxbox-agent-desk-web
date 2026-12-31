@@ -1161,6 +1161,9 @@ fn project_with_visibility_opts(
         cloned.tools.clear();
         cloned
     };
+    request
+        .messages
+        .retain(|m| m.superseded_collaboration().is_none());
     let locators = if request.result_locators.is_empty() {
         crate::result_model_ids::locators(&request.messages)
     } else {

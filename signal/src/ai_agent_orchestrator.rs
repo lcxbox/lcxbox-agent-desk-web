@@ -1175,6 +1175,7 @@ pub async fn resume_after_decision(
     kind: desk_diagnose_core::proposal_review::DecisionKind,
     decided_request_id: String,
     input_revision: u64,
+    collaboration: Option<std::sync::Arc<crate::desktop_assistance::CollaborationTurnGuard>>,
     ask: AiAgentAsk,
 ) {
     run_turn_inner_with_queue(
@@ -1193,6 +1194,7 @@ pub async fn resume_after_decision(
             decision: Some(DecisionResume {
                 kind,
                 request_id: decided_request_id,
+                collaboration,
                 input_revision,
             }),
         }),
@@ -1287,6 +1289,7 @@ struct PermissionResume {
 /// The decided request a paused conversation resumes after.
 #[derive(Clone)]
 struct DecisionResume {
+    collaboration: Option<std::sync::Arc<crate::desktop_assistance::CollaborationTurnGuard>>,
     kind: desk_diagnose_core::proposal_review::DecisionKind,
     request_id: String,
     input_revision: u64,
@@ -1764,7 +1767,10 @@ async fn prepare_composed_turn(
                 }
             }
         } else {
-            None
+            resume_conversation_id
+                .as_ref()
+                .and_then(|r| r.decision.as_ref())
+                .and_then(|d| d.collaboration.clone())
         };
     // A first queued activation withholds every frame until native admission.
     let (browser_connection_id, admitted_browser) = match owner_queue
@@ -2739,6 +2745,10 @@ async fn prepare_composed_turn(
                                     },
                                 )
                         });
+                    if let Some(guard) = collab_guard.as_ref() {
+                        crate::desktop_assistance::global_desktop_assistance()
+                            .remember_turn(&turn_id, guard);
+                    }
                     let export_source = if resume_conversation_id.is_some()
                         || scheduled.is_some()
                         || goal_resume.is_some()
@@ -3759,6 +3769,7 @@ async fn prepare_composed_turn(
                 let connections = connections.clone();
                 let session_id = conversation_id.clone();
                 let resumed_turn_id = turn_id.clone();
+                let delivery_guard = collab_guard.clone();
                 let is_collab =
                     crate::desktop_assistance::is_reserved_collaboration_key(&session_id);
                 let task = actix_web::rt::spawn(async move {
@@ -3779,6 +3790,17 @@ async fn prepare_composed_turn(
                         event
                             .main_request_session_id
                             .get_or_insert_with(|| session_id.clone());
+                        if let Some(guard)=delivery_guard.as_ref()
+                            && let Err(error)=crate::desktop_assistance::global_desktop_assistance().verify_checkpoint(
+                                desk_agent_protocol::desktop_assistance::CollaborationBindingCheckpoint::FinalDelivery,
+                                &guard.binding,&guard.ctx.request_id,None)
+                        {
+                            event=AgentEvent::error(&event.request_id,event.seq,error.into_agent_error());
+                            event.main_request_id=Some(parent_request.clone());
+                            event.main_request_session_id=Some(session_id.clone());
+                            stream_progress(actor_user_id,connections.as_ref(),&browser,&event).await;
+                            break;
+                        }
                         if is_collab
                             && !crate::desktop_assistance::apply_streaming_prose_filter(
                                 &mut event,
@@ -3969,7 +3991,8 @@ async fn prepare_composed_turn(
             device_upload_inputs: ask.device_uploads,
             verified_device_uploads,
         });
-        let event_store = crate::agent_run_event_store::SignalAgentRunEventStore::new(db.clone());
+        let event_store = crate::agent_run_event_store::SignalAgentRunEventStore::new(db.clone())
+            .with_collaboration_input(collab_guard.as_ref().map(|g|g.ctx.input_kind));
         if let Some(guard) = collab_guard.as_ref()
             && let Err(err) = crate::desktop_assistance::global_desktop_assistance()
                 .verify_checkpoint(

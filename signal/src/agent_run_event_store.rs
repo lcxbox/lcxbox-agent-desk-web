@@ -84,12 +84,24 @@ pub struct UserFollowupAck {
 
 #[derive(Clone)]
 pub struct SignalAgentRunEventStore {
+    collaboration_input: Option<desk_agent_protocol::desktop_assistance::CollaborationInputKind>,
     db: DatabaseConnection,
 }
 
 impl SignalAgentRunEventStore {
     pub fn new(db: DatabaseConnection) -> Self {
-        Self { db }
+        Self {
+            db,
+            collaboration_input: None,
+        }
+    }
+
+    pub(crate) fn with_collaboration_input(
+        mut self,
+        input: Option<desk_agent_protocol::desktop_assistance::CollaborationInputKind>,
+    ) -> Self {
+        self.collaboration_input = input;
+        self
     }
 
     /// Append the user message and its ledger event in one SQLite transaction.
@@ -529,6 +541,15 @@ impl SignalAgentRunEventStore {
                 session.steering = None;
                 session.adjustment_budget_group_id = None;
             }
+            desk_diagnose_core::future::send_phase(|| {
+                desk_agent_data_store::owner_question::collaboration::replace_on(
+                    &txn,
+                    &mut session,
+                    self.collaboration_input,
+                    jiff::Timestamp::now().as_millisecond(),
+                )
+            })
+            .await?;
             let prior_task_retrieval =
                 desk_diagnose_core::ai_agent::data_access::task_retrieval_snapshot(&session);
             desk_diagnose_core::future::send_phase(|| {
@@ -1851,7 +1872,10 @@ fn ack_from_existing(
         input_seq,
         input_revision: to_u64("input_revision", row.input_revision)?,
         newly_appended: false,
-        already_handled: session.handled_input_seq >= input_seq,
+        already_handled: session.handled_input_seq >= input_seq
+            || session.conversation.iter().any(|m| {
+                m.message_id == params.message.message_id && m.superseded_collaboration().is_some()
+            }),
         main_request_id: None,
     })
 }
@@ -4658,6 +4682,40 @@ pub(crate) mod tests {
         assert_eq!(
             questions,
             [Some("First request".into()), Some("Second request".into())]
+        );
+    }
+
+    #[tokio::test]
+    async fn collaboration_replay_validates_the_original_input_before_reporting_supersession() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = file_db(&dir.path().join("replay.db")).await;
+        let store = SignalAgentRunEventStore::new(db.clone());
+        let input = params("event-1", "message-1", "first");
+        let receipt = store.append_user_followup(&input).await.unwrap();
+        let row = agent_run_event::Entity::find()
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        let session = agent_session::Entity::find()
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut state = PersistedAgentSession::decode_json(&session.state_json).unwrap();
+        state.conversation[0].owner_input_kind = Some(
+            desk_diagnose_core::chat::OwnerInputKind::SupersededCollaboration {
+                previous: receipt.input_revision,
+                replacement: 2,
+            },
+        );
+        assert!(
+            ack_from_existing(&row, &input, &state)
+                .unwrap()
+                .already_handled
+        );
+        assert!(
+            ack_from_existing(&row, &params("event-1", "message-1", "changed"), &state).is_err()
         );
     }
 

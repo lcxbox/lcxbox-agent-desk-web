@@ -59,7 +59,7 @@ fn is_resume_message(message: &ChatMessage, source_tool: &str) -> bool {
 /// internal resume control messages and Goal follow-up replies).
 pub fn is_real_owner_input(message: &ChatMessage) -> bool {
     if message.role != ChatRole::User
-        || message.owner_input_kind == Some(crate::chat::OwnerInputKind::GoalFollowUp)
+        || message.owner_input_kind.is_some()
         || is_resume_control_message(message)
         || matches!(
             message.safety_review_status,

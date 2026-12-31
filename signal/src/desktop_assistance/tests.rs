@@ -2032,3 +2032,94 @@ async fn stale_owner_no_review_grant_is_skipped_by_find_candidate_and_filter() {
         "stale OwnerNoReview grant must not be selected"
     );
 }
+
+#[test]
+fn question_resume_requires_the_original_live_observation_and_strips_the_frame() {
+    let svc = OssDesktopAssistanceService::default();
+    let scope = CollaborationExecutionScope::ExplainOnly;
+    let owner = SINGLE_ACCOUNT_USER_ID.to_string();
+    let root = "root";
+    insert_test_obs(&svc, "original", "dev-1", Some(root));
+    insert_test_live_collab(&svc, root, "original", scope);
+    let binding = svc
+        .require_live_binding(root)
+        .unwrap()
+        .binding("first")
+        .unwrap();
+    let guard = CollaborationTurnGuard::new(
+        desk_agent_protocol::desktop_assistance::CollaborationAskContext {
+            observation_id: "original".into(),
+            request_id: "first".into(),
+            input_kind: CollaborationInputKind::OwnerFollowUp,
+            mode_revision: 1,
+            frame_ref_id: Some("first-frame".into()),
+            user_focus_region: None,
+        },
+        binding,
+        scope,
+        None,
+        Some("old".into()),
+        "msg".into(),
+        svc.delivery_control(),
+        1,
+    );
+    svc.remember_turn("turn", &guard);
+    let mut session = PersistedAgentSession::new(
+        root,
+        &owner,
+        "dev-1",
+        1,
+        desk_agent_protocol::AgentScope {
+            granted: vec![],
+            expires_at: None,
+            policy_name: None,
+        },
+        "2026-12-01T00:00:00Z",
+    );
+    session.collaboration_root = Some(desk_diagnose_core::session::CollaborationRootMeta {
+        device_id: "dev-1".into(),
+        execution_scope: scope,
+        mode_revision: 1,
+        start_generation: 1,
+        confirmed_no_review_id: None,
+    });
+    let resume = || svc.resume_question(&session, "turn", "resume");
+    let resumed = resume().unwrap();
+    assert!(resumed.ctx.frame_ref_id.is_none() && resumed.ephemeral_image_data_url().is_none());
+    assert_eq!(
+        resumed.ctx.input_kind,
+        CollaborationInputKind::OwnerFollowUp
+    );
+    assert_eq!(resumed.binding.request_id, "resume");
+    for status in [
+        DesktopAssistanceStatus::Stopped,
+        DesktopAssistanceStatus::Revoked,
+        DesktopAssistanceStatus::Expired,
+    ] {
+        svc.state
+            .lock()
+            .unwrap()
+            .observations
+            .get_mut("original")
+            .unwrap()
+            .status = status;
+        assert!(resume().is_none());
+    }
+    for lease in [true, false] {
+        insert_test_obs(&svc, "original", "dev-1", Some(root));
+        {
+            let mut state = svc.state.lock().unwrap();
+            let obs = state.observations.get_mut("original").unwrap();
+            if lease {
+                obs.lease_expires_at_unix_ms = now_unix_ms() - 19_000;
+            } else {
+                obs.expires_at_unix_ms = now_unix_ms();
+            }
+        }
+        assert!(resume().is_none());
+    }
+    insert_test_obs(&svc, "original", "dev-1", Some(root));
+    insert_test_obs(&svc, "other", "dev-1", Some(root));
+    insert_test_live_collab(&svc, root, "other", scope);
+    assert!(resume().is_none());
+}

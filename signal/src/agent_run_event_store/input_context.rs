@@ -145,6 +145,7 @@ pub(super) fn validate_replay(
         return Err(internal("ambiguous original message"));
     }
     stored.turn_id = None;
+    stored.clear_collaboration_disposition_for_replay(event.event.input_revision);
     if row.event_id != params.event_id
         || event.event.run_id != params.run_id
         || event.actor_id != params.actor_id

@@ -196,6 +196,7 @@ pub struct ToolCallRef {
 #[serde(rename_all = "snake_case")]
 pub enum OwnerInputKind {
     GoalFollowUp,
+    SupersededCollaboration { previous: u64, replacement: u64 },
 }
 
 /// Protocol-neutral model-egress output previewed safely at tool completion
@@ -405,6 +406,29 @@ pub struct ChatMessage {
 }
 
 impl ChatMessage {
+    /// Compare the original receipt without the later server-only disposition.
+    pub fn clear_collaboration_disposition_for_replay(&mut self, revision: u64) {
+        if matches!(self.owner_input_kind,Some(OwnerInputKind::SupersededCollaboration{previous,..}) if previous==revision)
+        {
+            self.owner_input_kind = None;
+        }
+    }
+
+    pub fn superseded_collaboration(&self) -> Option<crate::agent_loop::LoopOutcome> {
+        if let Some(OwnerInputKind::SupersededCollaboration {
+            previous,
+            replacement,
+        }) = self.owner_input_kind
+        {
+            Some(crate::agent_loop::LoopOutcome::Superseded {
+                previous_input_revision: previous,
+                current_input_revision: replacement,
+            })
+        } else {
+            None
+        }
+    }
+
     /// Whether this Assistant message represents a committed final answer
     /// (either a classic plain-text reply or an explicit same-turn finalization).
     pub fn is_committed_final_answer(&self) -> bool {

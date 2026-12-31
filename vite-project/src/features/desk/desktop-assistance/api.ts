@@ -1,4 +1,4 @@
-import { deskErrorCodeEnum, type AiAgentAsk } from '@/services/types';
+import { deskErrorCodeEnum, type DecisionPauseDto, type AiAgentAsk } from '@/services/types';
 import type {
     DesktopAssistanceFocusRegion,
 } from './annotation-state';
@@ -368,12 +368,16 @@ export interface CollaborationSnapshotMessage {
     text?: string;
     finalAnswer?: boolean;
     toolCalls?: unknown[];
+    toolCallId?: string | null;
+    toolOk?: boolean | null;
+    toolStatus?: string | null;
 }
 
 export interface CollaborationSessionSnapshot {
     sessionId: string;
     active: boolean;
     mainStopped?: boolean;
+    decisionPause?: DecisionPauseDto | null;
     terminalError?: { message?: string | null; error_code?: number | null } | null;
     messages?: CollaborationSnapshotMessage[];
 }

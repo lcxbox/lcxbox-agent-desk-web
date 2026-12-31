@@ -1556,12 +1556,57 @@ describe('DesktopAssistancePanel P1 collaboration flow', () => {
         }
     });
 
+    it('stops polling a question with no narration when a follow-up supersedes it', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            const videoRef = createRef<HTMLVideoElement>();
+            let sent = '';
+            let polls = 0;
+            const original = fetchMock.getMockImplementation()!;
+            fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+                if (!url.startsWith('/api/my/ai-agent-session?session=')) return original(url, init);
+                polls++;
+                return mockOk({
+                    sessionId: 'root-1',
+                    active: false,
+                    decisionPause: polls === 1 ? { kind: 'owner_question', awaitingOwner: true } : null,
+                    messages: [
+                        { id: sent, role: 'user', text: 'Check' },
+                        { id: 'ask', role: 'assistant', toolCalls: [{}] },
+                        ...(polls === 1 ? [] : [{ id: 'next', role: 'user' }, { id: 'answer', role: 'assistant', text: 'Next answer', finalAnswer: true }]),
+                    ],
+                });
+            });
+            render(<div>
+                <video ref={videoRef} />
+                <DesktopAssistancePanel {...makeBaseProps()} videoRef={videoRef}
+                    sendCollaborationAsk={(_, reqId) => { sent = reqId ?? 'req'; return sent; }}
+                    subscribeAiAgentEvent={vi.fn(() => () => {})} />
+            </div>);
+            await screen.findByTestId('desktop-assist-risk-card');
+            fireEvent.click(screen.getByRole('button', { name: 'Acknowledge risk & continue' }));
+            fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Check' } });
+            fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+            await waitFor(() => expect(sent).toBeTruthy());
+            await act(async () => { await vi.advanceTimersByTimeAsync(2600); });
+            expect(screen.getByText('Answer the question in the conversation.')).toBeInTheDocument();
+            await act(async () => { await vi.advanceTimersByTimeAsync(2600); });
+            expect(screen.queryByText('Next answer')).not.toBeInTheDocument();
+            expect(screen.queryByTestId('desktop-assist-running')).not.toBeInTheDocument();
+            await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
+            expect(polls).toBe(2);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('fallback polling prioritizes terminalError over plain narration and strips desktop_assist_meta', async () => {
         vi.useFakeTimers({ shouldAdvanceTime: true });
         try {
             const videoRef = createRef<HTMLVideoElement>();
             let sentRequestId = '';
-            let mode: 'error' | 'meta' = 'error';
+            let onEvent: ((event: AiAgentEvent) => void) | undefined;
+            let mode: 'pending' | 'resuming' | 'error' | 'meta' = 'pending';
             const sendCollaborationAsk = vi.fn((_ask, reqId?: string) => {
                 sentRequestId = reqId ?? 'req-1';
                 return sentRequestId;
@@ -1569,6 +1614,17 @@ describe('DesktopAssistancePanel P1 collaboration flow', () => {
             const originalFetch = fetchMock.getMockImplementation()!;
             fetchMock.mockImplementation((url: string, init?: RequestInit) => {
                 if (url.startsWith('/api/my/ai-agent-session?session=')) {
+                    if (mode === 'pending' || mode === 'resuming') {
+                        return mockOk({
+                            sessionId: 'root-1',
+                            active: false,
+                            decisionPause: { kind: 'owner_question', requestId: 'wait', awaitingOwner: mode === 'pending' },
+                            messages: [
+                                { id: sentRequestId, role: 'user', text: 'Do thing' },
+                                { id: 'asst-1', role: 'assistant', text: 'Working on it...' },
+                            ],
+                        });
+                    }
                     if (mode === 'error') {
                         return mockOk({
                             sessionId: 'root-1',
@@ -1577,6 +1633,7 @@ describe('DesktopAssistancePanel P1 collaboration flow', () => {
                             messages: [
                                 { id: sentRequestId, role: 'user', text: 'Do thing' },
                                 { id: 'asst-1', role: 'assistant', text: 'Working on it...' },
+                                { id: 'receipt', role: 'tool_result', toolCallId: 'question-1', toolOk: true },
                             ],
                         });
                     }
@@ -1605,7 +1662,7 @@ describe('DesktopAssistancePanel P1 collaboration flow', () => {
                         {...makeBaseProps()}
                         videoRef={videoRef}
                         sendCollaborationAsk={sendCollaborationAsk}
-                        subscribeAiAgentEvent={vi.fn(() => () => {})}
+                        subscribeAiAgentEvent={handler => { onEvent = handler; return () => { onEvent = undefined; }; }}
                     />
                 </div>,
             );
@@ -1614,12 +1671,22 @@ describe('DesktopAssistancePanel P1 collaboration flow', () => {
             fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Do thing' } });
             fireEvent.click(screen.getByRole('button', { name: 'Send' }));
             await waitFor(() => expect(sendCollaborationAsk).toHaveBeenCalledTimes(1));
+            act(() => onEvent?.({ request_id: sentRequestId, seq: 1, kind: 'tool_started', tool_call_id: 'question-1', tool_name: 'ask_user' } as AiAgentEvent));
+            expect(screen.getByText('running')).toBeInTheDocument();
 
             await act(async () => {
-                await vi.advanceTimersByTimeAsync(2600);
+                await vi.advanceTimersByTimeAsync(5200);
             });
+            expect(screen.getByText('Answer the question in the conversation.')).toBeInTheDocument();
+            mode = 'resuming';
+            fireEvent.focus(window);
+            await screen.findByText('Resuming collaboration…');
+            mode = 'error';
+            await act(async () => { await vi.advanceTimersByTimeAsync(2600); });
             await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('model quota exceeded'));
             expect(screen.getByText('Failed')).toBeInTheDocument();
+            expect(screen.getByText('ok')).toBeInTheDocument();
+            expect(screen.queryByText('running')).not.toBeInTheDocument();
             expect(screen.queryByText('Working on it...')).not.toBeInTheDocument();
             unmount();
 

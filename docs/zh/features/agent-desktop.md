@@ -121,6 +121,8 @@ Numbers 要求指定工作表只有一张表，支持读取已有的文本、数
 
 在远程桌面内打开本人设备的 AI 面板时，默认首标签页为 **AI 协作**，第二个标签页为 **AI 智能体**（独立 **AI 智能体** 页面不含 **AI 协作**）。**AI 协作** 直接运行在绑定当前设备的 `agent_session` 执行栈上，收到请求后一步执行并自选命令或桌面操作中最快的可用路径。
 
+智能体提问时，请先在会话中回答。原观察仍有效时，智能体会按原执行范围继续。如果观察已停止、过期或切换，已提交的回答会保留。请重新观察，在同一会话中发送追问。新观察不会自动执行上次的操作。
+
 - **临时帧入口**：实时画面通过单数端点 `POST /api/desktop-assistance/frame`（`multipart/form-data`，包含 `meta` JSON 与 `image` JPEG，单张 ≤ 400,000 字节）接纳，返回受观察租约约束的一次性临时帧引用，与普通持久化上传附件隔离。
 - **默认无审批与仅讲解**：首次启动默认勾选 **无审批** 并展示屏幕外发与不可信内容诱导风险提示，需本人确认后生效。设备本地的桌面免审策略（`unattended_desktop_actions`、Linux `unattended_output_input`）独立于命令执行开关 `exec_enabled`。可随时切换为 **AI 审批** 或 **仅讲解（`ExplainOnly`）**。
 - **语音与播放确认**：支持 `deepseek_speech_v1` 与 `openai_compatible_v1` 协议（详见 [`[speech_gateway]`](/zh/config/config-toml#speech-gateway)）。TTS 音频播放使用五层播放标识、短期 WebSocket 票据与客户端播放耗尽确认；断线或租约过期会立即失效当前播放代次并清空已排队与暂停的音频。浏览器端 VAD 依赖 `/vad/` 静态资源部署。

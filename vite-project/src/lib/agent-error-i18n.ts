@@ -57,6 +57,11 @@ export function agentErrorMessage(
     message: string | null | undefined,
     fallback: string,
 ): string {
+    if (code === deskErrorCodeEnum.DESKTOP_ASSISTANCE_SESSION_EXPIRED) {
+        return message === 'Your answer was saved. The original desktop observation is unavailable. Observe the desktop again to continue.'
+            ? t('pages.desktopAssist.answerSavedExpired')
+            : t('pages.desktopAssist.observeAgain');
+    }
     return deskErrorMessage(t, CODE_TO_KEY, code, message, fallback);
 }
 

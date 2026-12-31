@@ -301,6 +301,36 @@ impl DecisionResumeExecutor {
         if session.turn_state.is_active() || session.main_stopped {
             return Ok(());
         }
+        let resume_id = format!("decision-resume:{}", record.id);
+        let collaboration = if let Some(pause) =
+            desk_diagnose_core::owner_question::collaboration_pause(&session)
+        {
+            let Some(guard) = crate::desktop_assistance::global_desktop_assistance()
+                .resume_question(
+                    &session,
+                    desk_diagnose_core::owner_question::collaboration_origin_turn(&session, pause),
+                    &resume_id,
+                )
+            else {
+                let txn = crate::db::begin_write(&self.db, agent_session::Entity).await?;
+                let expired = desk_agent_data_store::owner_question::collaboration::expire_on(
+                    &crate::schedule_store::SignalScheduleHost,
+                    &txn,
+                    &record,
+                    jiff::Timestamp::now().as_millisecond(),
+                )
+                .await
+                .map_err(store_error)?;
+                txn.commit().await?;
+                log::info!(
+                    "collaboration origin unavailable before question claim revision={input_revision} settled={expired}"
+                );
+                return Ok(());
+            };
+            Some(guard)
+        } else {
+            None
+        };
         // A goal segment is woken; its coordinator resumes the goal.
         match crate::agent_goal_store::wake_for_decision(
             &self.db,
@@ -320,7 +350,7 @@ impl DecisionResumeExecutor {
         else {
             return self.finish(&record, decision_resume::SUPERSEDED).await;
         };
-        let resume_id = format!("decision-resume:{}", record.id);
+
         // Deliver the decision even when the device is unavailable.
         let connection_id = crate::permission_resume_executor::ready_device_connection(
             &self.connections,
@@ -339,6 +369,7 @@ impl DecisionResumeExecutor {
             kind,
             record.request_id.clone(),
             input_revision,
+            collaboration,
             AiAgentAsk {
                 temporary_conversation: None,
                 question,

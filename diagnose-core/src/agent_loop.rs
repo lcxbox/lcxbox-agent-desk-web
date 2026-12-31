@@ -340,6 +340,9 @@ pub fn committed_input_outcome(
             && message.role == ChatRole::User
             && !crate::permission_resume::is_resume_control_message(message)
     })?;
+    if let Some(outcome) = session.conversation[index].superseded_collaboration() {
+        return Some(outcome);
+    }
     // Queued inputs may share the first later owner input's handling turn.
     let turn_id = session.conversation[index..]
         .iter()

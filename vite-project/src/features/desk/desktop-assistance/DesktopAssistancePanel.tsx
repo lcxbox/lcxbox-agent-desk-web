@@ -17,6 +17,7 @@ import {
     VolumeX,
     X,
 } from 'lucide-react';
+import { agentErrorMessage } from '@/lib/agent-error-i18n';
 import { MarkdownContent } from '@/components/markdown-content';
 import { Button } from '@/components/ui/button';
 import { SelectItem } from '@/components/ui/select';
@@ -112,6 +113,7 @@ type AnswerEntry = {
     prompt: string;
     answer: string;
     status: 'running' | 'completed' | 'failed' | 'cancelled';
+    question?: 'pending' | 'resuming';
     toolCalls: ToolChip[];
     annotations: DesktopAssistanceAnnotation[];
     frameSeq: number;
@@ -1166,18 +1168,18 @@ export function DesktopAssistancePanel({
     // after visibility change or a missed WebSocket resume frame).
     const hasRunningAnswer = answers.some(item => item.status === 'running');
     useEffect(() => {
-        if (!rootConversationId || !hasRunningAnswer) return;
+        if (!rootConversationId) return;
         let disposed = false;
         let inFlight = false;
         const ctrl = new AbortController();
 
-        const poll = async () => {
+        const poll = async (refresh = false) => {
             if (disposed || inFlight) return;
-            if (Date.now() - lastWsEventAtRef.current < 2500) return;
+            if (!refresh && Date.now() - lastWsEventAtRef.current < 2500) return;
             inFlight = true;
             try {
                 const snapshot = await fetchCollaborationSessionSnapshot(rootConversationId, ctrl.signal);
-                if (disposed || !snapshot || !Array.isArray(snapshot.messages)) return;
+                if (disposed || !snapshot || snapshot.sessionId !== rootConversationId || !Array.isArray(snapshot.messages)) return;
                 const messages = snapshot.messages;
                 const resolvedUpdates: Array<{
                     entryId: string;
@@ -1187,7 +1189,7 @@ export function DesktopAssistancePanel({
                     errorMessage?: string;
                 }> = [];
                 for (const item of answersRef.current) {
-                    if (item.status !== 'running') continue;
+                    if (item.status === 'cancelled' || item.status === 'failed') continue;
                     const userIdx = messages.findIndex(m => m.id === item.requestId);
                     if (userIdx === -1) continue;
                     let nextUserIdx = messages.length;
@@ -1199,12 +1201,39 @@ export function DesktopAssistancePanel({
                     }
                     const hasNextUser = nextUserIdx < messages.length;
                     const slice = messages.slice(userIdx + 1, nextUserIdx);
+                    const outcomes = new Map<string, ToolChip['status']>();
+                    for (const result of slice) {
+                        if (!result.toolCallId || result.toolStatus === 'running' || result.toolStatus === 'waiting') continue;
+                        if (result.toolStatus == null && result.toolOk == null) continue;
+                        const ok = result.toolStatus === 'completed' || (result.toolStatus == null && result.toolOk === true);
+                        outcomes.set(result.toolCallId, ok ? 'succeeded' : 'failed');
+                    }
+                    if (item.toolCalls.some(tc => tc.status === 'running' && outcomes.has(tc.callId))) {
+                        setAnswers(prev => prev.map(entry => entry.id === item.id ? {
+                            ...entry,
+                            toolCalls: entry.toolCalls.map(tc => tc.status === 'running'
+                                ? { ...tc, status: outcomes.get(tc.callId) ?? tc.status } : tc),
+                        } : entry));
+                    }
+                    const pause = !hasNextUser && !snapshot.mainStopped && snapshot.decisionPause?.kind === 'owner_question'
+                        ? snapshot.decisionPause : null;
+                    const question = pause ? (pause.awaitingOwner ? 'pending' : 'resuming') : undefined;
+                    if (hasNextUser && item.question) {
+                        resolvedUpdates.push({ entryId: item.id, requestId: item.requestId, status: 'cancelled' });
+                        continue;
+                    }
+                    if (item.question !== question) {
+                        setAnswers(prev => prev.map(entry => entry.id === item.id && entry.status === item.status
+                            ? { ...entry, question, status: 'running' }
+                            : entry));
+                    }
+                    if (pause || (item.status !== 'running' && !snapshot.terminalError)) continue;
                     const assistants = slice.filter(m => m.role === 'assistant');
                     const finalAssistant = [...assistants].reverse().find(
                         m => m.finalAnswer === true && typeof m.text === 'string' && m.text.trim().length > 0,
                     );
-                    const terminalErrMsg = (!snapshot.active && !hasNextUser && snapshot.terminalError?.message)
-                        ? snapshot.terminalError.message
+                    const terminalErrMsg = (!snapshot.active && !hasNextUser && snapshot.terminalError)
+                        ? agentErrorMessage(t, snapshot.terminalError.error_code, snapshot.terminalError.message, t('pages.desktopAssist.failed'))
                         : undefined;
                     if (finalAssistant?.text) {
                         const cleaned = stripCollaborationMeta(finalAssistant.text);
@@ -1266,10 +1295,11 @@ export function DesktopAssistancePanel({
                 const updateMap = new Map(resolvedUpdates.map(u => [u.entryId, u]));
                 setAnswers(prev => prev.map(item => {
                     const upd = updateMap.get(item.id);
-                    if (!upd || item.status !== 'running') return item;
+                    if (!upd || item.status === 'cancelled' || item.status === 'failed') return item;
                     return {
                         ...item,
                         status: upd.status,
+                        question: undefined,
                         pendingReview: false,
                         ...(upd.answer !== undefined ? { answer: upd.answer } : {}),
                     };
@@ -1279,15 +1309,19 @@ export function DesktopAssistancePanel({
             }
         };
 
-        const timer = window.setInterval(() => {
-            void poll();
-        }, 2500);
+        const refresh = () => { if (!document.hidden) void poll(true); };
+        const timer = hasRunningAnswer ? window.setInterval(() => { void poll(); }, 2500) : undefined;
+        if (!hasRunningAnswer && answersRef.current.at(-1)?.status === 'completed') refresh();
+        window.addEventListener('focus', refresh);
+        document.addEventListener('visibilitychange', refresh);
         return () => {
             disposed = true;
             ctrl.abort();
+            window.removeEventListener('focus', refresh);
+            document.removeEventListener('visibilitychange', refresh);
             window.clearInterval(timer);
         };
-    }, [finishTurn, hasRunningAnswer, rootConversationId]);
+    }, [finishTurn, hasRunningAnswer, rootConversationId, t]);
 
     const flushPendingChange = useCallback(() => {
         const cur = sessionRef.current;
@@ -2196,7 +2230,11 @@ export function DesktopAssistancePanel({
                                 ))}
                             </div>
                         )}
-                        {item.answer ? (
+                        {item.status === 'running' && item.question ? (
+                            <div role="status" className="text-xs text-muted-foreground">
+                                {t(item.question === 'pending' ? 'pages.desktopAssist.questionPending' : 'pages.desktopAssist.questionResuming')}
+                            </div>
+                        ) : item.answer ? (
                             <MarkdownContent className="text-xs leading-relaxed">
                                 {item.answer}
                             </MarkdownContent>

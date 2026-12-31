@@ -88,6 +88,29 @@ pub struct OwnerQuestionWait {
     pub goal: Option<GoalSegmentIdentity>,
 }
 
+/// Only the owning collaboration can replace this precise wait.
+/// Permissions and decisions create new turn IDs. The admitted user input
+/// keeps its original claim ID across all continuations of the same revision.
+pub fn collaboration_origin_turn<'a>(
+    session: &'a PersistedAgentSession,
+    pause: &'a DecisionPause,
+) -> &'a str {
+    crate::permission_resume::latest_user_requirement(&session.conversation)
+        .and_then(|m| m.turn_id.as_deref())
+        .unwrap_or(&pause.turn_id)
+}
+
+pub fn collaboration_pause(session: &PersistedAgentSession) -> Option<&DecisionPause> {
+    let wait = session.owner_question.as_deref()?;
+    let pause = session.decision_pause.as_ref()?;
+    (session.is_collaboration_root()
+        && session.agent_role.is_main()
+        && wait.goal.is_none()
+        && matches!(wait.view.prompt, OwnerPrompt::Questions { .. })
+        && pause.is(DecisionKind::OwnerQuestion, &wait.view.wait_id))
+    .then_some(pause)
+}
+
 pub fn parse(call: &ToolCall) -> Result<OwnerQuestions, AgentError> {
     let questions: OwnerQuestions = serde_json::from_str(&call.arguments_json)
         .map_err(|error| invalid(&format!("invalid ask_user arguments: {error}")))?;
