@@ -424,14 +424,22 @@ pub fn private_key_line(line: &str) -> PrivateKeyLine {
 
 /// Formats recognizable without a field name. Member names run only these.
 pub(super) fn format_rules<'a>(text: &'a str, kinds: &mut Vec<&'static str>) -> Cow<'a, str> {
-    let matches = RULES.format_set.matches(text);
-    let mut text = Cow::Borrowed(text);
-    if matches.matched_any() {
-        for index in matches {
-            apply(&mut text, &RULES.format[index], kinds);
+    let mut output = Cow::Borrowed(text);
+    if text.is_ascii() {
+        for index in RULES.format_set.matches(text) {
+            apply(&mut output, &RULES.format[index], kinds);
+        }
+    } else {
+        // Unicode word boundaries force the combined set onto a slow path.
+        // Individual regexes can use their own literal prefilters. Match the
+        // original input and apply in declaration order, just like RegexSet.
+        for rule in &RULES.format {
+            if rule.re.is_match(text) {
+                apply(&mut output, rule, kinds);
+            }
         }
     }
-    text
+    output
 }
 
 /// Every rule of `group` over plain text. The built-in rules run first; the
@@ -829,5 +837,62 @@ fn value_span(text: &str, start: usize, env: bool) -> Option<(usize, usize)> {
             };
             Some((start, end))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unicode_format_scan_matches_the_original_set_including_kind_order() {
+        let corpus = [
+            "LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0t",
+            "no credentials",
+            "计算器 × 67 结果",
+            "-----BEGIN PRIVATE KEY-----\\nAAAB\\n-----END PRIVATE KEY-----",
+            "AKIA1234567890ABCDEF",
+            "AIza01234567890123456789012345678901234",
+            "ya29.01234567890123456789",
+            "ghp_01234567890123456789",
+            "glpat-01234567890123456789",
+            "xoxb-0123456789",
+            "sk_test_0123456789",
+            "sk-proj-01234567890123456789",
+            "ladm_012345678901234567890123456789ab",
+            "Bearer abcdefghi",
+            "Basic ABCDEFGH",
+            "eyJ01234567.ABCDEFGH.abcdefgh",
+            "Cookie: a=0123456789",
+            "https://name:example@example.invalid",
+            "<redacted:credential> <secret:abcdefghijklmnop> <secret:in1>",
+        ];
+        let mut covered = std::collections::BTreeSet::new();
+        for value in corpus
+            .iter()
+            .copied()
+            .chain(std::iter::once(corpus.join(" ").as_str()))
+        {
+            for input in [
+                value.to_owned(),
+                format!("中文 {value} 🧪"),
+                format!("界{value}λ"),
+                format!("e\u{301}{value}"),
+            ] {
+                let mut expected = Cow::Borrowed(input.as_str());
+                let mut kinds = Vec::new();
+                for index in RULES.format_set.matches(&input) {
+                    if !input.is_ascii() {
+                        covered.insert(index);
+                    }
+                    apply(&mut expected, &RULES.format[index], &mut kinds);
+                }
+                let mut actual_kinds = Vec::new();
+                let actual = format_rules(&input, &mut actual_kinds);
+                assert_eq!(actual, expected);
+                assert_eq!(actual_kinds, kinds);
+            }
+        }
+        assert_eq!(covered.len(), RULES.format.len());
     }
 }
