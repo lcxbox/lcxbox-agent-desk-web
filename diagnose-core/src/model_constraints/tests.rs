@@ -194,11 +194,22 @@ fn already_batched_tools_get_one_reminder_without_rewrapping_the_schema() {
             tool.parameters_schema["properties"]["steps"]["maxItems"],
             crate::application_batch::max_steps_for_tool(name)
         );
-        assert!(
-            tool.parameters_schema["properties"]["steps"]
-                .get("description")
-                .is_none()
-        );
+        let steps = &tool.parameters_schema["properties"]["steps"];
+        if name == "desktop_run_ui_actions" {
+            let guidance = steps["description"].as_str().unwrap();
+            assert_eq!(
+                guidance
+                    .matches("Reuse the same ID for repeated digits")
+                    .count(),
+                1
+            );
+            assert!(guidance.contains("never between operands"));
+            assert!(guidance.contains("only for evaluation"));
+            assert!(!guidance.contains(SCHEMA_REMINDER));
+            assert!(!guidance.contains("1–20") && !guidance.contains("maxItems"));
+        } else {
+            assert!(steps.get("description").is_none());
+        }
     }
 }
 

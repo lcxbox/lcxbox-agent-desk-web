@@ -2990,7 +2990,10 @@ mod tests {
             .filter(|tool| {
                 matches!(
                     tool.name(),
-                    "desktop_inspect_ui" | "desktop_run_ui_actions" | "desktop_capture_screen"
+                    "desktop_inspect_ui"
+                        | "desktop_run_ui_actions"
+                        | "desktop_capture_screen"
+                        | "command_run"
                 )
             })
             .map(|tool| tool.spec)
@@ -3035,11 +3038,24 @@ mod tests {
                 .all(|entry| entry["prefix"] != "t")
         );
         request.ui_references = Some(references);
+        let mut profile = test_profile();
+        profile.output_limit_field =
+            desk_diagnose_core::model_profile::OutputLimitField::MaxOutputTokens;
         for body in [
+            responses::render(
+                &request,
+                "model",
+                &profile,
+                PositiveOutputLimit::new(2048).unwrap(),
+            )
+            .unwrap(),
             build_openai_body("model", &request),
             build_anthropic_body("model", &request),
         ] {
             let wire = body.to_string();
+            assert!(wire.contains("Batch all predictable actions"));
+            assert!(wire.contains("A session or app ID alone is insufficient"));
+            assert!(wire.contains("Read nested display text via root_id alone"));
             assert!(!wire.contains("private-snapshot"));
             assert!(!wire.contains("snapshot_id"));
             assert!(!wire.contains("expires_at"));
@@ -3049,19 +3065,38 @@ mod tests {
             assert!(wire.contains("task1"));
             assert!(wire.contains("opaque-provider-call"));
             assert!(!wire.contains("result_locators"));
-            let action = body["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|entry| {
-                    entry["name"] == "desktop_run_ui_actions"
-                        || entry["function"]["name"] == "desktop_run_ui_actions"
-                })
-                .unwrap();
-            let schema = action
-                .get("input_schema")
-                .unwrap_or(&action["function"]["parameters"]);
+            let tool_schema = |name: &str| {
+                let tool = body["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|t| t["name"] == name || t["function"]["name"] == name)
+                    .unwrap();
+                tool.get("input_schema")
+                    .or_else(|| tool.get("parameters"))
+                    .unwrap_or(&tool["function"]["parameters"])
+            };
+            let command = tool_schema("command_run");
+            assert_eq!(command["anyOf"][0]["required"], json!(["timeout_ms"]));
+            assert_eq!(
+                command["anyOf"][1]["properties"]["run_in_background"]["const"],
+                true
+            );
+            let inspect = tool_schema("desktop_inspect_ui");
+            assert!(inspect["allOf"].as_array().unwrap().iter().any(
+                |rule| rule["if"]["properties"]["wait"]["properties"]["condition"]["const"]
+                    == "appeared"
+                    && rule["then"]["required"] == json!(["root_id", "query"])
+            ));
+            let schema = tool_schema("desktop_run_ui_actions");
             assert!(schema["properties"].get("application_id").is_none());
+            assert_eq!(schema["properties"]["steps"]["maxItems"], 20);
+            assert!(
+                schema["properties"]["steps"]["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Reuse the same ID for repeated digits")
+            );
             assert!(
                 schema["properties"]["steps"]["items"]["properties"]
                     .get("element_id")

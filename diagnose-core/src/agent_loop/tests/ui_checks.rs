@@ -83,6 +83,191 @@ fn controls_bind_to_the_observed_owner_without_an_application_alias() {
     assert!(resolve(&call).is_err());
 }
 
+#[tokio::test]
+async fn incomplete_inspection_and_foreground_command_never_reach_the_device() {
+    for (name, args, guidance) in [
+        ("desktop_inspect_ui", r#"{"max_depth":10}"#, "root_id"),
+        ("command_run", r#"{"command":"pwd"}"#, "timeout_ms"),
+    ] {
+        let tool = crate::ai_agent::ai_agent_provider_registry_ref()
+            .registered_tools()
+            .into_iter()
+            .find(|t| t.name() == name)
+            .unwrap();
+        let mut params = exec_claim();
+        if let Some(capability) = tool.required_device_capability {
+            params.current_pdp_scope.granted.push(capability);
+        }
+        let mut seed = observed_session();
+        seed.surface = crate::session::AgentSessionSurface::AiAgent;
+        seed.input_revision = 1;
+        seed.latest_input_seq = 1;
+        seed.scope_snapshot = params.current_pdp_scope.clone();
+        let store = MemSession {
+            inner: RefCell::new(Some(seed)),
+            ..Default::default()
+        };
+        let model = ScriptModel {
+            turns: RefCell::new([tool_use_args("bad", name, args), answer("correct input")].into()),
+            requests: Default::default(),
+        };
+        let runtime = tools(vec![]);
+        let outcome = run_agent_turn(
+            &exec_deps(&store, &model, &runtime, &[tool], &|| NOW.into()),
+            params,
+            ChatMessage::text("u", ChatRole::User, "Check the request"),
+            &mut NullTurnSink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, LoopOutcome::Answered("correct input".into()));
+        assert!(runtime.exec_calls.borrow().is_empty() && runtime.reads.borrow().is_empty());
+        let requests = model.requests.borrow();
+        assert_eq!(requests.len(), 2);
+        let error = requests[1]
+            .messages
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some("bad"))
+            .unwrap();
+        assert_eq!(error.tool_ok, Some(false));
+        assert!(error.text.contains(guidance), "{}", error.text);
+    }
+}
+
+#[tokio::test]
+async fn a_single_observation_resolves_repeated_keypad_presses_in_order() {
+    let mut session = observed_controls(false);
+    session.surface = crate::session::AgentSessionSurface::AiAgent;
+    session.input_revision = 1;
+    session.latest_input_seq = 1;
+    let keys = ["AC", "2", "5", "6", "×", "4", "÷", "7", "="];
+    let mut nodes: Vec<_> = keys
+        .iter()
+        .map(|key| {
+            json!({
+                "object_ref":{"object_kind":"ui_element","token":key,"snapshot_id":"desktop"},
+                "role":"button","name":key,"enabled":"enabled","is_protected":false,
+                "supported_actions":["invoke"]
+            })
+        })
+        .collect();
+    let display = |token: &str, expr: &str, value: &str| {
+        vec![
+            json!({"object_ref":{"object_kind":"window","token":"main","snapshot_id":"desktop"},"role":"AXWindow","name":"Calculator"}),
+            json!({"object_ref":{"object_kind":"ui_element","token":token,"snapshot_id":"desktop"},"role":"AXScrollArea","name":"Result","parent_index":0}),
+            json!({"role":"AXStaticText","object_ref":{"object_kind":"ui_element","token":format!("{token}-expression"),"snapshot_id":"desktop"},"is_protected":false,"enabled":"enabled","value":expr,"parent_index":1}),
+            json!({"role":"AXStaticText","object_ref":{"object_kind":"ui_element","token":format!("{token}-value"),"snapshot_id":"desktop"},"is_protected":false,"enabled":"enabled","value":value,"parent_index":1}),
+        ]
+    };
+    let mut initial = display("old", "2+3", "5");
+    nodes.insert(0, initial.remove(0));
+    initial[1]["parent_index"] = json!(nodes.len());
+    initial[2]["parent_index"] = json!(nodes.len());
+    nodes.extend(initial);
+    session.conversation[1].text = json!({"ReadContext":{"DesktopUiInspect":{
+        "application_token":"calculator","truncated":false,"nodes":nodes
+    }}})
+    .to_string();
+    session.ui_references = Default::default();
+    session
+        .ui_references
+        .observe(&session.conversation)
+        .unwrap();
+    let sequence = [1, 2, 3, 4, 3, 5, 3, 6, 4, 7, 4, 8, 9];
+    let batch = |n: usize| ToolCall {
+        id: "keypad".into(),
+        name: UI.into(),
+        arguments_json: json!({"steps":sequence.iter().cycle().take(n).map(|id|
+            json!({"element_id":format!("e{id}"),"action":{"kind":"invoke"}})
+        ).collect::<Vec<_>>()})
+        .to_string(),
+    };
+    let resolve =
+        |n| crate::ui_model_ids::resolve_session_call_with_context(&batch(n), &session, 0, None);
+    let call = resolve(13).unwrap();
+    let input: serde_json::Value = serde_json::from_str(&call.arguments_json).unwrap();
+    assert_eq!(input["application"]["token"], "calculator");
+    let actual: Vec<_> = std::iter::once(&input)
+        .chain(input["remaining_steps"].as_array().unwrap())
+        .map(|step| step["target"]["token"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            "AC", "2", "5", "6", "5", "×", "5", "4", "6", "÷", "6", "7", "="
+        ]
+    );
+    assert!(resolve(20).is_ok());
+    assert!(resolve(21).is_err());
+
+    let session = MemSession {
+        inner: RefCell::new(Some(session)),
+        ..Default::default()
+    };
+    let model = ScriptModel {
+        turns: RefCell::new(
+            [
+                tool_use_args("keypad", UI, &batch(13).arguments_json),
+                tool_use_args("readback", "desktop_inspect_ui", r#"{"root_id":"w1"}"#),
+                answer("checked"),
+            ]
+            .into(),
+        ),
+        requests: Default::default(),
+    };
+    let mut receipt = success(json!([]));
+    receipt["completed_steps"] = json!(13);
+    let mut scripted = tools(vec![completed("keypad", receipt, false)]);
+    scripted.ui_observation = Some(json!({"ReadContext":{"DesktopUiInspect":{
+        "application_token":"calculator","adapter":{"kind":"macos_accessibility","version":"1"},"snapshot_id":"desktop","truncated":false,"nodes":display("new","2565×546÷67","20902.8358209")
+    }}}));
+    let registry = vec![
+        mutating_tool(UI, Capability::CommandRunConfirmed),
+        read_tool("desktop_inspect_ui", Capability::SystemReadInfo),
+    ];
+    run_agent_turn(
+        &exec_deps(&session, &model, &scripted, &registry, &|| NOW.into()),
+        exec_claim(),
+        ChatMessage::text("u", ChatRole::User, "Evaluate on the keypad"),
+        &mut NullTurnSink,
+    )
+    .await
+    .unwrap();
+    assert_eq!(scripted.exec_calls.borrow().as_slice(), ["keypad"]);
+    assert_eq!(scripted.reads.borrow().as_slice(), ["desktop_inspect_ui"]);
+    let requests = model.requests.borrow();
+    assert_eq!(requests.len(), 3);
+    let after_write = crate::ui_model_ids::project_request(&requests[1]);
+    let receipt = &after_write
+        .messages
+        .iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("keypad"))
+        .unwrap()
+        .text;
+    let receipt: serde_json::Value = serde_json::from_str(receipt).unwrap();
+    assert_eq!(receipt["completed_steps"], 13);
+    assert_eq!(receipt["verification_status"], "unverified");
+    assert_eq!(receipt["host_call"]["status"], "unverified");
+    assert!(
+        receipt["host_call"]["guidance"]
+            .as_str()
+            .unwrap()
+            .contains("full expression")
+    );
+    let after_read = crate::ui_model_ids::project_request(&requests[2]);
+    let text = &after_read
+        .messages
+        .iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("readback"))
+        .unwrap()
+        .text;
+    assert!(
+        text.contains("2565×546÷67") && text.contains("20902.8358209"),
+        "{text}"
+    );
+    assert!(!text.contains("2+3"));
+}
+
 #[test]
 fn window_input_uses_only_the_observed_window_and_checks_every_step() {
     let mut session = observed_controls(false);
@@ -341,6 +526,39 @@ async fn accepted_checks_gate_only_the_issuing_groups_writes_and_reach_the_next_
                 .unwrap();
             assert_eq!(deferred.tool_status, Some(ToolStatus::NotExecuted));
             assert!(deferred.text.contains(WRITE_DEFERRED));
+        }
+    }
+}
+
+#[test]
+fn failed_keypad_press_requires_prefix_reconciliation_without_replaying_the_batch() {
+    let failure = json!({
+        "status":"stopped_on_error","phase":"execution","completed_steps":4,
+        "failed_step_number":5,"effect":"no_effect","checks":[],
+        "error":{"kind":"invalid_input","message":"element no longer available"}
+    });
+    let ExecOutcome::Failed {
+        output,
+        data_envelope,
+        ..
+    } = completed("keys", failure, true)
+    else {
+        unreachable!()
+    };
+    for status in [ToolStatus::Partial, ToolStatus::Unknown] {
+        let mut message =
+            ChatMessage::tool_result("done", "keys", &output.content).with_tool_status(status);
+        message.set_label(data_envelope.clone());
+        crate::ui_model_ids::project_call_facts(&mut message);
+        let body: serde_json::Value = serde_json::from_str(&message.text).unwrap();
+        assert_eq!(body["completed_steps"], 4);
+        assert_eq!(body["failed_step_number"], 5);
+        let guidance = body["host_call"]["guidance"].as_str().unwrap();
+        if status == ToolStatus::Partial {
+            assert!(guidance.contains("visible prefix") && guidance.contains("stop and report"));
+            assert!(guidance.contains("Never replay"));
+        } else {
+            assert!(guidance.contains("Do not retry"));
         }
     }
 }

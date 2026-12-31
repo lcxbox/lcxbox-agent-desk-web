@@ -5586,6 +5586,7 @@ async fn projection_metrics_preserve_history_and_keep_capability_catalog_bounded
 
 /// A tool seam that scripts mutating outcomes and records read + exec calls.
 struct ScriptedTools {
+    ui_observation: Option<serde_json::Value>,
     exec_fences: RefCell<Vec<Option<crate::action_turn_fence::AgentTurnFence>>>,
     reads: Rc<RefCell<Vec<String>>>,
     execs: RefCell<std::collections::VecDeque<ExecOutcome>>,
@@ -5604,6 +5605,16 @@ struct ScriptedTools {
 }
 #[async_trait(?Send)]
 impl ToolSeam for ScriptedTools {
+    fn read_data_envelope(
+        &self,
+        call: &ToolCall,
+        output: &ToolRunOutput,
+    ) -> Result<Option<desk_agent_protocol::data_lineage::DataEnvelope>, AgentError> {
+        if self.ui_observation.is_some() && call.name == crate::tool_names::DESKTOP_INSPECT_UI {
+            return ui_model_ids::ui_read_envelope(call, output);
+        }
+        Ok(None)
+    }
     async fn command_read_output(
         &self,
         _session: &crate::session::PersistedAgentSession,
@@ -5639,12 +5650,20 @@ impl ToolSeam for ScriptedTools {
     }
     async fn run_read(&self, call: &ToolCall) -> Result<ToolRunOutput, AgentError> {
         self.reads.borrow_mut().push(call.name.clone());
+        let reply = self
+            .ui_observation
+            .as_ref()
+            .filter(|_| call.name == crate::tool_names::DESKTOP_INSPECT_UI);
         Ok(ToolRunOutput {
             ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
-            format: crate::seam::ToolOutputFormat::Text,
-            content: format!("{}: ok", call.name),
+            format: if reply.is_some() {
+                crate::seam::ToolOutputFormat::Json
+            } else {
+                crate::seam::ToolOutputFormat::Text
+            },
+            content: reply.map_or_else(|| format!("{}: ok", call.name), |value| value.to_string()),
             image_data_url: None,
             document_preview: None,
         })
@@ -5734,6 +5753,7 @@ fn tools(execs: Vec<ExecOutcome>) -> ScriptedTools {
 
 fn tools_with_waits(execs: Vec<ExecOutcome>, waits: Vec<WaitOutcome>) -> ScriptedTools {
     ScriptedTools {
+        ui_observation: None,
         exec_fences: RefCell::new(vec![]),
         reads: Rc::new(RefCell::new(vec![])),
         execs: RefCell::new(execs.into()),

@@ -95,6 +95,24 @@ async fn model_ids_resolve_for_execution_without_rewriting_original_proposal() {
     }
 }
 
+pub(super) fn ui_read_envelope(
+    call: &ToolCall,
+    output: &ToolRunOutput,
+) -> Result<Option<desk_agent_protocol::data_lineage::DataEnvelope>, AgentError> {
+    crate::model_message_labels::read_result_envelope(
+        crate::ai_agent::ai_agent_provider_registry_ref(),
+        call,
+        output,
+        crate::model_message_labels::ReadResultLabel {
+            envelope_id: format!("result-{}", call.id),
+            observation_id: format!("observation-{}", call.id),
+            source_object_id: Some(format!("device:{}", call.id)),
+            observed_at_unix_ms: 1789084800000,
+        },
+    )
+    .map(Some)
+}
+
 struct DialogRead;
 #[async_trait(?Send)]
 impl ToolSeam for DialogRead {
@@ -103,18 +121,7 @@ impl ToolSeam for DialogRead {
         call: &ToolCall,
         output: &ToolRunOutput,
     ) -> Result<Option<desk_agent_protocol::data_lineage::DataEnvelope>, AgentError> {
-        crate::model_message_labels::read_result_envelope(
-            crate::ai_agent::ai_agent_provider_registry_ref(),
-            call,
-            output,
-            crate::model_message_labels::ReadResultLabel {
-                envelope_id: format!("result-{}", call.id),
-                observation_id: format!("observation-{}", call.id),
-                source_object_id: Some(format!("device:{}", call.id)),
-                observed_at_unix_ms: 1789084800000,
-            },
-        )
-        .map(Some)
+        ui_read_envelope(call, output)
     }
     async fn run_read(&self, _: &ToolCall) -> Result<ToolRunOutput, AgentError> {
         let nodes: Vec<_> = (0..13).map(|i| {

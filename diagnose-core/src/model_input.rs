@@ -1035,7 +1035,21 @@ fn describe_error_with_schema_for_input(
             Value::from(required.clone())
         ));
     }
-    let sample = example_for_input(&schema, input);
+    if name == crate::tool_names::COMMAND_RUN {
+        text.push_str(
+            " Foreground requires timeout_ms. Omit timeout_ms for run_in_background=true.",
+        );
+    } else if name == crate::tool_names::DESKTOP_INSPECT_UI {
+        text.push_str(" Use root_id with a query for sessions and applications. For a window or control overview use root_id alone. Do not use wait to discover controls.");
+    }
+    let mut sample = example_for_input(&schema, input);
+    if name == crate::tool_names::COMMAND_RUN && sample.get("timeout_ms").is_some() {
+        // Illustrate a usable foreground timeout without changing the proposal.
+        let limit = schema["properties"]["timeout_ms"]["maximum"]
+            .as_u64()
+            .unwrap_or(10_000);
+        sample["timeout_ms"] = json!(limit.min(10_000));
+    }
     if sample.as_object().is_none_or(|fields| !fields.is_empty()) {
         text.push_str(&format!(
             " Structural example (replace placeholders with observed IDs and intended values): {sample}."
@@ -1460,6 +1474,7 @@ mod tests {
             "missing required shell",
         );
         assert!(text.contains("\"shell\":\"zsh\""));
+        assert!(text.contains("\"timeout_ms\":50"));
         assert!(!text.contains("\"shell\":\"bash\""));
         assert!(
             check(
@@ -1540,9 +1555,55 @@ mod tests {
         assert!(error.contains("Structural example"));
     }
     #[test]
+    fn desktop_selection_and_command_modes_reject_incomplete_calls() {
+        let inspect = "desktop_inspect_ui";
+        let command = "command_run";
+        let validate = |name: &str, value: Value| {
+            validate_format_with_schema(name, &model_schema(name), &value)
+        };
+        assert!(validate(inspect, json!({"root_id":"w2"})).is_ok());
+        assert!(validate(inspect, json!({"root_id":"a1","query":"window","wait":{"condition":"appeared","timeout_ms":1000}})).is_ok());
+        assert!(
+            validate(
+                inspect,
+                json!({"root_id":"a1","wait":{"condition":"appeared","timeout_ms":1000}})
+            )
+            .is_err()
+        );
+        assert!(
+            validate(inspect, json!({"max_nodes":60}))
+                .unwrap_err()
+                .contains("root_id with a query")
+        );
+        let shell = model_schema(command)["properties"]["shell"]["enum"][0]
+            .as_str()
+            .unwrap_or("bash")
+            .to_owned();
+        let mut cmd = json!({"command":"pwd","shell":shell});
+        assert!(
+            validate(command, cmd.clone())
+                .unwrap_err()
+                .contains("Foreground requires timeout_ms")
+        );
+        cmd["timeout_ms"] = json!(1000);
+        assert!(validate(command, cmd.clone()).is_ok());
+        cmd["run_in_background"] = json!(true);
+        let background = validate(command, cmd.clone()).unwrap_err();
+        assert!(
+            background.contains("\"run_in_background\":true"),
+            "{background}"
+        );
+        assert!(!background.contains("\"timeout_ms\":"), "{background}");
+        cmd.as_object_mut().unwrap().remove("timeout_ms");
+        assert!(validate(command, cmd).is_ok());
+    }
+
+    #[test]
     fn input_error_explains_required_fields_and_example_without_versions() {
         let text = describe_error("command_run", "missing field `shell`");
         assert!(text.contains("missing field `shell`"));
+        assert!(text.contains("Foreground requires timeout_ms"));
+        assert!(text.contains("\"timeout_ms\":10000"));
         // timeout_ms depends on the run mode, so it is not a required field;
         // a foreground draft without it is refused with its own reason.
         assert!(

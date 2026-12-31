@@ -33,6 +33,12 @@ pub(crate) fn project(tool: &mut ToolSpec) {
                 {"if":{"required":["ranges"]},"then":{"not":{"anyOf":[{"required":["query"]},{"required":["start_line"]},{"required":["max_lines"]},{"required":["start_byte"]},{"required":["max_matches"]},{"required":["regex"]},{"required":["context_lines"]},{"required":["case_sensitive"]}]}}}
             ]);
         }
+        crate::tool_names::COMMAND_RUN => {
+            schema["anyOf"] = json!([
+                {"required":["timeout_ms"],"properties":{"run_in_background":{"const":false}}},
+                {"required":["run_in_background"],"properties":{"run_in_background":{"const":true}},"not":{"required":["timeout_ms"]}}
+            ]);
+        }
         crate::tool_names::DESKTOP_INSPECT_UI => {
             schema["anyOf"] = json!([
                 {"required":["query"]},
@@ -47,6 +53,12 @@ pub(crate) fn project(tool: &mut ToolSpec) {
                 {"if":{"required":["element_only"],"properties":{"element_only":{"const":true}}},"then":{"not":{"required":["query"]}}},
                 {"if":{"required":["focused_only"],"properties":{"focused_only":{"const":true}}},"then":{"properties":{"element_only":{"const":false},"allow_unfiltered":{"const":false},"scope":{"const":"content"},"roles":{"maxItems":0}},"not":{"anyOf":[{"required":["element_id"]},{"required":["wait"]},{"required":["query"]}]}}}
             ]);
+            if schema["properties"].get("wait").is_some() {
+                schema["allOf"].as_array_mut().unwrap().push(json!({
+                    "if":{"required":["wait"],"properties":{"wait":{"required":["condition"],"properties":{"condition":{"const":"appeared"}}}}},
+                    "then":{"required":["root_id","query"]}
+                }));
+            }
         }
         "app_list" | "system_list_processes" => {
             schema["anyOf"] = json!([
