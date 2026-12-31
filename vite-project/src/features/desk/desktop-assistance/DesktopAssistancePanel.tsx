@@ -42,6 +42,7 @@ import {
     type CollaborationAskContext,
     type CollaborationExecutionScope,
     type CollaborationInputKind,
+    type CollaborationSnapshotMessage,
     type DesktopAssistanceCapabilities,
     type DesktopAssistanceMode,
     type DesktopAssistanceSessionView,
@@ -102,8 +103,56 @@ type PanelProps = {
 type ToolChip = {
     callId: string;
     name: string;
-    status: 'running' | 'succeeded' | 'failed';
+    status: keyof typeof toolStatusKeys;
+    inferred?: boolean;
 };
+
+const toolStatusKeys = {
+    running: 'pages.desktopAssist.toolRunning',
+    succeeded: 'pages.desktopAssist.toolSucceeded',
+    failed: 'pages.desktopAssist.toolFailed',
+    unverified: 'pages.aiAgent.toolStatus.unverified',
+    partial: 'pages.aiAgent.toolStatus.partial',
+    unknown: 'pages.aiAgent.toolStatus.unknown',
+    created_without_access: 'pages.aiAgent.toolStatus.created_without_access',
+} as const;
+
+function toolChipStatus(status?: string | null, ok?: boolean | null): ToolChip['status'] {
+    if (status === 'unverified' || status === 'partial' || status === 'unknown' || status === 'created_without_access') return status;
+    if (status === 'running' || status === 'waiting') return 'running';
+    return status === 'completed' || (status == null && ok === true) ? 'succeeded' : 'failed';
+}
+
+// Approval can move execution to a new stream. Restore missing calls in snapshot
+// order, retaining live events that have not reached the snapshot yet.
+function reconcileToolChips(chips: ToolChip[], messages: CollaborationSnapshotMessage[]): ToolChip[] {
+    const names = new Map<string, string>();
+    const outcomes = new Map<string, Pick<ToolChip, 'status' | 'inferred'>>();
+    for (const message of messages) {
+        if (message.role === 'assistant') {
+            for (const call of message.toolCalls ?? []) names.set(call.id, call.name);
+        }
+        const { toolCallId, toolStatus, toolOk } = message;
+        if (!toolCallId || toolStatus === 'running' || toolStatus === 'waiting') continue;
+        if (toolStatus == null && toolOk == null) continue;
+        outcomes.set(toolCallId, { status: toolChipStatus(toolStatus, toolOk), inferred: toolStatus == null });
+    }
+    const live = new Map(chips.map(chip => [chip.callId, chip]));
+    for (const chip of chips) {
+        if (!names.has(chip.callId)) names.set(chip.callId, chip.name);
+    }
+    const merged: ToolChip[] = [];
+    for (const [callId, name] of names) {
+        const chip = live.get(callId);
+        const outcome = outcomes.get(callId);
+        if (outcome && (!chip || chip.status === 'running' || (chip.inferred && !outcome.inferred))) {
+            merged.push({ callId, name, ...outcome });
+        } else if (chip) {
+            merged.push(chip.name === name ? chip : { ...chip, name });
+        }
+    }
+    return merged.length === chips.length && merged.every((chip, i) => chip === chips[i]) ? chips : merged;
+}
 
 type AnswerEntry = {
     id: string;
@@ -1071,17 +1120,15 @@ export function DesktopAssistancePanel({
             if (event.kind === 'tool_finished') {
                 const callId = event.tool_call_id || '';
                 const name = event.tool_name || 'tool';
-                const succeeded = event.tool_status === 'completed'
-                    || (event.tool_status == null && event.tool_ok === true);
-                const nextStatus: ToolChip['status'] = succeeded ? 'succeeded' : 'failed';
+                const outcome = { status: toolChipStatus(event.tool_status, event.tool_ok), inferred: event.tool_status == null };
                 setAnswers(prev => prev.map(item => {
                     if (item.id !== turn.entryId) return item;
                     const matchIdx = callId
                         ? item.toolCalls.findIndex(tc => tc.callId === callId)
                         : item.toolCalls.findIndex(tc => tc.name === name && tc.status === 'running');
                     const toolCalls: ToolChip[] = matchIdx >= 0
-                        ? item.toolCalls.map((tc, idx) => (idx === matchIdx ? { ...tc, name: tc.name || name, status: nextStatus } : tc))
-                        : [...item.toolCalls, { callId: callId || `${name}-${event.seq}`, name, status: nextStatus }];
+                        ? item.toolCalls.map((tc, idx) => (idx === matchIdx ? { ...tc, name: tc.name || name, ...outcome } : tc))
+                        : [...item.toolCalls, { callId: callId || `${name}-${event.seq}`, name, ...outcome }];
                     return { ...item, toolCalls };
                 }));
                 return;
@@ -1201,18 +1248,11 @@ export function DesktopAssistancePanel({
                     }
                     const hasNextUser = nextUserIdx < messages.length;
                     const slice = messages.slice(userIdx + 1, nextUserIdx);
-                    const outcomes = new Map<string, ToolChip['status']>();
-                    for (const result of slice) {
-                        if (!result.toolCallId || result.toolStatus === 'running' || result.toolStatus === 'waiting') continue;
-                        if (result.toolStatus == null && result.toolOk == null) continue;
-                        const ok = result.toolStatus === 'completed' || (result.toolStatus == null && result.toolOk === true);
-                        outcomes.set(result.toolCallId, ok ? 'succeeded' : 'failed');
-                    }
-                    if (item.toolCalls.some(tc => tc.status === 'running' && outcomes.has(tc.callId))) {
+                    const chips = reconcileToolChips(item.toolCalls, slice);
+                    if (chips !== item.toolCalls) {
                         setAnswers(prev => prev.map(entry => entry.id === item.id ? {
                             ...entry,
-                            toolCalls: entry.toolCalls.map(tc => tc.status === 'running'
-                                ? { ...tc, status: outcomes.get(tc.callId) ?? tc.status } : tc),
+                            toolCalls: entry.toolCalls === item.toolCalls ? chips : reconcileToolChips(entry.toolCalls, slice),
                         } : entry));
                     }
                     const pause = !hasNextUser && !snapshot.mainStopped && snapshot.decisionPause?.kind === 'owner_question'
@@ -2218,13 +2258,7 @@ export function DesktopAssistancePanel({
                                         {tc.status === 'running' && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
                                         <span>{tc.name}</span>
                                         <span className="opacity-75">
-                                            {t(
-                                                tc.status === 'failed'
-                                                    ? 'pages.desktopAssist.toolFailed'
-                                                    : tc.status === 'succeeded'
-                                                        ? 'pages.desktopAssist.toolSucceeded'
-                                                        : 'pages.desktopAssist.toolRunning',
-                                            )}
+                                            {t(toolStatusKeys[tc.status])}
                                         </span>
                                     </span>
                                 ))}

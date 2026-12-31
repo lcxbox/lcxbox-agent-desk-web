@@ -1373,6 +1373,7 @@ describe('DesktopAssistancePanel P1 collaboration flow', () => {
         vi.useFakeTimers({ shouldAdvanceTime: true });
         try {
             const videoRef = createRef<HTMLVideoElement>();
+            let onEvent: ((event: AiAgentEvent, conversationId?: string | null) => void) | undefined;
             let sentRequestId = '';
             const sendCollaborationAsk = vi.fn((_ask, reqId?: string) => {
                 sentRequestId = reqId ?? 'req-1';
@@ -1387,7 +1388,14 @@ describe('DesktopAssistancePanel P1 collaboration flow', () => {
                         terminalError: null,
                         messages: [
                             { id: sentRequestId, role: 'user', text: 'Close Calculator' },
+                            { id: 'proposal', role: 'assistant', toolCalls: [{ id: 'ui', name: 'desktop_run_ui_actions' }] },
+                            { id: 'dispatch', role: 'tool_result', toolCallId: 'ui', toolStatus: 'unverified', toolOk: true },
+                            { id: 'check', role: 'assistant', toolCalls: [{ id: 'read', name: 'desktop_inspect_ui' }] },
+                            { id: 'readback', role: 'tool_result', toolCallId: 'read', toolStatus: 'completed', toolOk: true },
                             { id: 'asst-1', role: 'assistant', text: '计算器已关闭。', finalAnswer: true },
+                            { id: 'other', role: 'user', text: 'Next request' },
+                            { id: 'other-call', role: 'assistant', toolCalls: [{ id: 'later', name: 'command_run' }] },
+                            { id: 'later-result', role: 'tool_result', toolCallId: 'later', toolStatus: 'completed' },
                         ],
                     });
                 }
@@ -1401,7 +1409,7 @@ describe('DesktopAssistancePanel P1 collaboration flow', () => {
                         {...makeBaseProps()}
                         videoRef={videoRef}
                         sendCollaborationAsk={sendCollaborationAsk}
-                        subscribeAiAgentEvent={vi.fn(() => () => {})}
+                        subscribeAiAgentEvent={handler => { onEvent = handler; return () => { onEvent = undefined; }; }}
                     />
                 </div>,
             );
@@ -1411,11 +1419,19 @@ describe('DesktopAssistancePanel P1 collaboration flow', () => {
             fireEvent.click(screen.getByRole('button', { name: 'Send' }));
             await waitFor(() => expect(sendCollaborationAsk).toHaveBeenCalledTimes(1));
 
+            act(() => onEvent?.({
+                request_id: sentRequestId, seq: 1, kind: 'tool_finished', tool_call_id: 'read', tool_status: 'completed',
+            } as AiAgentEvent, 'root-1'));
+            expect(screen.getByTestId('desktop-assist-tool-chip')).toHaveTextContent('tool');
             await act(async () => {
-                await vi.advanceTimersByTimeAsync(2600);
+                await vi.advanceTimersByTimeAsync(5200);
             });
 
             await waitFor(() => expect(screen.getByText('计算器已关闭。')).toBeInTheDocument());
+            const chips = screen.getAllByTestId('desktop-assist-tool-chip');
+            expect(chips).toHaveLength(2);
+            expect(chips[0]).toHaveTextContent(/desktop_run_ui_actions.*Unverified/);
+            expect(chips[1]).toHaveTextContent(/desktop_inspect_ui.*ok/);
             expect(screen.queryByTestId('desktop-assist-running')).not.toBeInTheDocument();
             expect(fetchMock).toHaveBeenCalledWith(
                 '/api/my/ai-agent-session?session=root-1',
@@ -1426,7 +1442,7 @@ describe('DesktopAssistancePanel P1 collaboration flow', () => {
         }
     });
 
-    it('ignores late WS events after stop, treats non-completed tool_status as failed, and strips fallback meta', async () => {
+    it('ignores late WS events after stop, keeps explicit tool outcomes, and strips fallback meta', async () => {
         const videoRef = createRef<HTMLVideoElement>();
         let handler: ((event: AiAgentEvent, conversationId?: string | null) => void) | undefined;
         let sentRequestId = '';
@@ -1474,6 +1490,24 @@ describe('DesktopAssistancePanel P1 collaboration flow', () => {
             } as AiAgentEvent, 'root-1');
         });
         expect(screen.getByTestId('desktop-assist-tool-chip')).toHaveTextContent(/failed/i);
+        act(() => {
+            for (const [index, status] of (['unverified', 'partial', 'unknown', 'created_without_access'] as const).entries()) {
+                handler?.({
+                    request_id: sentRequestId,
+                    seq: 3 + index,
+                    kind: 'tool_finished',
+                    tool_call_id: status,
+                    tool_name: 'desktop_run_ui_actions',
+                    tool_status: status,
+                    tool_ok: status === 'unverified',
+                    main_request_session_id: 'root-1',
+                } as AiAgentEvent, 'root-1');
+            }
+        });
+        expect(screen.getByText('Unverified')).toBeInTheDocument();
+        expect(screen.getByText('Partially executed')).toBeInTheDocument();
+        expect(screen.getByText('Outcome unknown')).toBeInTheDocument();
+        expect(screen.getByText('Directory created, access not granted')).toBeInTheDocument();
 
         fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
         expect(screen.getByText('Cancelled')).toBeInTheDocument();
@@ -1481,7 +1515,7 @@ describe('DesktopAssistancePanel P1 collaboration flow', () => {
         act(() => {
             handler?.({
                 request_id: sentRequestId,
-                seq: 3,
+                seq: 7,
                 kind: 'answer',
                 answer: 'Should not overwrite cancelled turn',
                 main_request_session_id: 'root-1',
@@ -1634,6 +1668,8 @@ describe('DesktopAssistancePanel P1 collaboration flow', () => {
                                 { id: sentRequestId, role: 'user', text: 'Do thing' },
                                 { id: 'asst-1', role: 'assistant', text: 'Working on it...' },
                                 { id: 'receipt', role: 'tool_result', toolCallId: 'question-1', toolOk: true },
+                                { id: 'legacy', role: 'tool_result', toolCallId: 'legacy-1', toolStatus: 'partial', toolOk: false },
+                                { id: 'write', role: 'tool_result', toolCallId: 'write-1', toolStatus: 'unverified', toolOk: true },
                             ],
                         });
                     }
@@ -1673,6 +1709,9 @@ describe('DesktopAssistancePanel P1 collaboration flow', () => {
             await waitFor(() => expect(sendCollaborationAsk).toHaveBeenCalledTimes(1));
             act(() => onEvent?.({ request_id: sentRequestId, seq: 1, kind: 'tool_started', tool_call_id: 'question-1', tool_name: 'ask_user' } as AiAgentEvent));
             expect(screen.getByText('running')).toBeInTheDocument();
+            act(() => onEvent?.({ request_id: sentRequestId, seq: 2, kind: 'tool_started', tool_call_id: 'write-1', tool_name: 'desktop_run_ui_actions' } as AiAgentEvent));
+            act(() => onEvent?.({ request_id: sentRequestId, seq: 3, kind: 'tool_finished', tool_call_id: 'legacy-1', tool_name: 'desktop_run_ui_actions', tool_ok: true } as AiAgentEvent));
+            expect(screen.getByText('ok')).toBeInTheDocument();
 
             await act(async () => {
                 await vi.advanceTimersByTimeAsync(5200);
@@ -1686,6 +1725,8 @@ describe('DesktopAssistancePanel P1 collaboration flow', () => {
             await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('model quota exceeded'));
             expect(screen.getByText('Failed')).toBeInTheDocument();
             expect(screen.getByText('ok')).toBeInTheDocument();
+            expect(screen.getByText('Unverified')).toBeInTheDocument();
+            expect(screen.getByText('Partially executed')).toBeInTheDocument();
             expect(screen.queryByText('running')).not.toBeInTheDocument();
             expect(screen.queryByText('Working on it...')).not.toBeInTheDocument();
             unmount();

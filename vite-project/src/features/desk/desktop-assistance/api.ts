@@ -1,4 +1,4 @@
-import { deskErrorCodeEnum, type DecisionPauseDto, type AiAgentAsk } from '@/services/types';
+import { deskErrorCodeEnum, type DecisionPauseDto, type AiAgentAsk, type SnapshotToolCallDto } from '@/services/types';
 import type {
     DesktopAssistanceFocusRegion,
 } from './annotation-state';
@@ -367,7 +367,7 @@ export interface CollaborationSnapshotMessage {
     role: string;
     text?: string;
     finalAnswer?: boolean;
-    toolCalls?: unknown[];
+    toolCalls?: Pick<SnapshotToolCallDto, 'id' | 'name'>[];
     toolCallId?: string | null;
     toolOk?: boolean | null;
     toolStatus?: string | null;

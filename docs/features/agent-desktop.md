@@ -127,6 +127,8 @@ If input or authority changes while a read is in flight, the received Provider o
 
 Opening the AI panel inside remote desktop on a device you own lands on **AI Collaboration** as the default first tab, with **AI Agent** as the second tab (the standalone **AI Agent** page has no **AI Collaboration** tab). **AI Collaboration** runs directly on a dedicated device-bound `agent_session`, executing requests in one step while choosing the fastest path between commands and UI actions.
 
+An **Unverified** action ran on the device, but its effect has yet to be confirmed. If you see **Partially executed** or **Outcome unknown**, check the screen before continuing to avoid repeating an action.
+
 When the agent asks a question, answer it in the conversation. If the original observation is still active, the agent continues within its original scope. If the observation has stopped, expired, or changed, your submitted answer is saved. Start a new observation and send a follow-up in the same conversation. The new observation does not automatically run the previous action.
 
 - **Ephemeral frame intake**: Live frames use the singular `POST /api/desktop-assistance/frame` endpoint (`multipart/form-data` with JSON `meta` and JPEG `image` parts, max 400,000 bytes). It returns a one-shot lease-bound frame reference isolated from persistent conversation uploads.
